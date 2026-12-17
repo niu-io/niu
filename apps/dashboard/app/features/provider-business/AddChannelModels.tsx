@@ -21,6 +21,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useLocale } from '@/shell/ui-locale';
 import {
   request,
@@ -54,6 +55,7 @@ type Props = {
     models: string[],
     publish: boolean,
     limit: ProbeLimit,
+    lookup: boolean,
   ) => Promise<void>;
 };
 
@@ -71,7 +73,7 @@ export function AddChannelModels({
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
-  const { capLabel, budgetFields, probeCurrency, capNanos } = useProbeBudget(connection?.api_base);
+  const { capLabel, budgetFields, probeCurrency, capNanos, resetBudget } = useProbeBudget(connection?.api_base);
   const [prices, setPrices] = useState<Map<string, Price>>(new Map());
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
@@ -127,40 +129,8 @@ export function AddChannelModels({
       .join(' ')
       .trim();
   function quote(id: string) {
-    const list = available.find((m) => m.id === id)?.public_text_price;
-    if (list?.bands.length) {
-      const amount = (n: string) => {
-        const v = n.padStart(10, '0');
-        return `${v.slice(0, -9)}.${v.slice(-9)}`.replace(/0+$/, '').replace(/\.$/, '');
-      };
-      return (
-        <div className="space-y-1 text-xs text-muted-foreground">
-          <p>
-            <a href={list.source} target="_blank" rel="noopener noreferrer" className="underline">
-              {t('Official text rates', '官方文本报价')}
-            </a>
-            {' · '}{list.currency} / {t('1M tokens before discounts', '百万 Token，折扣前')}
-          </p>
-          {list.effective_until_epoch != null && (
-            <p>
-              {t('Scheduled price change on ', '预计调价日期 ')}
-              {new Date(list.effective_until_epoch * 1000).toISOString().slice(0, 10)} UTC
-            </p>
-          )}
-          {list.bands.map((band) => (
-            <p className="font-medium text-foreground" key={band.minimum_input_tokens}>
-              {band.minimum_input_tokens !== '0' && (
-                <>{t('Input tokens ≥ ', '输入 Token ≥ ')}{band.minimum_input_tokens} · </>
-              )}
-              {t('Input', '输入')} {amount(band.prompt_rate)} · {t('Output', '输出')} {amount(band.completion_rate)}
-              {band.cached_prompt_rate != null && ` · ${t('Cache read', '缓存读')} ${amount(band.cached_prompt_rate)}`}
-              {band.cache_write_prompt_rate != null && ` · ${list.write_ceiling ? t('Cache write up to', '缓存写最高') : t('Cache write', '缓存写')} ${amount(band.cache_write_prompt_rate)}`}
-              {band.reasoning_completion_rate != null && ` · ${t('Reasoning', '推理输出')} ${amount(band.reasoning_completion_rate)}`}
-            </p>
-          ))}
-        </div>
-      );
-    }
+    const model = available.find((m) => m.id === id);
+    if (model && (model.public_text_price || model.openrouter_text_price)) return <PublicQuote model={model} />;
     const p = prices.get(id);
     const priceFor = (meter: string) =>
       perMillion(
@@ -219,12 +189,19 @@ export function AddChannelModels({
       </div>
     );
   }
+  const { currency: platform } = usePlatformCurrency();
+  const selectedRows = available.filter(m => selected.includes(m.id));
+  const mismatch = selectedRows.some(m => (m.public_text_price?.currency ?? probeCurrency) !== platform);
+  const wrongBudget = selectedRows.some(m => m.public_text_price && m.public_text_price.currency !== probeCurrency);
+  const incomplete = selectedRows.some(m => m.openrouter_text_price && !m.public_text_price);
+  const [review, setReview] = useState(false);
+  const lookup = review || mismatch || incomplete;
   async function save() {
     if (changed || !connection || busy || !selected.length || !catalog) return;
     setBusy(true);
     setError('');
     try {
-      await onAdd(connection, selected, publish, { probeCurrency, capNanos });
+      await onAdd(connection, selected, !lookup && publish, { probeCurrency, capNanos: lookup ? 0 : capNanos }, lookup);
     } catch (e) {
       setError(
         e instanceof VendorRequestError
@@ -298,6 +275,7 @@ export function AddChannelModels({
                         if (v !== key) {
                           setCatalog(null);
                           setPrices(new Map());
+                          resetBudget();
                           setRequestKey({ id: v });
                           setSelected([]);
                           setExact(undefined);
@@ -411,6 +389,23 @@ export function AddChannelModels({
           </div>
         )}
         <div className="space-y-3 rounded-lg border p-3 text-sm">
+          {!mismatch && !incomplete && (
+            <Label className="items-start">
+              <Checkbox checked={review} disabled={busy} onCheckedChange={value => setReview(value === true)} />
+              {t('Review costs and discounts before verification', '先核对成本或设置折扣')}
+            </Label>
+          )}
+          {mismatch && selectedRows.some(m => !m.public_text_price) && budgetFields(busy, 'currency')}
+          {lookup ? (
+            <p>
+              {mismatch
+                ? t('The currencies differ. Confirm the settlement cost after import.', '币种不一致，导入后请确认结算成本。')
+                : incomplete
+                  ? t('Some provider prices need confirmation.', '部分渠道报价需要确认。')
+                  : t('You can adjust rates after import.', '导入后可以调整单价。')}
+              {' '}{t('No paid calls or price publication.', '本次不发起付费调用，也不发布售价。')}
+            </p>
+          ) : <>
           <p>
             {t(
               `Verification costs the platform up to ${capLabel} total.`,
@@ -418,6 +413,7 @@ export function AddChannelModels({
             )}
           </p>
           {budgetFields(busy)}
+          {!lookup && wrongBudget && <p role="alert">{t('Select the quoted currency to verify.', '请选择与渠道报价一致的验证币种。')}</p>}
           {selected.length > 1 && (
             <p>
               {t(
@@ -438,6 +434,7 @@ export function AddChannelModels({
                 )
               : t('Check costs first. No prices will be published.', '先查看成本，本次不发布售价。')}
           </p>
+          </>}
         </div>
 
         {error && (
@@ -461,13 +458,63 @@ export function AddChannelModels({
             {t('Cancel', '取消')}
           </Button>
           <Button
-            disabled={changed || !connection || busy || !catalog || !selected.length}
+            disabled={changed || !connection || busy || !catalog || !selected.length || (!lookup && wrongBudget)}
             onClick={() => void save()}
           >
-            {publish ? t('Verify and publish', '验证并发布售价') : t('Add and verify', '添加并验证')}
+            {lookup ? t('Import and review prices', '导入并核价') : publish ? t('Verify and publish', '验证并发布售价') : t('Add and verify', '添加并验证')}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function PublicQuote({ model }: { model: ProviderCatalogModel }) {
+  const { t } = useLocale();
+  const direct = model.public_text_price;
+  const router = model.openrouter_text_price;
+  function bands(list: NonNullable<ProviderCatalogModel['public_text_price']>, reference: boolean) {
+      const amount = (n: string) => {
+        const v = n.padStart(10, '0');
+        return `${v.slice(0, -9)}.${v.slice(-9)}`.replace(/0+$/, '').replace(/\.$/, '');
+      };
+      return (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p>
+            <a href={list.source} target="_blank" rel="noopener noreferrer" className="underline">
+              {reference ? t('OpenRouter reference only', 'OpenRouter 参考价，不作为采购成本') : t('Official text rates', '官方文本报价')}
+            </a>
+            {' · '}{list.currency} / {t('1M tokens before discounts', '百万 Token，折扣前')}
+          </p>
+          {list.effective_until_epoch != null && (
+            <p>
+              {t('Scheduled price change on ', '预计调价日期 ')}
+              {new Date(list.effective_until_epoch * 1000).toISOString().slice(0, 10)} UTC
+            </p>
+          )}
+          {list.bands.map((band) => (
+            <p className="font-medium text-foreground" key={band.minimum_input_tokens}>
+              {band.minimum_input_tokens !== '0' && (
+                <>{t('Input tokens ≥ ', '输入 Token ≥ ')}{band.minimum_input_tokens} · </>
+              )}
+              {t('Input', '输入')} {amount(band.prompt_rate)} · {t('Output', '输出')} {amount(band.completion_rate)}
+              {band.cached_prompt_rate != null && ` · ${t('Cache read', '缓存读')} ${amount(band.cached_prompt_rate)}`}
+              {band.cache_write_prompt_rate != null && ` · ${list.write_ceiling ? t('Cache write up to', '缓存写最高') : t('Cache write', '缓存写')} ${amount(band.cache_write_prompt_rate)}`}
+              {band.reasoning_completion_rate != null && ` · ${t('Reasoning', '推理输出')} ${amount(band.reasoning_completion_rate)}`}
+            </p>
+          ))}
+        </div>
+      );
+  }
+  return (
+    <div className="space-y-2">
+      {direct ? bands(direct, false) : (
+        <p className="text-sm">{t('No complete public text price. Confirm your provider cost manually.', '未找到完整的公开文本报价，请按渠道协议填写成本。')}</p>
+      )}
+      {router && bands(router, true)}
+      {direct && router && direct.currency !== router.currency && (
+        <p className="text-xs text-muted-foreground">{t('Different currencies. No automatic conversion.', '币种不同，未自动换算。')}</p>
+      )}
+    </div>
   );
 }

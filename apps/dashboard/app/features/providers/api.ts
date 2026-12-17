@@ -147,6 +147,7 @@ export type ProviderModel = {
 export type VendorModel = ProviderModel;
 
 export type ProviderCatalogModel = {
+  openrouter_text_price?: import('@niu-io/sdk/admin').ProviderCatalogModel['openrouter_text_price'];
   public_text_price?: import('@niu-io/sdk/admin').ProviderCatalogModel['public_text_price'];
   catalog?: CatalogMetadata;
   id: string;

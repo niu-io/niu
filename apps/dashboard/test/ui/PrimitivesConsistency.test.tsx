@@ -1099,3 +1099,13 @@ it('separates a key-wide expiring 429 authorization from one-time verification',
   expect(source).toContain('recovery.cap_nanos - recovery.allocated_nanos');
   expect(source).toContain('撤销授权');
 });
+
+it('keeps cross-currency model discovery separate from paid verification and publication', () => {
+  const picker = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(picker).toContain('review || mismatch || incomplete');
+  expect(picker).toContain('!lookup && publish');
+  expect(picker).toContain('capNanos: lookup ? 0 : capNanos');
+  for (const page of [picker, costs]) expect(page).toContain('<PublicQuote ');
+  expect(costs).toContain('<CostDifference ');
+});

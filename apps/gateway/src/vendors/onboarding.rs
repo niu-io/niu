@@ -1955,6 +1955,7 @@ fn official_service(host: &str) -> Option<&'static str> {
     match host {
         "generativelanguage.googleapis.com" => Some("google"),
         "api.deepseek.com" => Some("deepseek"),
+        "api.qnaigc.com" => Some("qiniu"),
         "api.typesafe.ai" => Some("typesafe"),
         _ => None,
     }
@@ -1965,30 +1966,57 @@ fn published_text_rates(
     reviewed: Option<&Value>,
 ) -> Option<VerifiedProbeRates> {
     entry
-        .and_then(VerifiedProbeRates::from_official_price_entry)
+        .and_then(|p| {
+            if p["source_rules"]["source"] == public_rates::QINIU_SOURCE {
+                public_rates::parse(p, 1000)
+            } else {
+                VerifiedProbeRates::from_official_price_entry(p)
+            }
+        })
         .or_else(|| reviewed.and_then(|p| public_rates::parse(p, 1_000_000)))
 }
 
 // Only enrich an explicit administrator catalog read. A price-source failure
 // must not block discovery or turn an unmatched model into a free model.
-pub(super) async fn preview_public_rates(state: &AppState, base: &str, result: &mut Value) {
+pub(super) async fn preview_public_rates(
+    state: &AppState,
+    base: &str,
+    result: &mut Value,
+    qiniu_html: Option<&str>,
+) {
     let host = public_rates::host(base);
     if !public_rates::direct(&host) {
         return;
     }
-    let doc = if let Some(service) = official_service(&host) {
+    let official = async {
+        if host == "api.qnaigc.com" {
+            qiniu_html.and_then(public_rates::qiniu_document)
+        } else if let Some(service) = official_service(&host) {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                crate::providers::adapters::pricing(state, service),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|p| p.basis == "official_list")
+            .and_then(|p| serde_json::to_value(p).ok())
+        } else {
+            None
+        }
+    };
+    // One public request, without model IDs or the administrator's provider key.
+    let reference = async {
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            crate::providers::adapters::pricing(state, service),
+            crate::providers::adapters::pricing(state, "openrouter"),
         )
         .await
         .ok()
         .and_then(Result::ok)
-        .filter(|p| p.basis == "official_list")
         .and_then(|p| serde_json::to_value(p).ok())
-    } else {
-        None
     };
+    let (doc, router) = tokio::join!(official, reference);
     let Some(rows) = result["data"].as_array_mut() else {
         return;
     };
@@ -2003,7 +2031,16 @@ pub(super) async fn preview_public_rates(state: &AppState, base: &str, result: &
             .is_none()
             .then(|| public_rates::reviewed(&host, id))
             .flatten();
-        let Some(r) = published_text_rates(entry.as_ref(), reviewed.as_ref()) else {
+        let published = published_text_rates(entry.as_ref(), reviewed.as_ref());
+        if let Some(reference) = router
+            .as_ref()
+            .and_then(|d| public_rates::reference(d, id))
+            .and_then(|p| public_rates::parse(&p, 1))
+        {
+            row["openrouter_text_price"] =
+                text_preview(&reference, "https://openrouter.ai/api/v1/models");
+        }
+        let Some(r) = published else {
             continue;
         };
         let source = reviewed
@@ -2013,21 +2050,25 @@ pub(super) async fn preview_public_rates(state: &AppState, base: &str, result: &
         let Some(source) = source.and_then(Value::as_str) else {
             continue;
         };
-        let mut bands = vec![json!({
-            "minimum_input_tokens":"0",
-            "prompt_rate":r.prompt_rate_per_1m_nanos.to_string(),
-            "completion_rate":r.completion_rate_per_1m_nanos.to_string(),
-            "cached_prompt_rate":r.cached_prompt_rate_per_1m_nanos.map(|v|v.to_string()),
-            "cache_write_prompt_rate":r.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].as_i64().map(|v|v.to_string()),
-            "reasoning_completion_rate":r.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].as_i64().map(|v|v.to_string()),
-        })];
-        bands.extend(r.context_tiers.iter().map(|t| json!(t)));
-        row["public_text_price"] = json!({
-            "source":source,"currency":r.currency,"bands":bands,
-            "effective_until_epoch": r.effective_until_epoch,
-            "write_ceiling":r.rate_snapshot["source_rules"]["write_ceiling"] == true,
-        });
+        row["public_text_price"] = text_preview(&r, source);
     }
+}
+
+fn text_preview(r: &VerifiedProbeRates, source: &str) -> Value {
+    let mut bands = vec![json!({
+        "minimum_input_tokens":"0",
+        "prompt_rate":r.prompt_rate_per_1m_nanos.to_string(),
+        "completion_rate":r.completion_rate_per_1m_nanos.to_string(),
+        "cached_prompt_rate":r.cached_prompt_rate_per_1m_nanos.map(|v|v.to_string()),
+        "cache_write_prompt_rate":r.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].as_i64().map(|v|v.to_string()),
+        "reasoning_completion_rate":r.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].as_i64().map(|v|v.to_string()),
+    })];
+    bands.extend(r.context_tiers.iter().map(|t| json!(t)));
+    json!({
+        "source":source,"currency":r.currency,"bands":bands,
+        "effective_until_epoch": r.effective_until_epoch,
+        "write_ceiling":r.rate_snapshot["source_rules"]["write_ceiling"] == true,
+    })
 }
 
 /// Exact official model-price lookup:
@@ -3838,6 +3879,34 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         });
 
     let official_pricing_doc: Option<Value> = match effective_adapter_id {
+        Some("qiniu") if upstream_host == "api.qnaigc.com" => {
+            let doc = if vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1" {
+                super::api::qiniu_public_document(state, std::time::Duration::from_secs(5))
+                    .await
+                    .as_deref()
+                    .and_then(public_rates::qiniu_document)
+            } else {
+                None
+            };
+            if let Some(payload) = doc.as_ref()
+                && let Some(digest) = payload["source_digest"].as_str()
+            {
+                let _ = state
+                    .store
+                    .upsert_official_pricing_snapshot(
+                        "qiniu",
+                        public_rates::QINIU_SOURCE,
+                        digest,
+                        2,
+                        Some("CNY"),
+                        "partial",
+                        payload,
+                    )
+                    .await;
+            }
+            doc
+        }
+
         Some(adapter_id) => match crate::providers::adapters::pricing(state, adapter_id).await {
             Ok(pricing) => {
                 let doc = serde_json::to_value(&pricing).ok();

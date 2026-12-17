@@ -13,7 +13,7 @@ import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { AddChannelModels } from './AddChannelModels';
+import { AddChannelModels, PublicQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
 import { Link, useSearchParams } from 'react-router';
 import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
@@ -21,6 +21,7 @@ import type { ProviderOffer } from '@niu-io/sdk/admin';
 import {
   request,
   VendorRequestError,
+  type ProviderCatalogModel,
   type ProviderConnection,
   type ProviderModel,
   type ModelWrite,
@@ -141,6 +142,51 @@ function schedule({ model, offer }: Row): Rates[] {
   return base.prompt_rate && base.completion_rate ? [base, ...(q.context_tiers ?? [])] : [];
 }
 
+function quoteFromPreview(list: NonNullable<ProviderCatalogModel['public_text_price']>): Quote {
+  const [base, ...tiers] = list.bands;
+  return {
+    currency: list.currency,
+    context_tiers: tiers,
+    source_rules: { source: list.source, write_ceiling: list.write_ceiling },
+    ...Object.fromEntries(fields.map(k => [`${k}_per_1m_nanos`, base[k] ?? null])),
+  };
+}
+
+// Compare whole-request bands at every threshold in either schedule.
+// A missing optional meter does not establish a zero reference rate.
+function CostDifference({ costs, model, currency }: { costs: Rates[]; model: Candidate; currency?: string | null }) {
+  const { t } = useLocale();
+  const reference = model.pricing_details?.openrouter;
+  if (!reference || !currency || reference.currency !== currency || !costs.length) return null;
+  const other = schedule({ model: { ...model, pricing_status: 'verified_official', pricing_details: reference } });
+  if (!other.length) return null;
+  const from = (band: Rates) => Number(band.minimum_input_tokens ?? 0);
+  const starts = [...new Set([...costs, ...other].map(from))].sort((a,b) => a-b);
+  const at = (bands: Rates[], start: number) => bands.reduce((last, band) =>
+    from(band) <= start && from(band) >= from(last) ? band : last);
+  const lines = starts.flatMap((start, i) => {
+    const actual = at(costs, start);
+    const ref = at(other, start);
+    const values = fields.flatMap(k => {
+      const amount = actual[k], base = ref[k];
+      if (amount == null || base == null || !/^\d+$/.test(amount) || !/^\d+$/.test(base)) return [];
+      const delta = BigInt(amount) - BigInt(base);
+      return delta > 0n ? [`${meterLabel(k,t)} +${decimal(delta.toString())}`] : [];
+    });
+    if (!values.length) return [];
+    const end = starts[i+1];
+    return [<span key={start} className="block">
+      {starts.length > 1 && <>{end ? `${start}–${end-1}` : `≥ ${start}`} {t('tokens','Token')} · </>}
+      {values.join(' · ')}
+    </span>];
+  });
+  if (!lines.length) return null;
+  return <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
+    {t('Cost exceeds the OpenRouter reference', '采购成本高于 OpenRouter 参考价')} · {currency} / {t('1M tokens','百万 Token')}
+    {lines}
+  </p>;
+}
+
 function EditCost({
   row,
   token,
@@ -193,9 +239,10 @@ function EditCost({
   const fixedSource = !!quotedCurrency && current.length > 0;
   const supported =
     (currency === 'USD' || currency === 'CNY') && (inputCurrency === 'USD' || inputCurrency === 'CNY');
-  const [mode, setMode] = useState<'discount' | 'detail'>(editing ? 'discount' : 'detail');
-  const [percent, setPercent] = useState('');
-  const [draft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
+  const newQuote = !editing && fixedSource && !!published && !agreed && !missing.length;
+  const [mode, setMode] = useState<'discount' | 'detail'>(editing || newQuote ? 'discount' : 'detail');
+  const [percent, setPercent] = useState(newQuote ? '100' : '');
+  const [detailDraft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
     editing || fixedSource || missing.length > 0
       ? current.map((r) => ({
           rowKey: r.minimum_input_tokens ?? 'base',
@@ -203,6 +250,12 @@ function EditCost({
         }))
       : [{ rowKey: 'base', prompt_rate: '', completion_rate: '' }],
   );
+  const draft: typeof detailDraft = mode === 'discount' && newQuote
+    ? current.map(r => ({
+        rowKey: r.minimum_input_tokens ?? 'base',
+        ...Object.fromEntries(fields.map(k => [k, r[k] != null ? decimal(r[k]) : null])),
+      }))
+    : detailDraft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [id] = useState(() => crypto.randomUUID());
@@ -360,7 +413,7 @@ function EditCost({
     >
       <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{editing ? t('Adjust cost', '调整成本') : t('Enter cost', '填写成本')}</DialogTitle>
+          <DialogTitle>{editing ? t('Adjust cost', '调整成本') : newQuote ? t('Confirm cost', '确认采购成本') : t('Enter cost', '填写成本')}</DialogTitle>
           <DialogDescription className="break-words">
             {m.upstream_model} ·{' '}
             {editing
@@ -373,6 +426,11 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        {newQuote && published.source_rules?.source?.startsWith('https://') && (
+          <a href={published.source_rules.source} target="_blank" rel="noopener noreferrer" className="text-sm underline">
+            {t('Review public price', '查看公开报价')}
+          </a>
+        )}
         {!currency && <PricingCurrencyNotice />}
         {editing && settlement && settlement.currency !== currency && (
           <p className="text-xs text-muted-foreground">
@@ -469,7 +527,7 @@ function EditCost({
             )}
           </div>
         )}
-        {editing && (
+        {(editing || newQuote) && (
           <div className="flex gap-2">
             {(['discount', 'detail'] as const).map((k) => (
               <Button
@@ -478,7 +536,10 @@ function EditCost({
                 size="sm"
                 aria-pressed={mode === k}
                 disabled={busy}
-                onClick={() => setMode(k)}
+                onClick={() => {
+                  setConfirmed(false);
+                  setMode(k);
+                }}
               >
                 {k === 'discount' ? t('Discount', '快捷折扣') : t('Edit rates', '逐项改价')}
               </Button>
@@ -488,8 +549,8 @@ function EditCost({
         {mode === 'discount' && (
           <div className="space-y-2">
             <Label htmlFor="cost-discount">
-              {comparable
-                ? baseline === published
+              {comparable || newQuote
+                ? newQuote || baseline === published
                   ? t('Pay this percentage of public price', '采购成本占公开报价（%，90 表示九折）')
                   : t('Pay this percentage of agreed price', '采购成本占约定报价（%，90 表示九折）')
                 : t('Additional discount on current cost (%)', '按当前成本继续打折（%，会叠加已有折扣）')}
@@ -502,10 +563,10 @@ function EditCost({
                   variant={v === percent ? 'secondary' : 'outline'}
                   size="sm"
                   disabled={busy}
-                  onClick={() => setPercent(v)}
+                  onClick={() => { setConfirmed(false); setPercent(v); }}
                 >
                   {v === '100'
-                    ? comparable
+                    ? comparable || newQuote
                       ? t('Base rate', '原价')
                       : t('Keep current cost', '维持现价')
                     : t(`${v}% of base`, `${String(Number(v) / 10)} 折`)}
@@ -517,7 +578,7 @@ function EditCost({
                 inputMode="decimal"
                 value={percent}
                 disabled={busy}
-                onChange={(e) => setPercent(e.target.value)}
+                onChange={(e) => { setConfirmed(false); setPercent(e.target.value); }}
                 placeholder={t('Other %', '自定比例 %')}
               />
             </div>
@@ -528,7 +589,7 @@ function EditCost({
             <div key={r.rowKey} className="space-y-2">
               {converting && (
                 <p className="text-xs">
-                  {t('Meter · settlement cost · quote', '计费项 · 结算成本 · 渠道报价')}
+                  {mode === 'discount' ? t('Meter · settlement cost · discounted cost', '计费项 · 结算成本 · 折后成本') : t('Meter · settlement cost · quote', '计费项 · 结算成本 · 渠道报价')}
                 </p>
               )}
               <div className="text-xs font-medium text-muted-foreground">
@@ -607,13 +668,13 @@ function EditCost({
                         />
                       ) : (
                         <output className="text-right font-medium">
-                          {rates[i][k] != null ? money(rates[i][k], currency || '') : '—'}
+                          {sourceRates[i][k] != null ? money(sourceRates[i][k], inputCurrency || '') : '—'}
                         </output>
                       )}
                     </div>
                   ),
               )}
-              {!editing && (
+              {!editing && mode === 'detail' && (
                 <div className="flex flex-wrap gap-1">
                   {fields.slice(2).map((k) => (
                     <Button
@@ -651,6 +712,7 @@ function EditCost({
             {t('Add a context tier', '添加长上下文阶梯')}
           </Button>
         )}
+        {ordered && (!converting || fx > 0n) && <CostDifference costs={rates} model={m} currency={currency} />}
         {!ordered && (
           <p role="alert">
             {t('Use increasing positive token thresholds.', '请输入逐档递增的正整数 Token 门槛。')}
@@ -807,6 +869,26 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   const [health, setHealth] = useState<Row | null>(null);
   const [verify, setVerify] = useState<Candidate | null>(null);
+  const [preview, setPreview] = useState<{ target: Candidate; model?: ProviderCatalogModel }>();
+  const endpoint = keys.find(c => c.id === verify?.vendor_id)?.api_base;
+  const lookup = verify?.unpricedImport && endpointCurrency(endpoint) && !endpoint?.startsWith('https://openrouter.ai/') ? verify : null;
+  useEffect(() => {
+    if (!lookup) return;
+    const controller = new AbortController();
+    request<{ data: ProviderCatalogModel[] }>(
+      token, `${api}/connections/${encodeURIComponent(lookup.vendor_id)}/catalog`, 'GET', undefined, controller.signal,
+    ).then(({data}) => {
+      if (controller.signal.aborted) return;
+      const matches = data.filter(m => m.id === lookup.upstream_model);
+      setPreview({target: lookup, model: matches.length === 1 ? matches[0] : undefined});
+    }).catch(() => {
+      if (!controller.signal.aborted) setPreview({target: lookup});
+    });
+    return () => controller.abort();
+  }, [token, lookup]);
+  const lookingUp = !!lookup && preview?.target !== lookup;
+  const previewModel = lookup && preview?.target === lookup ? preview.model : undefined;
+  const publicPrice = previewModel?.public_text_price;
   const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(
     keys.find((k) => k.id === verify?.vendor_id)?.api_base,
   );
@@ -1331,13 +1413,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const listed = schedule({
                 model: { ...m, pricing_status: 'verified_official', pricing_details: baseline ?? null },
               })[0];
-              const higher =
-                cost &&
-                ref &&
-                currency === reference?.currency &&
-                ['prompt_rate', 'completion_rate'].some(
-                  (k) => BigInt(cost[k as Field] ?? '0') > BigInt(ref[k as Field] ?? '0'),
-                );
               const source = q?.public_reference?.source_rules;
               const router = source?.source?.startsWith('https://openrouter.ai/');
               const blocked = q?.activation_held_reason;
@@ -1359,7 +1434,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 (!q?.agreement_id || row.editableRevision != null);
               const evidence = q?.settlement_quote ?? q?.agreement_reference?.settlement_quote;
               const needsReview = !!blocked && !manual && blocked !== 'vendor_paused_or_retired';
-              const canEdit = offer?.rate_kind !== 'media' && !!offer && offer.active && !!cost;
+              const canEdit = !!cost && (offer
+                ? offer.rate_kind !== 'media' && offer.active
+                : !!baseline && !q?.agreement_id && !settle && !missing.length && !paused);
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
               const state = m.callable_ready
                 ? m.configuredOnly
@@ -1455,7 +1532,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         </p>
                         <p className="text-xs text-muted-foreground">
                           {m.pricing_status === 'verified_official' && !router
-                            ? t('Direct cost', '厂商直连成本')
+                            ? t('Provider list price', '渠道公开报价')
                             : t('Purchase cost', '采购成本')}
                           {rates.length > 1 ? ` · ${rates.length}${t(' tiers', ' 档')}` : ''}
                           {cost.cached_prompt_rate != null
@@ -1495,7 +1572,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {money(ref.completion_rate, reference.currency)} {reference.currency}
                       </p>
                     )}
-                    {listed?.prompt_rate && listed.completion_rate && baseline?.currency && !router && (
+                    {listed?.prompt_rate && listed.completion_rate && baseline?.currency && !router && m.pricing_status !== 'verified_official' && (
                       <p className="text-xs text-muted-foreground">
                         {t('Public price', '公开报价')} · {money(listed.prompt_rate, baseline.currency)} /{' '}
                         {money(listed.completion_rate, baseline.currency)} {baseline.currency}{' '}
@@ -1510,21 +1587,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         )}
                       </p>
                     )}
-                    {higher && (
-                      <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                        {t('Cost exceeds the OpenRouter reference', '采购成本高于 OpenRouter 参考价')}
-                        {(['prompt_rate', 'completion_rate'] as const).map((k) => {
-                          if (!currency || !cost[k] || !ref[k]) return null;
-                          const delta = BigInt(cost[k]) - BigInt(ref[k]);
-                          return delta > 0n ? (
-                            <span className="block" key={k}>
-                              {k === 'prompt_rate' ? t('Input', '输入') : t('Output', '输出')} +
-                              {decimal(delta.toString())} {currency}
-                            </span>
-                          ) : null;
-                        })}
-                      </p>
-                    )}
+                    <CostDifference costs={rates} model={m} currency={currency} />
                     {source?.write_ceiling && (
                       <p className="text-xs text-muted-foreground">
                         {t('Cache writes use the 1-hour ceiling.', '缓存写入按 1 小时上限估算。')}
@@ -1558,6 +1621,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         disabled={!!job}
                         onClick={() => {
                           resetBudget();
+                          setPreview(undefined);
                           setVerify(m);
                           setError('');
                         }}
@@ -1677,7 +1741,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           existing={(rows ?? []).flatMap((r) => [r.model, ...(r.alsoDiscovered ?? [])])}
           onClose={closeAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
-          onAdd={(c, models, publish, limit) => start(c.id, c.revision, models, publish, limit)}
+          onAdd={(c, models, publish, limit, lookup) => start(c.id, c.revision, models, publish, limit, lookup)}
         />
       )}
       {editor && (
@@ -1821,7 +1885,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             }
           }}
         >
-          <DialogContent>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>
                 {verify.unpricedImport
@@ -1841,7 +1905,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               </DialogDescription>
             </DialogHeader>
             <p className="text-sm break-all">{verify.upstream_model}</p>
-            {verify.unpricedImport && (
+            {lookingUp ? (
+              <p role="status">{t('Reading provider prices…', '正在读取渠道报价…')}</p>
+            ) : previewModel && (publicPrice || previewModel.openrouter_text_price) ? (
+              <PublicQuote model={previewModel} />
+            ) : verify.unpricedImport && (
               <p className="text-sm">
                 {t(
                   'If no reliable quote is found, enter your cost before verification. The model stays off until confirmed.',
@@ -1868,11 +1936,25 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <Button variant="outline" disabled={busy} onClick={() => setVerify(null)}>
                 {t('Cancel', '取消')}
               </Button>
-              <Button disabled={busy} onClick={() => void run()}>
+              {publicPrice?.bands.length ? (
+                <Button disabled={busy} onClick={() => {
+                  const quote = quoteFromPreview(publicPrice);
+                  setVerify(null);
+                  setEdit({model: {...verify, pricing_status:'verified_official',
+                    pricing_details: {...quote, public_reference: quote,
+                      openrouter: previewModel?.openrouter_text_price ? quoteFromPreview(previewModel.openrouter_text_price) : undefined,
+                    },
+                  }});
+                }}>
+                  {t('Review cost', '核对采购成本')}
+                </Button>
+              ) : (
+              <Button disabled={busy || lookingUp} onClick={() => void run()}>
                 {verify.unpricedImport
                   ? t('Look up rates', '查找报价')
                   : t('Verify and publish', '验证并发布')}
               </Button>
+              )}
             </DialogFooter>
           </DialogContent>
         </Dialog>

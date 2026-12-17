@@ -13,6 +13,7 @@ pub(super) fn direct(host: &str) -> bool {
     matches!(
         host,
         "api.openai.com"
+            | "api.qnaigc.com"
             | "api.anthropic.com"
             | "generativelanguage.googleapis.com"
             | "api.deepseek.com"
@@ -32,6 +33,142 @@ pub(super) fn direct(host: &str) -> bool {
     ) || host.ends_with(".maas.qianwenaiapi.com")
         || host.ends_with(".maas.qwencloudapi.com")
         || host.ends_with(".maas.aliyuncs.com")
+}
+
+// Qiniu lists CNY per thousand tokens. The published brackets are (low, high],
+// with -1 as an open end. Preserve the entire schedule or decline the quote.
+fn qiniu_price(model: &Value, now: i64) -> Option<Value> {
+    let id = model["id"].as_str()?;
+    if model["private"] != false || id.is_empty() || id.len() > 200 {
+        return None;
+    }
+    if let Some(date) = model["retirement_at"].as_str().filter(|s| !s.is_empty())
+        && super::parse_iso_utc_date_to_epoch(date)? <= now
+    {
+        return None;
+    }
+    let rules = model["pricing_rules_v2"].as_array()?;
+    if rules.is_empty() || rules.len() > 33 {
+        return None;
+    }
+    let mut rates = Vec::new();
+    let mut tiers = Vec::new();
+    let mut low = 0;
+    for (index, rule) in rules.iter().enumerate() {
+        let input = rule["input_range"].as_array()?;
+        if input.len() != 2
+            || input[0].as_i64()? != low
+            || rule["output_range"] != json!([0, -1])
+            || rule["input_item_type"] != ""
+            || rule["output_item_type"] != ""
+            || !rule["details"].as_object()?.is_empty()
+            || rule.as_object()?.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "input_range"
+                        | "output_range"
+                        | "input_item_type"
+                        | "output_item_type"
+                        | "details"
+                        | "details_v2"
+                        | "item_order"
+                )
+            })
+        {
+            return None;
+        }
+        let high = input[1].as_i64()?;
+        if (index + 1 == rules.len() && high != -1) || (index + 1 < rules.len() && high <= low) {
+            return None;
+        }
+        let mut band = json!({"min_prompt_tokens":low.checked_add(1)?});
+        for (key, quote) in rule["details_v2"].as_object()? {
+            let (field, meter) = match key.as_str() {
+                "input" | "ncache" => ("prompt", "input_tokens"),
+                "output" => ("completion", "output_tokens"),
+                "cache" => ("input_cache_read", "cached_input_tokens"),
+                "c_cache" => ("input_cache_write", "cache_write_input_tokens"),
+                _ => return None,
+            };
+            if !band[field].is_null() || quote["unit_name"] != "token" || quote["unit_size"] != 1000
+            {
+                return None;
+            }
+            let amount = crate::providers::adapters::decimal(&quote["unit_price"])?;
+            if decimal_amount_to_nanos_per_1m(&amount, 1000)? <= 0 {
+                return None;
+            }
+            band[field] = json!(amount);
+            if index == 0 {
+                rates.push(json!({"meter":meter,"amount":amount,"currency":"CNY","per_units":1000,"unit":"token"}));
+            }
+        }
+        if band["prompt"].is_null() || band["completion"].is_null() {
+            return None;
+        }
+        if index > 0 {
+            for key in ["input_cache_read", "input_cache_write"] {
+                let meter = if key == "input_cache_read" {
+                    "cached_input_tokens"
+                } else {
+                    "cache_write_input_tokens"
+                };
+                if band[key].is_null() == rates.iter().any(|r| r["meter"] == meter) {
+                    return None;
+                }
+            }
+            tiers.push(band);
+        }
+        low = high;
+    }
+    Some(
+        json!({"model":id,"rates":rates,"source_rules":{"source":QINIU_SOURCE,"model":id,"tiers":tiers}}),
+    )
+}
+
+pub(super) const QINIU_SOURCE: &str = "https://www.qiniu.com/ai/models";
+pub(super) fn qiniu_document(html: &str) -> Option<Value> {
+    let models = crate::providers::adapters::qiniu_models(html)?;
+    let observed = crate::providers::adapters::now_ms()?;
+    let now = i64::try_from(observed / 1000).ok()?;
+    let mut counts = std::collections::BTreeMap::new();
+    let names = |m: &Value| {
+        std::iter::once(&m["id"])
+            .chain(m["model_alias"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 200)
+            .map(str::to_ascii_lowercase)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for m in &models {
+        for k in names(m) {
+            *counts.entry(k).or_insert(0usize) += 1;
+        }
+    }
+    let mut prices = Vec::new();
+    for m in &models {
+        let Some(mut price) = qiniu_price(m, now) else {
+            continue;
+        };
+        if counts.get(&m["id"].as_str()?.to_ascii_lowercase()) != Some(&1) {
+            continue;
+        }
+        let ids = names(m)
+            .into_iter()
+            .filter(|k| counts[k] == 1)
+            .collect::<Vec<_>>();
+        price["source_rules"]["explicit_model_ids"] = json!(ids);
+        price["source_rules"]["observed_at_ms"] = json!(observed);
+        prices.push(price);
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, html.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Some(
+        json!({"source":QINIU_SOURCE,"basis":"official_list","source_digest":digest,"observed_at_ms":observed,"prices":prices}),
+    )
 }
 
 // Reviewed standard synchronous regional prices per million tokens, 2026-12-16.
@@ -299,6 +436,24 @@ pub(super) fn parse(price: &Value, units: u64) -> Option<VerifiedProbeRates> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qiniu_requires_complete_unconditional_bands() {
+        let quote = json!({"unit_name":"token","unit_size":1000,"unit_price":"0.002"});
+        let rule = |lo: i64, hi: i64| json!({"input_range":[lo,hi],"output_range":[0,-1],"input_item_type":"","output_item_type":"","details":{},"details_v2":{"input":quote,"output":quote}});
+        let mut model = json!({"id":"example","private":false,"pricing_rules_v2":[rule(0,32000),rule(32000,-1)]});
+        let price = qiniu_price(&model, 0).unwrap();
+        assert_eq!(
+            price["source_rules"]["tiers"][0]["min_prompt_tokens"],
+            32001
+        );
+        assert_eq!(price["rates"][0]["currency"], "CNY");
+        model["pricing_rules_v2"][1] = rule(32001, -1);
+        assert!(qiniu_price(&model, 0).is_none());
+        model["pricing_rules_v2"][1] = rule(32000, -1);
+        model["pricing_rules_v2"][1]["details_v2"]["input_peak"] = quote;
+        assert!(qiniu_price(&model, 0).is_none());
+    }
 
     #[test]
     fn direct_quote_stays_in_its_region_and_band() {

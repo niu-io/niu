@@ -89,3 +89,9 @@ The 2026-11-01 implementation adds the prepared directory, key-first setup with 
 Acceptance requires a fresh account with no configured Providers, preset selection and cancellation, ownership-safe save and uncertain-write recovery, model selection and pool use without resale setup, account isolation, usage/cost provenance, and unchanged commercial behavior. Inspect the actual desktop and narrow workflows and verify agent readback contracts before declaring this journey delivered.
 
 Price-source evidence and unverified adapters are documented in [Provider price discovery](../reference/provider-price-discovery.md).
+
+### Reviewing direct channel prices
+
+Use **Import and review prices** to bring in a model without paying for a probe or publishing a sale price. This is the default for cross-currency quotes. Review the original schedule at 100%, apply a purchase discount or edit individual rates. Confirm the fixed settlement conversion before authorizing verification. Existing imports can look up prices from the model list.
+
+Qiniu's public model directory quotes CNY per thousand tokens. Niu uses complete continuous input bands and displays prices per million tokens. A band following (0, 32000] starts at 32001. Conditional, incomplete and ambiguous schedules require review. The OpenRouter comparison stays separate from the direct quote. A missing comparison does not establish that a model is profitable.
