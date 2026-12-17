@@ -339,13 +339,14 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
       </Label>
     </div>}
     {model && <div className="min-w-0 space-y-1.5">
-      <Label htmlFor="model-display-name">{uiT('Model display name', '模型显示名称')}</Label>
+      <Label htmlFor="model-display-name">{uiT('Catalog display name', '目录显示名称')}</Label>
       <Input id="model-display-name" disabled={disabled} maxLength={120} value={capabilities.catalog?.name ?? ''}
         placeholder={upstreamModel} onChange={event => {
           const name = event.target.value;
           setCapabilities(current => ({ ...current, catalog: { ...current.catalog, name: name || null } }));
         }} />
-      <p className="break-all text-xs text-muted-foreground">{uiT('Renaming keeps the API model ID', '改名不改变调用时使用的模型 ID')} · {model.public_model_id || model.alias}</p>
+      <p className="break-all text-xs text-muted-foreground">{uiT('The next upstream sync can replace this name. The API model ID stays the same.', '上游目录同步时可能覆盖此名称。调用时仍使用原模型 ID。')}</p>
+      <p className="break-all font-mono text-xs">{model.public_model_id || model.alias}</p>
     </div>}
     {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
       {uiT('Saving may pause this price, even for a name change. New calls through this source can stop until you confirm the price again.', '保存可能会暂停这项报价，改名也会触发。暂停后，此来源将停止接收新请求，直到你重新确认报价。')}

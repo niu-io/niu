@@ -29,8 +29,8 @@ export function decimal(n: string) {
 
 // Compare whole-request bands at every threshold in either schedule.
 // Missing optional meters and ceilings are not comparable unit prices.
-export function RateDifference({costs, other, currency, published, skipWrite}: {
-  costs: Rates[]; other: Rates[]; currency: string; published?: boolean; skipWrite: boolean;
+export function RateDifference({costs, other, currency, published, selling, skipWrite}: {
+  costs: Rates[]; other: Rates[]; currency: string; published?: boolean; selling?: boolean; skipWrite: boolean;
 }) {
   const { t } = useLocale();
   if (!other.length || !costs.length) return null;
@@ -57,7 +57,7 @@ export function RateDifference({costs, other, currency, published, skipWrite}: {
   });
   if (!lines.length) return null;
   return <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-    {published ? t('Provider list price above OpenRouter', '厂商公价高于 OpenRouter 参考价') : t('Cost exceeds the OpenRouter reference', '采购成本高于 OpenRouter 参考价')} · {currency} / {t('1M tokens','百万 Token')}
+    {selling ? t('Cost above standard selling price', '采购成本高于标准售价') : published ? t('Provider list price above OpenRouter', '厂商公价高于 OpenRouter 参考价') : t('Cost exceeds the OpenRouter reference', '采购成本高于 OpenRouter 参考价')} · {currency} / {t('1M tokens','百万 Token')}
     {lines}
   </p>;
 }

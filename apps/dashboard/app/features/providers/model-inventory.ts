@@ -1,4 +1,4 @@
-import type { ProviderPriceEvidence } from '@niu-io/sdk/admin';
+import type { ProviderPriceEvidence, ProviderOffer } from '@niu-io/sdk/admin';
 import {
   request,
   type ProviderCredentialOnboardingState,
@@ -14,8 +14,37 @@ export type Inventory = {
   readiness?: ProviderCredentialOnboardingState['models'];
   catalog?: ProviderCatalogModel[];
   advertised?: Map<string, ProviderPriceEvidence['prices'][number]>;
+  offers?: Map<string, ProviderOffer> | null;
+  catalogFailed?: boolean;
   failed?: boolean;
 };
+
+export async function providerOffers(token: string, provider: string, signal: AbortSignal) {
+  const offers = new Map<string, ProviderOffer>();
+  const cursors = new Set<string>();
+  let after = '';
+  do {
+    const page = await request<{ data: ProviderOffer[]; next_after?: string }>(
+      token, `/api/v1/admin/providers/${encodeURIComponent(provider)}/offers?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
+      'GET', undefined, signal,
+    );
+    for (const offer of page.data) offers.set(offer.model_alias, offer);
+    after = page.next_after || '';
+    if (after && cursors.has(after)) throw new Error('Price list unavailable.');
+    cursors.add(after);
+  } while (after && !signal.aborted);
+  return offers;
+}
+
+export async function comparisonCatalog(token: string, key: string, signal: AbortSignal) {
+  const result = await request<{ data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence }>(
+    token, `${base}/${encodeURIComponent(key)}/catalog`, 'GET', undefined, signal,
+  );
+  const evidence = result.pricing;
+  const advertised = evidence?.source === 'https://openrouter.ai/api/v1/models' && evidence.basis === 'advertised'
+    ? new Map(evidence.prices.map(price => [price.model, price])) : undefined;
+  return { catalog: result.data, advertised };
+}
 
 // A catalog read is explicit. Never send the operator's search text to upstreams.
 export async function inventory(
@@ -32,6 +61,7 @@ export async function inventory(
       !c.identity?.retired_at &&
       (c.provider || c.supplier),
   );
+  const quotes = new Map<string, Promise<Map<string, ProviderOffer> | null>>();
   let cursor = 0;
   const results: Inventory[] = [];
   await Promise.all(
@@ -47,6 +77,10 @@ export async function inventory(
           ).data.filter((m) => m.vendor_id === connection.id && !m.owner_funded);
           if (!signal.aborted) onProgress?.(results.map((row) => ({ ...row })));
           if (item.models.length) {
+            const provider = (connection.provider ?? connection.supplier)?.id;
+            if (discover && provider && !quotes.has(provider)) {
+              quotes.set(provider, providerOffers(token, provider, signal).catch(() => null));
+            }
             try {
               item.readiness = (
                 await request<{ data: ProviderCredentialOnboardingState }>(
@@ -61,18 +95,22 @@ export async function inventory(
               item.failed = true;
             }
           }
+          const id = (connection.provider ?? connection.supplier)?.id;
+          if (discover && id && item.models.length) {
+            item.offers = await quotes.get(id);
+            if (!signal.aborted) onProgress?.(results.map(row => ({ ...row })));
+          }
           if (
             discover &&
             connection.enabled &&
             connection.has_credential &&
             !connection.identity?.paused_at
           ) {
-            const result = await request<{ data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence }>(
-              token, `${path}/catalog`, 'GET', undefined, signal,
-            );
-            item.catalog = result.data;
-            if (result.pricing?.source === 'https://openrouter.ai/api/v1/models' && result.pricing.basis === 'advertised') {
-              item.advertised = new Map(result.pricing.prices.map(price => [price.model, price]));
+            try {
+              Object.assign(item, await comparisonCatalog(token, connection.id, signal));
+            } catch {
+              item.catalogFailed = true;
+              item.failed = true;
             }
           }
         } catch {
@@ -111,6 +149,13 @@ export function alternateSources(rows: Inventory[], current: ProviderModel) {
     }
   }
   return { names: [...candidates], incomplete: rows.some((row) => row.failed) };
+}
+
+// New imports have a disabled mapping until the first price is confirmed.
+// Only use this fallback for a model without a matching readiness record.
+export function awaitingInitialPrice(c: ProviderConnection, m: ProviderModel, hasOffer: boolean) {
+  return c.enabled && c.has_credential && !c.identity?.paused_at && !m.upstream_isolated &&
+    !hasOffer && !m.has_text_offer && !m.owner_funded && !m.capabilities.video_schema;
 }
 
 // Before per-key onboarding records existed, callable status was recorded
