@@ -12,8 +12,9 @@ pub(crate) mod typesafe;
 use crate::catalog_metadata::CatalogMetadata;
 pub(crate) use estimate::{Quantity, estimate};
 pub(crate) use qiniu::model_square_metadata as qiniu_model_square_metadata;
+pub(crate) use qiniu::models as qiniu_models;
 use serde_json::Value;
-pub(crate) use types::{Descriptor, Pricing, now_ms};
+pub(crate) use types::{Descriptor, Pricing, decimal, now_ms};
 
 const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const PRICE_SOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

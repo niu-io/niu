@@ -10,6 +10,7 @@ description: "Generated TypeScript declaration for ProviderCatalogModel"
 ```typescript
 export type ProviderCatalogModel = {
     /** Public text rates before agreements, in nanounits per million tokens. */
+    openrouter_text_price?: ProviderCatalogModel['public_text_price'];
     public_text_price?: {
         source: string;
         currency: string;

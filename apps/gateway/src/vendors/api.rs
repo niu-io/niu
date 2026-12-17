@@ -12,10 +12,7 @@ use uuid::Uuid;
 
 const MAX_MODEL_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 
-async fn qiniu_public_metadata(
-    state: &AppState,
-    timeout: Duration,
-) -> Option<std::collections::BTreeMap<String, crate::catalog_metadata::CatalogMetadata>> {
+pub(super) async fn qiniu_public_document(state: &AppState, timeout: Duration) -> Option<String> {
     const URL: &str = "https://www.qiniu.com/ai/models";
     let client = crate::upstream::configured_client_for_endpoint(state, URL, timeout)
         .await
@@ -32,7 +29,7 @@ async fn qiniu_public_metadata(
         }
         bytes.extend_from_slice(&chunk);
     }
-    crate::providers::adapters::qiniu_model_square_metadata(std::str::from_utf8(&bytes).ok()?)
+    String::from_utf8(bytes).ok()
 }
 
 /// Diagnostics use only server-owned authentication, never client headers.
@@ -1811,6 +1808,79 @@ pub async fn list_models(
 ///     "x-niu-implementation": "implemented"
 ///   },
 ///   "schemas": {
+///     "ProviderTextPrice": {
+///       "type": "object",
+///       "description": "Published synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
+///       "required": [
+///         "source",
+///         "currency",
+///         "bands",
+///         "write_ceiling"
+///       ],
+///       "properties": {
+///         "source": {
+///           "type": "string",
+///           "format": "uri"
+///         },
+///         "currency": {
+///           "type": "string"
+///         },
+///         "effective_until_epoch": {
+///           "type": ["integer", "null"],
+///           "description": "Exclusive end of this price in Unix seconds, if scheduled."
+///         },
+///         "write_ceiling": {
+///           "type": "boolean"
+///         },
+///         "bands": {
+///           "type": "array",
+///           "minItems": 1,
+///           "items": {
+///             "type": "object",
+///             "required": [
+///               "minimum_input_tokens",
+///               "prompt_rate",
+///               "completion_rate"
+///             ],
+///             "properties": {
+///               "cached_prompt_rate": {
+///                 "type": [
+///                   "string",
+///                   "null"
+///                 ],
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "cache_write_prompt_rate": {
+///                 "type": [
+///                   "string",
+///                   "null"
+///                 ],
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "reasoning_completion_rate": {
+///                 "type": [
+///                   "string",
+///                   "null"
+///                 ],
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "minimum_input_tokens": {
+///                 "type": "string",
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "prompt_rate": {
+///                 "type": "string",
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "completion_rate": {
+///                 "type": "string",
+///                 "pattern": "^[0-9]+$"
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
 ///     "ProviderCatalogModel": {
 ///       "type": "object",
 ///       "additionalProperties": false,
@@ -1821,79 +1891,8 @@ pub async fn list_models(
 ///         "catalog"
 ///       ],
 ///       "properties": {
-///         "public_text_price": {
-///           "type": "object",
-///           "description": "Direct Provider public synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
-///           "required": [
-///             "source",
-///             "currency",
-///             "bands",
-///             "write_ceiling"
-///           ],
-///           "properties": {
-///             "source": {
-///               "type": "string",
-///               "format": "uri"
-///             },
-///             "currency": {
-///               "type": "string"
-///             },
-///             "effective_until_epoch": {
-///               "type": ["integer", "null"],
-///               "description": "Exclusive end of this price in Unix seconds, if scheduled."
-///             },
-///             "write_ceiling": {
-///               "type": "boolean"
-///             },
-///             "bands": {
-///               "type": "array",
-///               "minItems": 1,
-///               "items": {
-///                 "type": "object",
-///                 "required": [
-///                   "minimum_input_tokens",
-///                   "prompt_rate",
-///                   "completion_rate"
-///                 ],
-///                 "properties": {
-///                   "cached_prompt_rate": {
-///                     "type": [
-///                       "string",
-///                       "null"
-///                     ],
-///                     "pattern": "^[0-9]+$"
-///                   },
-///                   "cache_write_prompt_rate": {
-///                     "type": [
-///                       "string",
-///                       "null"
-///                     ],
-///                     "pattern": "^[0-9]+$"
-///                   },
-///                   "reasoning_completion_rate": {
-///                     "type": [
-///                       "string",
-///                       "null"
-///                     ],
-///                     "pattern": "^[0-9]+$"
-///                   },
-///                   "minimum_input_tokens": {
-///                     "type": "string",
-///                     "pattern": "^[0-9]+$"
-///                   },
-///                   "prompt_rate": {
-///                     "type": "string",
-///                     "pattern": "^[0-9]+$"
-///                   },
-///                   "completion_rate": {
-///                     "type": "string",
-///                     "pattern": "^[0-9]+$"
-///                   }
-///                 }
-///               }
-///             }
-///           }
-///         },
+///         "public_text_price": {"$ref":"#/components/schemas/ProviderTextPrice"},
+///         "openrouter_text_price": {"$ref":"#/components/schemas/ProviderTextPrice","description":"Comparison only. Never a substitute for a direct provider's price."},
 ///         "catalog": {
 ///           "$ref": "#/components/schemas/CatalogMetadata"
 ///         },
@@ -2151,13 +2150,14 @@ async fn read_inventory(
             adapter.pricing(&serde_json::Value::Null)
         }
     });
-    let qiniu_metadata = if integration.effective_type == "qiniu"
-        && vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1"
-    {
-        qiniu_public_metadata(state, timeout).await
+    let qiniu_html = if vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1" {
+        qiniu_public_document(state, timeout).await
     } else {
         None
     };
+    let qiniu_metadata = qiniu_html
+        .as_deref()
+        .and_then(crate::providers::adapters::qiniu_model_square_metadata);
     let data = models
         .iter()
         .filter_map(|model| {
@@ -2218,7 +2218,13 @@ async fn read_inventory(
         }
     });
     if preview {
-        super::onboarding::preview_public_rates(state, &vendor.api_base, &mut result).await;
+        super::onboarding::preview_public_rates(
+            state,
+            &vendor.api_base,
+            &mut result,
+            qiniu_html.as_deref(),
+        )
+        .await;
     }
     Ok((vendor.revision, result))
 }
