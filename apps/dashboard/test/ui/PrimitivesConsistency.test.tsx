@@ -1017,7 +1017,7 @@ it('keeps model costs structured, percentage-paid and scoped to a single verific
   expect(costs).toContain('BigInt(n) * BigInt(bps)');
   expect(costs).not.toContain('/agreements/parse');
   expect(costs).toContain('operator_disabled: !unpricedImport');
-  expect(costs).toContain('enabled && !isolated && !offer && !m.has_text_offer && !m.owner_funded');
+  expect(costs).toContain('awaitingInitialPrice(c, m, !!offer)');
   expect(costs).toContain('verify.unpricedImport');
   expect(costs).toContain('verify_model: true');
   expect(costs).toContain('probe_budget_authorized: !lookup');
@@ -1251,6 +1251,8 @@ it('targets a unique pending provider replacement without granting authority fro
 it('separates display names, upstream replacements and price review', () => {
   const form = readFileSync(resolve('app/features/providers/components/ModelMappingForm.tsx'), 'utf8');
   expect(form).toContain('id="model-display-name"');
+  expect(form).toContain('The next upstream sync can replace this name.');
+  expect(form).toContain('model.public_model_id || model.alias');
   expect(form).toContain('confirmedTarget !== upstreamModel.trim()');
   expect(form).toContain('if (targetNeedsReview ||');
   expect(form).toContain('priceAtRisk && <p role="alert"');
@@ -1272,4 +1274,20 @@ it('keeps mixed price reviews free and follows the original selection while reso
   expect(costs).toContain('location.state?.providerPath === path');
   expect(costs).toContain('if (recent) changeQuery(e.target.value)');
   expect(costs).toContain('if (restored) keepSelection(edit.model.vendor_id');
+});
+
+it('compares configured sources with candidates using the same cost inventory and exact key scope', () => {
+  const read = (file: string) => readFileSync(resolve(`app/features/${file}`), 'utf8');
+  const shared = read('providers/model-inventory.ts');
+  const directory = read('provider-business/ModelDirectory.tsx');
+  expect(shared).toContain('!hasOffer && !m.has_text_offer && !m.owner_funded');
+  expect(shared).toContain('quotes.has(provider)');
+  expect(directory).toContain('awaitingInitialPrice(c, item.model');
+  expect(directory).toContain('model.capabilities.catalog?.name');
+  expect(directory).toContain('compare || !item.model');
+  expect(directory).toContain('item.offers?.get(model.alias)');
+  expect(directory).toContain("if (model) search.set('scope', '1')");
+  expect(directory).toContain('sameCurrency ?');
+  expect(directory).toContain('interrupted && !interrupted.catalogFailed');
+  expect(directory).toContain('await comparisonCatalog(token, key, controller.signal)');
 });

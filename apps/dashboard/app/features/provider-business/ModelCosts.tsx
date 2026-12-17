@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
-import { isolationReason, publishedRoute } from '@/features/providers/model-inventory';
+import { isolationReason, publishedRoute, providerOffers, awaitingInitialPrice } from '@/features/providers/model-inventory';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
@@ -1131,18 +1131,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       try {
         const [result, offers, inventory, published] = await Promise.all([
           get<{ data: Agreement[]; discovered_candidates: Candidate[] }>('/agreements'),
-          (async () => {
-            const offers = new Map<string, ProviderOffer>();
-            let after = '';
-            do {
-              const page = await get<{ data: ProviderOffer[]; next_after?: string }>(
-                `/offers?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
-              );
-              for (const offer of page.data) offers.set(offer.model_alias, offer);
-              after = page.next_after || '';
-            } while (after && !controller.signal.aborted);
-            return offers;
-          })(),
+          providerOffers(token, providerId, controller.signal),
           configuredModels(token, providerId, controller.signal).catch(() => null),
           loadPublicCatalogModels({ signal: controller.signal, force: true })
             .then(({ models }) => models.filter((m) => m.callable === true).map((m) => m.id))
@@ -1215,15 +1204,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             const offer = offers.get(m.alias);
             const enabled = c.enabled && c.has_credential && !c.identity?.paused_at;
             const isolated = !!m.upstream_isolated || !!offer?.upstream_isolated;
-            // Imports start with routing disabled until their first price is confirmed.
-            // Never infer a pause from a disabled mapping with no offer or readiness row.
-            const unpricedImport =
-              enabled &&
-              !isolated &&
-              !offer &&
-              !m.has_text_offer &&
-              !m.owner_funded &&
-              !m.capabilities.video_schema;
+            const unpricedImport = awaitingInitialPrice(c, m, !!offer);
             next.push({
               model: {
                 configuredOnly: true,
