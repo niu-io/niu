@@ -1167,18 +1167,18 @@ it('separates provider request fees, retail fees and verification consent', () =
   expect(page).toContain('purchase_request_fee_nanos: fee.toString()');
   expect(page).toContain('purchase_request_fee_nanos: sourceFee');
   expect(page).toContain('m.selling_price.request_fee_nanos');
-  expect(page).toContain('busy || lookingUp || invalidLimit');
+  expect(page).toContain('busy || invalidLimit');
   expect(page).toContain('probe_bound_nanos');
 });
 
 it('keeps a purchase rate paused while the admin corrects costs after rotation', () => {
   const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
   const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
-  expect(keys).toContain('pendingModels.length > 0 || (connection.enabled && disabledModels.length > 0)');
+  expect(keys).toContain('pendingModels.length > 0 || (connection.enabled && otherDisabled > 0)');
   expect(costs).toContain('setEdit(reviewRow)');
   expect(costs).toContain('activate: offer.active');
   expect(costs).toContain('Save and review');
-  expect(costs).toContain('reviewRevision.current = pausedRevision');
+  expect(costs).toContain('reviewRevision.current = pausedRevision && edit.offer');
   expect(costs).toContain('rate_revision: resumeOffer.revision');
 });
 
@@ -1310,4 +1310,18 @@ it('keeps reference prices visible without asking for another import after provi
   expect(costs).toContain('<PublicQuote model={row.referenceOnly} imported />');
   expect(costs).toContain('setEdit({model: lookup, referenceOnly:');
   expect(costs).toContain('setPreview({target: lookup, failed: true})');
+});
+
+it('separates paused replacement prices from unrelated models and targets a single review', () => {
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(keys).toContain('pauseImpact?.vendor_revision === impactRevision');
+  expect(keys).toContain('unproven_account_deactivated_offers');
+  expect(keys).toContain('disabledModels.filter(m => pausedAliases.includes(m.model_alias))');
+  expect(keys).toContain('&review=paused');
+  expect(costs).toContain("next.delete('review')");
+  expect(costs).toContain('r.offer.id === offerId');
+  expect(costs).toContain('(inventoryRows?.length ?? 0) - ready - off.size');
+  expect(costs).toContain('const sourceOff = off.has(row);');
+  expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias');
 });

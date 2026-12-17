@@ -32,6 +32,7 @@ import {
   type OnboardProviderCredentialResult,
   type ProviderConnection,
   type ProviderConnectionWrite,
+  type ProviderModel,
   type ProviderCredentialOnboardingState,
   type ProviderCredentialPauseImpact,
   type VendorOnboardingJob,
@@ -278,7 +279,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [disableTarget, setDisableTarget] = useState<ProviderConnection | null>(null);
   const [pauseImpact, setPauseImpact] = useState<ProviderCredentialPauseImpact | null>(null);
   const [pauseImpactLoading, setPauseImpactLoading] = useState(false);
-  const pauseImpactCache = useRef(new Map<string, ProviderCredentialPauseImpact>());
+
   const [disconnectTarget, setDisconnectTarget] = useState<ProviderConnection | null>(null);
   const [rateLimitTarget, setRateLimitTarget] = useState<ProviderConnection | null>(null);
   const credentialTrigger = useRef<HTMLButtonElement | null>(null);
@@ -557,16 +558,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     });
   }
 
+  const impactTarget = disableTarget ?? (editMode === 'rotate' ? activeConnection : null);
+  const impactId = impactTarget?.id;
+  const impactRevision = impactTarget?.revision;
+  const currentImpact = pauseImpact?.vendor_id === impactId && pauseImpact?.vendor_revision === impactRevision ? pauseImpact : null;
   useEffect(() => {
-    if (!disableTarget || !token) {
+    if (!impactId || !token) {
       setPauseImpact(null);
-      setPauseImpactLoading(false);
-      return;
-    }
-    const cacheKey = `${disableTarget.id}:${disableTarget.revision}`;
-    const cached = pauseImpactCache.current.get(cacheKey);
-    if (cached) {
-      setPauseImpact(cached);
       setPauseImpactLoading(false);
       return;
     }
@@ -575,24 +573,23 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     setPauseImpactLoading(true);
     void request<{ data: ProviderCredentialPauseImpact }>(
       token,
-      `/api/v1/admin/providers/connections/${encodeURIComponent(disableTarget.id)}/impact`,
+      `/api/v1/admin/providers/connections/${encodeURIComponent(impactId)}/impact`,
       'GET',
       undefined,
       controller.signal,
     )
       .then(res => {
         if (controller.signal.aborted || !res?.data) return;
-        pauseImpactCache.current.set(cacheKey, res.data);
         setPauseImpact(res.data);
       })
       .catch(() => {
-        // Fallback summary from pooled siblings remains available if impact read fails.
+        // An enabled sibling alone does not prove coverage for a particular model.
       })
       .finally(() => {
         if (!controller.signal.aborted) setPauseImpactLoading(false);
       });
     return () => controller.abort();
-  }, [disableTarget, token]);
+  }, [impactId, impactRevision, token]);
 
   const onboardingRequestRef = useRef<AbortController | null>(null);
   const loadOnboardingStates = useCallback(() => {
@@ -615,6 +612,17 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               undefined,
               controller.signal,
             );
+            // A new key can reset verification even for a source the administrator turned off.
+            if (res.data.models.some(m => !m.callable_ready && !m.operator_disabled && m.pricing_status.startsWith('verified_'))) {
+              const configured = await request<{ data: ProviderModel[] }>(
+                token, `/api/v1/admin/providers/connections/${encodeURIComponent(conn.id)}/models`, 'GET', undefined, controller.signal,
+              ).catch(() => null);
+              const off = new Set(configured?.data.filter(m => m.vendor_id === conn.id && m.configured_enabled === false && m.has_text_offer).map(m => m.alias));
+              if (off.size) return [conn.id, {
+                ...res.data,
+                models: res.data.models.map(m => off.has(m.model_alias) && !m.callable_ready ? {...m, operator_disabled: true} : m),
+              }] as const;
+            }
             return [conn.id, res.data] as const;
           } catch {
             return null;
@@ -1105,14 +1113,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     </>;
   }
 
-  const modelsHref = providerId ? `/admin/providers/${encodeURIComponent(providerSlug ?? providerId)}` : '';
+  const modelsHref = providerSlug || providerId ? `/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}` : '';
   const remainingActiveSiblings = (target: ProviderConnection | null) =>
     target
       ? pooledConnectionsFor(target, connections).filter(
           candidate => candidate.id !== target.id && candidate.enabled && candidate.has_credential,
         ).length
       : 0;
-  const disableRemaining = remainingActiveSiblings(disableTarget);
   const disconnectRemaining = remainingActiveSiblings(disconnectTarget);
   const editEndpointUnchanged = Boolean(
     activeConnection && editEndpointBase.trim() === activeConnection.api_base,
@@ -1227,6 +1234,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const callableModels = readinessRows.filter(r => r.callable_ready);
           const isolatedModels = readinessRows.filter(r => !r.callable_ready && Boolean(r.health_isolated));
           const disabledModels = readinessRows.filter(r => !r.callable_ready && !r.health_isolated && r.operator_disabled);
+          const rotation = onboarding?.recent_jobs.find(j => j.job_kind === 'rotate_candidate' && j.status === 'succeeded');
+          const pausedAliases = rotation?.coverage_diff?.unproven_account_deactivated_offers;
+          const pausedByRotation = connection.enabled && connection.identity?.short_label &&
+            Array.isArray(pausedAliases) && rotation?.candidate_revision === connection.revision
+              ? disabledModels.filter(m => pausedAliases.includes(m.model_alias)) : [];
+          const otherDisabled = disabledModels.length - pausedByRotation.length;
           const pendingModels = readinessRows.filter(r => !r.callable_ready && !r.health_isolated && !r.operator_disabled);
           const effectiveCallableCount =
             readinessRows.length > 0
@@ -1268,6 +1281,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     : isCoolingDown
                       ? uiT('Cooling down', '上游冷却中')
                       : uiT('Upstream isolated', '上游隔离待验证')
+                  : pausedByRotation.length > 0 && !effectiveCallableCount
+                    ? uiT('Review costs after replacement', '换钥后待核价')
                   : isWaitingPricing
                     ? uiT('Awaiting procurement terms', '待补充采购约定')
                     : isAwaitingRetail
@@ -1508,12 +1523,36 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   )}
                 </div>
               )}
-              {!needsKey && (pendingModels.length > 0 || (connection.enabled && disabledModels.length > 0)) && (
+              {!needsKey && pausedByRotation.length > 0 && (providerSlug || providerId) && (
+                <div className="space-y-2 border-l-2 border-primary pl-3 text-sm">
+                  <p className="font-medium">{uiT(
+                    `Review ${pausedByRotation.length} prices paused by the key change`,
+                    `换钥后有 ${pausedByRotation.length} 项报价待核对`,
+                  )}</p>
+                  <p className="text-muted-foreground">{uiT(
+                    'Check the new account’s rates before enabling each model. Other models keep their current state.',
+                    '核对新账户的采购成本后逐项启用。其他型号的状态不变。',
+                  )}</p>
+                  <ul className="max-h-60 divide-y overflow-y-auto">
+                    {pausedByRotation.map(model => (
+                      <li key={model.model_alias} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span className="break-all">{model.upstream_model || model.model_alias}</span>
+                        <Button size="sm" variant="outline" asChild>
+                          <Link to={`${modelsHref}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}&model=${encodeURIComponent(model.model_alias)}&review=paused`}>
+                            {uiT('Review paused price', '核对停用报价')}
+                          </Link>
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!needsKey && (pendingModels.length > 0 || (connection.enabled && otherDisabled > 0)) && (
                 <div className="space-y-2 border-l-2 pl-3 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
                       {pendingModels.length > 0 && uiF('Discovered {0} model(s) awaiting pricing or verification (not callable yet)', [pendingModels.length])}
-                      {disabledModels.length > 0 && <span className="block">{uiT(`Paused models · ${disabledModels.length}`, `${disabledModels.length} 个模型已停用`)}</span>}
+                      {otherDisabled > 0 && <span className="block">{uiT(`Paused models · ${otherDisabled}`, `${otherDisabled} 个模型已停用`)}</span>}
                     </span>
                     {(providerSlug || providerId) && (
                       <Button asChild size="xs" variant="outline">
@@ -1527,7 +1566,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   </div>
                   <p className="text-muted-foreground">
                     {!pendingModels.length
-                      ? uiT('Check the rates for this key before enabling a paused model.', '启用前请核对当前密钥的采购成本。')
+                      ? uiT('These models stay off unless you choose to resume them.', '这些型号将保持停用，无需随其他型号一起恢复。')
                       : quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
                   </p>
                 </div>
@@ -2050,6 +2089,28 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   className="space-y-4"
                 >
                   <div className="space-y-2">
+                    {pauseImpactLoading ? (
+                      <p className="text-sm" role="status">{uiT('Checking backup sources…', '正在检查备用来源…')}</p>
+                    ) : currentImpact ? (
+                      <div className="space-y-1 text-sm">
+                        <p>{uiT(
+                          `${currentImpact.affected_model_count} active models use this key. ${currentImpact.models_losing_all_coverage} have no backup.`,
+                          `当前有 ${currentImpact.affected_model_count} 个启用中的模型使用此密钥，其中 ${currentImpact.models_losing_all_coverage} 个没有备用来源。`,
+                        )}</p>
+                        {currentImpact.affected_models.length > 0 && (
+                          <ul className="max-h-36 divide-y overflow-y-auto">
+                            {currentImpact.affected_models.map(item => (
+                              <li key={item.alias} className="flex flex-wrap items-center justify-between gap-2 py-1">
+                                <span className="break-all">{item.alias}</span>
+                                <Badge variant={item.loses_all_coverage ? 'destructive' : 'secondary'}>
+                                  {item.loses_all_coverage ? uiT('No backup source', '无备用来源') : uiF('{0} backup', [item.remaining_healthy_sources])}
+                                </Badge>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ) : <p className="text-sm">{uiT('Backup availability is unknown.', '暂时无法确认备用来源。')}</p>}
                     <Label htmlFor="rotate-candidate-secret">{uiT("New provider API key", "新供应商 API 密钥")}</Label>
                     <Input
                       id="rotate-candidate-secret"
@@ -2067,8 +2128,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {uiT(
-                        `Niu verifies the replacement key with a bounded probe (up to ${capLabel}, paid by platform) BEFORE switching. Your current key stays in service if verification fails.`,
-                        `牛元会在切换前对新密钥执行受限实测验证（上限 ${capLabel}，由平台承担）。若验证失败，当前生效密钥不受影响并继续提供服务。`,
+                        `Niu pays up to ${capLabel} to test the new key. A failed check keeps the old key. A successful check can switch automatically. You will be asked before any prices are paused.`,
+                        `平台最多支付 ${capLabel} 实测新密钥。失败时保留原密钥。通过后可直接切换，若需暂停报价，会先请你确认。`,
                       )}
                     </p>
                   </div>
@@ -2119,7 +2180,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                               `新密钥的计费账户尚未核实。切换后将暂停 ${unprovenOffers.length} 项报价，核对成本后可重新启用。`
                             )}</p>
                             <ul className="max-h-[22dvh] divide-y overflow-y-auto text-xs">
-                              {unprovenOffers.map(model=><li className="break-all py-2" key={model}>{model}</li>)}
+                              {unprovenOffers.map(model => {
+                                const source = currentImpact?.affected_models.find(item => item.alias === model);
+                                return (
+                                  <li className="break-all py-2" key={model}>
+                                    {model}
+                                    <p className={source?.loses_all_coverage ? 'text-destructive' : 'text-muted-foreground'}>
+                                      {!source ? uiT('Backup availability unknown', '备用来源待核实')
+                                        : source.loses_all_coverage ? uiT('No backup. Requests will stop until enabled.', '无备用来源，重新启用前将无法调用。')
+                                        : uiF('{0} backup', [source.remaining_healthy_sources])}
+                                    </p>
+                                  </li>
+                                );
+                              })}
                             </ul>
                             <Label className="flex cursor-pointer items-start gap-2">
                               <Checkbox id="allow-unproven-deactivation"
@@ -2181,24 +2254,24 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         <DialogHeader>
           <DialogTitle>{uiT("Disable this API key?")}</DialogTitle>
           <DialogDescription>
-            {pauseImpact ? (
-              pauseImpact.models_losing_all_coverage > 0
-                ? uiF("{0} active model(s) will lose all coverage if this key is paused ({1} total affected). The stored API key is kept and can be re-enabled anytime.", [pauseImpact.models_losing_all_coverage, pauseImpact.affected_model_count])
-                : pauseImpact.affected_model_count > 0
-                  ? uiF("All {0} affected model(s) still have healthy backup keys that will continue serving traffic. The stored API key is kept and can be re-enabled anytime.", [pauseImpact.affected_model_count])
+            {currentImpact ? (
+              currentImpact.models_losing_all_coverage > 0
+                ? uiF("{0} active model(s) will lose all coverage if this key is paused ({1} total affected). The stored API key is kept and can be re-enabled anytime.", [currentImpact.models_losing_all_coverage, currentImpact.affected_model_count])
+                : currentImpact.affected_model_count > 0
+                  ? uiF("All {0} affected model(s) still have healthy backup keys that will continue serving traffic. The stored API key is kept and can be re-enabled anytime.", [currentImpact.affected_model_count])
                   : uiT("No active models currently depend on this key. The stored API key is kept and can be re-enabled anytime.", "当前没有启用中的模型依赖此密钥。暂停后会保留密钥，随时可重新启用。")
-            ) : disableRemaining > 0
-              ? uiF("Other enabled API keys on this endpoint ({0} remaining) will continue serving traffic automatically. The stored API key is kept and can be re-enabled anytime.", [disableRemaining])
-              : uiT("This is the last enabled key for this endpoint. Models using it will stop receiving new requests until another key is enabled. The stored API key is kept and can be re-enabled anytime.", "这是此接口地址的最后一个已启用密钥。停用后相关模型将暂停接收新请求，密钥会保留并可随时重新启用。")}
+            ) : uiT('Pausing stops new requests on this key. Models without a verified backup will be unavailable. The key is kept for recovery.',
+              '暂停后此密钥不再接收新请求。没有可用备用来源的模型将中断，密钥会保留以便恢复。')}
           </DialogDescription>
         </DialogHeader>
         {disableTarget?.rotation_pending && <p className="text-sm">{uiT('Pausing also cancels the pending key replacement.', '暂停也会取消待处理的密钥替换。')}</p>}
+        {!pauseImpactLoading && !currentImpact && <p role="alert" className="text-sm">{uiT('Backup availability is unknown.', '暂时无法确认备用来源。')}</p>}
         {pauseImpactLoading && (
           <p className="text-xs text-muted-foreground" role="status">{uiT("Checking affected models…", "正在核对受影响模型…")}</p>
         )}
-        {pauseImpact && pauseImpact.affected_models.length > 0 && (
+        {currentImpact && currentImpact.affected_models.length > 0 && (
           <ul className="max-h-40 space-y-1 overflow-y-auto rounded-[var(--radius-panel)] border border-border/70 p-3 text-xs">
-            {pauseImpact.affected_models.map(item => (
+            {currentImpact.affected_models.map(item => (
               <li key={item.alias} className="flex items-center justify-between gap-2">
                 <span className="truncate font-mono">{item.alias}</span>
                 <Badge variant={item.loses_all_coverage ? 'destructive' : 'secondary'}>

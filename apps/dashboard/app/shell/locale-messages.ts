@@ -5134,6 +5134,8 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Supply qualified": "供货已验证",
   "{0} qualified offers": "{0} 个报价通过供货验证",
   "Discovered {0} models · added {1}": "发现 {0} 个模型，新增 {1} 个",
+  "Review existing prices and model access before enabling service.": "已有报价，请核对成本和模型权限后启用。",
+  "Review models and costs": "查看模型与成本",
   "No models active": "未启用模型",
   "No models imported yet.": "尚未导入模型。",
   "Select models to enable them on this platform.": "选择要在此平台上启用的模型。",
