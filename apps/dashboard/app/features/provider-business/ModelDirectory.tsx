@@ -9,7 +9,8 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale } from '@/shell/ui-locale';
-import type { ProviderModel } from '@/features/providers/api';
+import { ChannelQuote } from './AddChannelModels';
+import type { ProviderCatalogModel, ProviderModel } from '@/features/providers/api';
 import { isolationReason, inventory, publishedRoute, type Inventory } from '@/features/providers/model-inventory';
 
 export default function ModelDirectory() {
@@ -26,12 +27,12 @@ export default function ModelDirectory() {
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
   const query = q.trim().toLowerCase();
-  const [requestState, setRequestState] = useState({ discover: false });
-  const { discover } = requestState;
+  const discover = params.get('source') === 'upstream';
+  const [refresh, setRefresh] = useState(0);
   const [publicIds, setPublicIds] = useState<string[] | null>();
   const [showAllPublic, setShowAllPublic] = useState(false);
   useEffect(() => {
-    if (requestState.discover) return;
+    if (discover) return;
     const controller = new AbortController();
     setPublicIds(undefined);
     loadPublicCatalogModels({ signal: controller.signal, force: true })
@@ -43,7 +44,7 @@ export default function ModelDirectory() {
         if (!controller.signal.aborted) setPublicIds(null);
       });
     return () => controller.abort();
-  }, [requestState]);
+  }, [discover, refresh]);
   const [filter, setFilter] = useState<'all' | 'ready' | 'review' | 'paused'>('all');
   const [limit, setLimit] = useState(40);
   const [data, setData] = useState<Inventory[]>([]);
@@ -54,7 +55,7 @@ export default function ModelDirectory() {
     setLoading(true);
     setData([]);
     setError(false);
-    inventory(token, requestState.discover, controller.signal, setData)
+    inventory(token, discover, controller.signal, setData)
       .then((rows) => {
         if (!controller.signal.aborted) setData(rows);
       })
@@ -65,15 +66,15 @@ export default function ModelDirectory() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [token, requestState]);
+  }, [token, discover, refresh]);
   const matches = (...names: (string | null | undefined)[]) =>
     names.some((n) => n?.toLowerCase().includes(query));
-  const items = data.flatMap(({ connection: c, models, catalog, readiness }) => {
+  const items = data.flatMap(({ connection: c, models, catalog, readiness, advertised }) => {
     const provider = c.provider ?? c.supplier;
     const slug = providerDirectory?.find((p) => p.id === provider?.id)?.slug;
     const path = slug ? `/admin/providers/${encodeURIComponent(slug)}` : '';
     const known = new Set(models?.map((m) => m.upstream_model));
-    const list: { id: string; name: string; model?: ProviderModel }[] = [];
+    const list: { id: string; name: string; model?: ProviderModel; candidate?: ProviderCatalogModel }[] = [];
     for (const model of models ?? []) {
       if (matches(model.alias, model.public_model_id, model.upstream_model, provider?.name))
         list.push({ id: model.upstream_model, name: model.public_model_id || model.alias, model });
@@ -81,13 +82,13 @@ export default function ModelDirectory() {
     for (const m of catalog ?? []) {
       if (!known.has(m.id) && matches(m.name, m.id, provider?.name)) {
         known.add(m.id);
-        list.push({ id: m.id, name: m.name || m.id });
+        list.push({ id: m.id, name: m.name || m.id, candidate: m });
       }
     }
     const status = new Map(readiness?.filter((r) => r.vendor_id === c.id).map((r) => [r.model_alias, r]));
     return list.map((item) => {
       const record = item.model && status.get(item.model.alias);
-      return { ...item, path, c, provider, record: record?.upstream_model === item.id ? record : undefined };
+      return { ...item, path, c, provider, advertised: advertised?.get(item.id), record: record?.upstream_model === item.id ? record : undefined };
     });
   });
   function group({ model, record, c }: (typeof items)[number]) {
@@ -101,7 +102,7 @@ export default function ModelDirectory() {
     return (record ? record.callable_ready : publishedRoute(c, model, publicIds)) ? 'ready' : 'review';
   }
   const rank = { new: 0, ready: 1, review: 2, paused: 3 };
-  items.sort((a, b) => rank[group(a)] - rank[group(b)] || a.name.localeCompare(b.name));
+  items.sort((a, b) => rank[group(a)] - rank[group(b)] || a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
   const visible = items.filter((item) =>
     discover ? !item.model : item.model && (filter === 'all' || group(item) === filter),
   );
@@ -121,7 +122,7 @@ export default function ModelDirectory() {
       <PageHeader
         title={t('Models', '模型')}
         action={
-          <Button asChild>
+          <Button asChild variant="outline">
             <Link to="/admin/providers">
               <IconPlus size={16} />
               {t('Connect a provider', '接入供应商')}
@@ -132,22 +133,28 @@ export default function ModelDirectory() {
       <div className="flex flex-wrap items-center gap-2">
         <Input
           type="search"
-          className="min-w-0 flex-1 basis-56"
+          className="min-w-0 flex-1 basis-full sm:basis-56"
           value={q}
           aria-label={t('Find a model', '查找模型')}
           placeholder={t('Model name, ID or provider', '搜索模型名称、ID 或供应商')}
           onChange={(e) => {
             setLimit(40);
             setFilter('all');
-            setParams(e.target.value ? { q: e.target.value } : {}, { replace: true });
+            const next = new URLSearchParams(params);
+            if (e.target.value) next.set('q', e.target.value);
+            else next.delete('q');
+            setParams(next, { replace: true });
           }}
         />
         <Button
           variant={discover ? 'secondary' : 'default'}
-          disabled={loading || !data.length}
+          disabled={!discover && (loading || !data.length)}
           onClick={() => {
             setFilter('all');
-            setRequestState({ discover: !discover });
+            const next = new URLSearchParams(params);
+            if (discover) next.delete('source');
+            else next.set('source','upstream');
+            setParams(next, { replace: true });
             setLimit(40);
           }}
         >
@@ -161,7 +168,7 @@ export default function ModelDirectory() {
           aria-label={t('Refresh', '刷新')}
           onClick={() => {
             reloadProviderDirectory?.();
-            setRequestState({ discover });
+            setRefresh(n=>n+1);
           }}
         >
           <IconRefresh size={16} />
@@ -212,13 +219,12 @@ export default function ModelDirectory() {
           ? discover
             ? t('Finding new models…', '正在查询已接入供应商的新模型…')
             : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')
-          : t(
+          : discover
+            ? t(`${visible.length} sources to compare`, `可添加 ${visible.length} 条渠道`)
+            : t(
               `${configuredNames.size} models · ${configured} sources`,
               `${configuredNames.size} 个模型 · ${configured} 条渠道`,
             )}
-        {!loading &&
-          discover &&
-          t(` · ${items.length - configured} available to add`, ` · 可添加 ${items.length - configured} 条`)}
       </div>
       {!loading && !discover && configured > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -292,13 +298,21 @@ export default function ModelDirectory() {
           </Button>
         </div>
       )}
+      {discover && !!visible.length && (
+        <p className="text-sm text-muted-foreground">
+          {t('Compare the same version and billing unit. Batch processing and live calls are separate options.', '先核对版本、币种和计费单位。批处理和实时调用分别报价。')}
+        </p>
+      )}
       <div className="divide-y">
         {visible.slice(0, limit).map((item) => {
           const { id, name, c, provider, path, model, record } = item;
           const paused = group(item) === 'paused';
           const key = c.identity?.short_label;
           const search = new URLSearchParams({ q: model?.alias || id });
-          if (!model) search.set('add', '1');
+          if (!model) {
+            search.set('add', '1');
+            search.set('compare', q);
+          }
           if (key) search.set('key', key);
           return (
             <article
@@ -313,10 +327,14 @@ export default function ModelDirectory() {
                   {record?.route_served_by_sibling && t(' · Another route is serving', ' · 另有渠道接单')}
                 </p>
               </div>
-              <Badge variant="secondary">
-                {!model
-                  ? t('Available to add', '可添加')
-                  : paused
+              {!model && (
+                <div className="min-w-0 flex-1 basis-64 text-sm tabular-nums">
+                  {id.endsWith(':batch') && <Badge className="mb-2" variant="secondary">{t('Batch processing','批处理')}</Badge>}
+                  <ChannelQuote model={item.candidate} price={item.advertised} />
+                </div>
+              )}
+              {model && <Badge variant="secondary">
+                {paused
                     ? t('Disabled', '已停用')
                     : group(item) === 'ready'
                       ? record
@@ -331,12 +349,12 @@ export default function ModelDirectory() {
                             : loading
                               ? t('Checking status…', '正在核对状态…')
                               : t('Configured', '已添加')}
-              </Badge>
+              </Badge>}
               {path && (
                 <Button asChild size="sm" variant="outline">
                   <Link to={`${path}?${search}`}>
                     {!model
-                      ? t('Add model', '添加模型')
+                      ? t('Review and add', '核对并添加')
                       : paused
                         ? t('Manage model', '管理模型')
                         : group(item) === 'ready'

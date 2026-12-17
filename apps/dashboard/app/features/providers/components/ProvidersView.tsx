@@ -250,6 +250,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
   const [addingConnection, setAddingConnection] = useState(false);
   const [editMode, setEditMode] = useState<'rename' | 'endpoint' | 'rotate' | 'verify' | null>(null);
+  const [verifyNewKey, setVerifyNewKey] = useState(false);
   const [quickAddSecret, setQuickAddSecret] = useState('');
   const [quickAddAlias, setQuickAddAlias] = useState('');
   const [quickAddCustomMode, setQuickAddCustomMode] = useState(false);
@@ -296,6 +297,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     setKeyTarget(resolvedBrand
       ? preset && { api_base: preset.api_base, adapter: preset.protocol, preset: preset.id }
       : sameEndpoint ? { api_base: first.api_base, adapter: first.adapter } : undefined);
+    setVerifyNewKey(false);
     setQuickAddSecret('');
     setQuickAddAlias('');
     setQuickAddCustomMode(false);
@@ -860,7 +862,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       window.dispatchEvent(new Event('niu:provider-profile-updated'));
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       await reloadConnections(signal, true);
-      setNotice(uiT('Replacement API key confirmed and switched into service.', '已确认并切换至新密钥。'));
+      setNotice(allowUnprovenDeactivation
+        ? uiT('Key replaced. Review the paused prices before re-enabling the affected models.', '密钥已替换。请核对已停用的报价，再启用受影响的模型。')
+        : uiT('Replacement API key confirmed and switched into service.', '已确认并切换至新密钥。'));
       void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
     }).catch(() => { /* mutate handler records and displays error */ });
   }
@@ -915,9 +919,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           api_base: keyTarget.api_base,
           api_key: secret,
           key_alias: quickAddAlias.trim() || null,
-          probe_budget_authorized: !reviewFirst,
+          probe_budget_authorized: verifyNewKey && !reviewFirst,
           probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: reviewFirst ? 0 : capNanos,
+          probe_budget_cap_nanos: verifyNewKey && !reviewFirst ? capNanos : 0,
           auto_publish_standard_price: false,
           retail_publication_consent: false,
           idempotency_key: quickAddIdemRef.current,
@@ -1261,7 +1265,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             candidate => candidate.enabled && candidate.has_credential,
           ).length;
           return (
-            <li key={connection.id} className="rounded-[var(--radius-panel)] bg-card p-5 space-y-4">
+            <li key={connection.id} className="border-t py-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="flex min-w-0 items-center gap-3">
                   <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
@@ -1439,9 +1443,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   {legacyAdapter ? uiT("This saved connection uses another Provider’s API format. Use the Provider preset to configure a new key.", "这条历史连接使用其他供应商的 API 格式。请通过当前供应商预设配置新密钥。") : uiT("API key not configured for this connection. Enter an API key to enable it.", "此连接尚未配置 API 密钥，请填写 API 密钥以启用。")}
                 </p>
               )}
-              {!needsKey && isReady && (isolatedModels.length > 0 || isUpstreamIsolated) && (
+              {!needsKey && isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated) && (
                 <div
-                  className="rounded-lg border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-xs space-y-1.5"
+                  className="space-y-2 border-l-2 border-amber-500 pl-3 text-sm"
                   data-testid={`connection-isolated-notice-${connection.id}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1456,9 +1460,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                               'This key is temporarily isolated due to upstream failures or Retry-After wait.',
                               '此密钥因上游故障或 Retry-After 等待暂时隔离。',
                             )
-                        : uiF(
-                            '{0} enabled and priced model(s) isolated by upstream refusal or rate limit (re-pricing is not required).',
-                            [effectiveIsolatedCount],
+                        : uiT(
+                            `Upstream issues affect ${effectiveIsolatedCount} models. Check access or rate limits before retrying.`,
+                            `${effectiveIsolatedCount} 个模型受上游限制，请先检查访问权限或限流原因，再复查。`,
                           )}
                     </span>
                     <Button
@@ -1481,11 +1485,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   )}
                 </div>
               )}
-              {!needsKey && pendingModels.length > 0 && (
-                <div className="rounded-lg border border-border/60 bg-muted/20 px-3.5 py-2.5 text-xs space-y-1.5">
+              {!needsKey && (pendingModels.length > 0 || (connection.enabled && disabledModels.length > 0)) && (
+                <div className="space-y-2 border-l-2 pl-3 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
-                      {uiF('Discovered {0} model(s) awaiting pricing or verification (not callable yet)', [pendingModels.length])}
+                      {pendingModels.length > 0 && uiF('Discovered {0} model(s) awaiting pricing or verification (not callable yet)', [pendingModels.length])}
+                      {disabledModels.length > 0 && <span className="block">{uiT(`Paused models · ${disabledModels.length}`, `${disabledModels.length} 个模型已停用`)}</span>}
                     </span>
                     {(providerSlug || providerId) && (
                       <Button asChild size="xs" variant="outline">
@@ -1498,7 +1503,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     )}
                   </div>
                   <p className="text-muted-foreground">
-                    {quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
+                    {!pendingModels.length
+                      ? uiT('Check the rates for this key before enabling a paused model.', '启用前请核对当前密钥的采购成本。')
+                      : quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
                   </p>
                 </div>
               )}
@@ -1689,7 +1696,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <DialogTitle>{providerId ? uiT("Add API key", "添加密钥") : uiT("Add provider")}</DialogTitle>
           <DialogDescription>
             {quickMode
-              ? reviewFirst ? reviewNotice : uiT(`Save and verify for up to ${capLabel}. No prices will be published.`, `保存后验证模型，平台最多支付 ${capLabel}。不会发布售价。`)
+              ? reviewFirst ? reviewNotice : uiT("Check the catalog and prices without publishing or changing access.", "保存后查询模型和报价，不发布售价，不改变访问权限。")
               : uiT('Confirm the endpoint before saving. Only models and prices are checked, without paid verification or publication.', '请确认密钥发送地址。保存后只免费查询模型和报价，不付费验证，也不发布售价。')}
           </DialogDescription>
         </DialogHeader>
@@ -1698,7 +1705,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           quickMode && keyTarget ? (
             <form onSubmit={event => void submitQuickAddKey(event)} className="space-y-4">
               <p className="break-all text-sm">{uiT('Key destination', '密钥发送至')} · {keyTarget.api_base}</p>
-              {connectionBudget(busy)}
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-key">{uiT("API key", "密钥")}</Label>
                 <Input
@@ -1715,6 +1721,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 />
                 <QwenTokenPlanKeyHint apiKey={quickAddSecret} apiBase={keyTarget.api_base} integrationOrPresetId={resolvedBrand} />
               </div>
+              {!reviewFirst && <Label className="flex items-center gap-2">
+                <Checkbox checked={verifyNewKey} disabled={busy} onCheckedChange={v => setVerifyNewKey(v === true)} />
+                {uiT(`Also verify models for up to ${capLabel} total`, `同时试通模型，平台合计最多支付 ${capLabel}`)}
+              </Label>}
+              {connectionBudget(busy, verifyNewKey)}
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-alias">{uiT("Display label (optional)", "显示名称（选填）")}</Label>
                 <Input
@@ -1734,7 +1745,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 <div className="flex gap-2">
                   <Button type="button" variant="outline" disabled={busy} onClick={() => setAddingConnection(false)}>{uiT("Cancel")}</Button>
                   <Button type="submit" disabled={busy || !quickAddSecret.trim()}>
-                    {busy ? uiT("Saving…") : reviewFirst ? uiT("Save and review prices","保存并核价") : uiT("Add and verify","添加并验证")}
+                    {busy ? uiT("Saving…") : !verifyNewKey || reviewFirst ? uiT("Save and check prices","保存并查价") : uiT("Add and verify","添加并验证")}
                   </Button>
                 </div>
               </DialogFooter>
@@ -2069,20 +2080,20 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                           </div>
                         )}
                         {unprovenOffers.length > 0 && (
-                          <div className="flex items-start gap-2 pt-1">
-                            <Checkbox
-                              id="allow-unproven-deactivation"
-                              checked={allowUnprovenDeactivation}
-                              onCheckedChange={checked => setAllowUnprovenDeactivation(checked === true)}
-                              disabled={busy}
-                              className="mt-0.5"
-                            />
-                            <Label htmlFor="allow-unproven-deactivation" className="cursor-pointer text-xs leading-snug">
-                              {uiT(
-                                "Deactivate private contract offers whose procurement account differs from the previous key.",
-                                "新密钥的采购账户尚未核实。切换后将停用以下报价，需要重新确认成本才能恢复服务。",
-                              )}
-                              <span className="block break-all">{unprovenOffers.join(' · ')}</span>
+                          <div className="space-y-3">
+                            <p className="text-sm">{uiT(
+                              `The new billing account is unverified. Switching will pause ${unprovenOffers.length} prices until you review their costs.`,
+                              `新密钥的计费账户尚未核实。切换后将暂停 ${unprovenOffers.length} 项报价，核对成本后可重新启用。`
+                            )}</p>
+                            <ul className="max-h-[22dvh] divide-y overflow-y-auto text-xs">
+                              {unprovenOffers.map(model=><li className="break-all py-2" key={model}>{model}</li>)}
+                            </ul>
+                            <Label className="flex cursor-pointer items-start gap-2">
+                              <Checkbox id="allow-unproven-deactivation"
+                                checked={allowUnprovenDeactivation}
+                                onCheckedChange={checked => setAllowUnprovenDeactivation(checked === true)}
+                                disabled={busy} />
+                              {uiT('Pause these prices when switching keys', '我同意换钥时暂停以上报价')}
                             </Label>
                           </div>
                         )}

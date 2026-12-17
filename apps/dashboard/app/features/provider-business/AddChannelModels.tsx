@@ -138,6 +138,7 @@ export function AddChannelModels({
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [selected, setSelected] = useState<string[]>(() => (requestedModel ? [requestedModel] : []));
+  const [confirming, setConfirming] = useState(false);
   const [exact, setExact] = useState(requestedModel);
   const [error, setError] = useState('');
   const [publish, setPublish] = useState(true);
@@ -184,57 +185,14 @@ export function AddChannelModels({
       ? m.id === exact
       : [m.name, m.id].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
+  const visibleIds = new Set(visible.map(m=>m.id));
+  const hiddenSelectionCount = selected.filter(id=>!visibleIds.has(id)).length;
   const label = (c: ProviderConnection) =>
     [c.identity?.short_label || c.name, c.identity?.key_last4 ? `••••${c.identity.key_last4}` : '']
       .join(' ')
       .trim();
   function quote(id: string) {
-    const model = available.find((m) => m.id === id);
-    if (model && (model.public_text_price || model.openrouter_text_price)) return <PublicQuote model={model} />;
-    const p = prices.get(id);
-    if (p && requiresRequestPricing(p)) return <RequestQuote price={p} />;
-    const {priceFor, input, output} = tokenPrices(p);
-    if (!p || !input || !output)
-      return (
-        <p className="text-xs text-muted-foreground">
-          {t('No preview. Costs must be confirmed before publication.', '暂无预览，核实成本后才能发布。')}
-        </p>
-      );
-    const read = priceFor('cached_input_tokens'),
-      write = priceFor('cache_write_tokens');
-    return (
-      <div className="space-y-1 text-xs text-muted-foreground">
-        <p>{t('OpenRouter base rates · USD per million tokens', 'OpenRouter 基础报价 · 美元／百万 Token')}</p>
-        <p className="font-medium text-foreground">
-          {t('Input', '输入')} {input} · {t('Output', '输出')} {output}
-          {read && ` · ${t('Cache read', '缓存读')} ${read}`}
-          {write && ` · ${t('Cache write', '缓存写')} ${write}`}
-        </p>
-        {Array.isArray(p.source_rules) &&
-          p.source_rules.map((rule, i) => {
-            const a = perMillion(rule?.prompt),
-              b = perMillion(rule?.completion);
-            return a &&
-              b &&
-              Number.isSafeInteger(rule?.min_prompt_tokens) &&
-              !Object.keys(rule).some((k) => k.startsWith('utc_')) ? (
-              <p key={JSON.stringify(rule)}>
-                {t('Input tokens ≥ ', '输入 Token ≥ ')}
-                {rule.min_prompt_tokens} · {t('Input', '输入')} {a} · {t('Output', '输出')} {b}
-                {perMillion(rule.input_cache_read) &&
-                  ` · ${t('Cache read', '缓存读')} ${perMillion(rule.input_cache_read)}`}
-                {perMillion(rule.input_cache_write) &&
-                  ` · ${t('Cache write', '缓存写')} ${perMillion(rule.input_cache_write)}`}
-              </p>
-            ) : (
-              <p key={JSON.stringify(rule)}>
-                {t('Conditional rate', '有条件报价')} {i + 1}
-              </p>
-            );
-          })}
-        <ExtraMeterNotice price={p} />
-      </div>
-    );
+    return <ChannelQuote model={available.find(m => m.id === id)} price={prices.get(id)} />;
   }
   const { currency: platform } = usePlatformCurrency();
   const selectedRows = available.filter(m => selected.includes(m.id));
@@ -243,7 +201,9 @@ export function AddChannelModels({
   const incomplete = selectedRows.some(m =>
     requiresRequestPricing(prices.get(m.id)) || extraMeters(prices.get(m.id)).length > 0 || (m.openrouter_text_price && !m.public_text_price));
   const [review, setReview] = useState(false);
-  const lookup = review || mismatch || incomplete;
+  const picking = !exact && !confirming;
+  const withoutPrice = selectedRows.filter(m => !m.public_text_price && !prices.has(m.id)).length;
+  const lookup = review || mismatch || incomplete || withoutPrice > 0;
   async function save() {
     if (changed || !connection || busy || !selected.length || !catalog || (!lookup && wrongBudget)) return;
     setBusy(true);
@@ -270,10 +230,10 @@ export function AddChannelModels({
       <DialogContent className="sm:max-w-xl max-h-[92dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
-            {exact ? t('Confirm model', '确认添加模型') : t('Add models', '添加模型')}
+            {picking ? t('Add models', '添加模型') : t('Review models and prices', '核对模型与报价')}
           </DialogTitle>
           <DialogDescription>
-            {exact && connection
+            {!picking && connection
               ? [(connection.provider ?? connection.supplier)?.name, label(connection)].join(' · ')
               : t(
                   'Choose models from the catalog for this saved key. Existing models stay unchanged.',
@@ -281,7 +241,12 @@ export function AddChannelModels({
                 )}
           </DialogDescription>
         </DialogHeader>
-        {exact ? (
+        {confirming && !exact ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm">
+            <span role="status">{!withoutPrice ? t(`${selected.length} selected`, `已选 ${selected.length} 个模型`) : t(`${selected.length} selected · ${withoutPrice} without a full quote`, `已选 ${selected.length} 个 · ${withoutPrice} 个缺完整报价`)}</span>
+            <Button size="sm" variant="link" disabled={busy} onClick={()=>setConfirming(false)}>{t('Change selection','修改选择')}</Button>
+          </div>
+        ) : exact ? (
           <section className="space-y-2">
             <h3 className="break-all font-semibold">{exact}</h3>
             {!catalog ? (
@@ -299,7 +264,7 @@ export function AddChannelModels({
               onClick={() => {
                 setExact(undefined);
                 setQuery('');
-                setSelected([]);
+                if (changed) setSelected([]);
               }}
             >
               {t('Choose other models', '重新选择模型')}
@@ -311,7 +276,7 @@ export function AddChannelModels({
               {connections.length > 1 ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" disabled={busy} size="sm">
+                    <Button variant="outline" disabled={busy || !!selected.length} size="sm">
                       {connection && label(connection)}
                       <IconChevronDown size={14} />
                     </Button>
@@ -326,6 +291,8 @@ export function AddChannelModels({
                           resetBudget();
                           setRequestKey({ id: v });
                           setSelected([]);
+                          setReview(false);
+                          setPublish(true);
                           setExact(undefined);
                           setQuery('');
                         }
@@ -372,7 +339,7 @@ export function AddChannelModels({
                     )
                   : t('Reading model catalog…', '正在读取上游目录…')}
               </p>
-              <div className="max-h-[34dvh] overflow-y-auto divide-y border-y">
+              <div className="max-h-[41dvh] overflow-y-auto divide-y border-y">
                 {visible.map((m) => (
                   <Label key={m.id} className="flex cursor-pointer items-center gap-3 py-3 px-1">
                     <Checkbox
@@ -409,8 +376,17 @@ export function AddChannelModels({
             )}
           </p>
         )}
-        {catalog && selected.length > 0 && (!exact || !changed) && (
-          <div className="max-h-[20dvh] overflow-y-auto divide-y">
+        {picking && selected.length > 0 && connections.length > 1 && (
+          <p className="text-xs text-muted-foreground">{t('Clear the selection to change keys.', '更换密钥前请先清空选择。')}</p>
+        )}
+        {picking && selected.length > 0 && (
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span>{hiddenSelectionCount > 0 && t(`${hiddenSelectionCount} selected outside this search`, `其中 ${hiddenSelectionCount} 个不在当前搜索结果中`)}</span>
+            <Button size="sm" variant="ghost" onClick={()=>setSelected([])}>{t('Clear selection','清空选择')}</Button>
+          </div>
+        )}
+        {!picking && catalog && selected.length > 0 && (!exact || !changed) && (
+          <div className="max-h-[33dvh] overflow-y-auto divide-y">
             {selected.map((id) => (
               <div key={id} className="py-1.5">
                 {!exact && (
@@ -421,7 +397,7 @@ export function AddChannelModels({
                       size="sm"
                       disabled={busy}
                       aria-label={t('Remove ', '移除 ') + id}
-                      onClick={() => setSelected((ids) => ids.filter((v) => v !== id))}
+                      onClick={() => {if (selected.length === 1) setConfirming(false);setSelected((ids) => ids.filter((v) => v !== id));}}
                     >
                       {t('Remove', '移除')}
                     </Button>
@@ -436,17 +412,19 @@ export function AddChannelModels({
             ))}
           </div>
         )}
-        <div className="space-y-3 rounded-lg border p-3 text-sm">
-          {!mismatch && !incomplete && (
+        {!picking && !changed && catalog && <div className="space-y-3 rounded-lg border p-3 text-sm">
+          {!mismatch && !incomplete && !withoutPrice && (
             <Label className="items-start">
               <Checkbox checked={review} disabled={busy} onCheckedChange={value => setReview(value === true)} />
               {t('Review costs and discounts before verification', '先核对成本或设置折扣')}
             </Label>
           )}
-          {mismatch && selectedRows.some(m => !m.public_text_price) && budgetFields(busy, 'currency')}
+
           {lookup ? (
             <p>
-              {mismatch
+              {withoutPrice > 0
+                ? t('Import the selected models to confirm missing costs.', '缺少可核实的采购报价。导入后只需确认缺失的费用。')
+                : mismatch
                 ? t('The currencies differ. Confirm the settlement cost after import.', '币种不一致，导入后请确认结算成本。')
                 : incomplete
                   ? t('Some provider prices need confirmation.', '部分渠道报价需要确认。')
@@ -483,7 +461,7 @@ export function AddChannelModels({
               : t('Check costs first. No prices will be published.', '先查看成本，本次不发布售价。')}
           </p>
           </>}
-        </div>
+        </div>}
 
         {error && (
           <p className="text-sm text-destructive" role="alert">
@@ -491,7 +469,7 @@ export function AddChannelModels({
           </p>
         )}
         <DialogFooter>
-          {!exact && (
+          {picking && (
             <Button
               size="sm"
               variant="ghost"
@@ -503,14 +481,16 @@ export function AddChannelModels({
             </Button>
           )}
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            {t('Cancel', '取消')}
+            {requestedModel ? t('Back to results','返回结果') : t('Cancel', '取消')}
           </Button>
-          <Button
+          {picking ? <Button disabled={!catalog || !selected.length || busy} onClick={()=>setConfirming(true)}>
+            {selected.length ? t(`Review prices (${selected.length})`, `核对报价（${selected.length}）`) : t('Review prices','核对报价')}
+          </Button> : <Button
             disabled={changed || !connection || busy || !catalog || !selected.length || (!lookup && wrongBudget)}
             onClick={() => void save()}
           >
             {lookup ? t('Import and review prices', '导入并核价') : publish ? t('Verify and publish', '验证并发布售价') : t('Add and verify', '添加并验证')}
-          </Button>
+          </Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -557,7 +537,7 @@ export function PublicQuote({ model }: { model: ProviderCatalogModel }) {
   return (
     <div className="space-y-2">
       {direct ? bands(direct, false) : (
-        <p className="text-sm">{t('No complete public text price. Confirm your provider cost manually.', '未找到完整的公开文本报价，请按渠道协议填写成本。')}</p>
+        <p className="text-sm">{t('Missing provider price. Import to enter your agreed rates.', '渠道报价不完整，导入后可填协议价。')}</p>
       )}
       {router && bands(router, true)}
       {direct && router && direct.currency !== router.currency && (
@@ -566,3 +546,52 @@ export function PublicQuote({ model }: { model: ProviderCatalogModel }) {
     </div>
   );
 }
+
+export function ChannelQuote({model,price:p}: {model?: ProviderCatalogModel; price?: Price}) {
+  const { t } = useLocale();
+    if (model && (model.public_text_price || model.openrouter_text_price)) return <PublicQuote model={model} />;
+
+    if (p && requiresRequestPricing(p)) return <RequestQuote price={p} />;
+    const {priceFor, input, output} = tokenPrices(p);
+    if (!p || !input || !output)
+      return (
+        <p className="text-xs text-muted-foreground">
+          {t('No preview. Costs must be confirmed before publication.', '暂无预览，核实成本后才能发布。')}
+        </p>
+      );
+    const read = priceFor('cached_input_tokens'),
+      write = priceFor('cache_write_tokens');
+    return (
+      <div className="space-y-1 text-xs text-muted-foreground">
+        <p>{t('OpenRouter base rates · USD per million tokens', 'OpenRouter 基础报价 · 美元／百万 Token')}</p>
+        <p className="font-medium text-foreground">
+          {t('Input', '输入')} {input} · {t('Output', '输出')} {output}
+          {read && ` · ${t('Cache read', '缓存读')} ${read}`}
+          {write && ` · ${t('Cache write', '缓存写')} ${write}`}
+        </p>
+        {Array.isArray(p.source_rules) &&
+          p.source_rules.map((rule, i) => {
+            const a = perMillion(rule?.prompt),
+              b = perMillion(rule?.completion);
+            return a &&
+              b &&
+              Number.isSafeInteger(rule?.min_prompt_tokens) &&
+              !Object.keys(rule).some((k) => k.startsWith('utc_')) ? (
+              <p key={JSON.stringify(rule)}>
+                {t('Input tokens ≥ ', '输入 Token ≥ ')}
+                {rule.min_prompt_tokens} · {t('Input', '输入')} {a} · {t('Output', '输出')} {b}
+                {perMillion(rule.input_cache_read) &&
+                  ` · ${t('Cache read', '缓存读')} ${perMillion(rule.input_cache_read)}`}
+                {perMillion(rule.input_cache_write) &&
+                  ` · ${t('Cache write', '缓存写')} ${perMillion(rule.input_cache_write)}`}
+              </p>
+            ) : (
+              <p key={JSON.stringify(rule)}>
+                {t('Conditional rate', '有条件报价')} {i + 1}
+              </p>
+            );
+          })}
+        <ExtraMeterNotice price={p} />
+      </div>
+    );
+  }

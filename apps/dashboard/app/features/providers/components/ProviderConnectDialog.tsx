@@ -1,3 +1,5 @@
+import { Check, ChevronDown } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import ProviderMark from './ProviderMark';
 import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
@@ -74,6 +76,13 @@ export default function ProviderConnectDialog({
   const [key, setKey] = useState('');
   const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
+  const [intent, setIntent] = useState<OnboardingActionMode>('discover_only');
+  const action = reviewFirst ? 'discover_only' : intent;
+  const choices = {
+    discover_only: t('Connect and check prices', '接入并查价'),
+    verify_only: t('Connect and verify', '接入并试通'),
+    verify_and_publish: t('Verify and publish missing prices', '试通并补齐售价'),
+  };
   const [pendingMode, setPendingMode] = useState<OnboardingActionMode | null>(null);
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState(false);
@@ -195,7 +204,7 @@ export default function ProviderConnectDialog({
 
   function handleFormSubmit(event: FormEvent) {
     event.preventDefault();
-    void submitOnboarding(reviewFirst ? 'discover_only' : 'verify_and_publish');
+    void submitOnboarding(action);
   }
 
   async function continueVerification(publishAtCost: boolean) {
@@ -308,10 +317,37 @@ export default function ProviderConnectDialog({
 
               <div className="space-y-1.5 text-sm text-muted-foreground">
                 <p className="break-all">{t('Key destination', '密钥发送至')} · {base}</p>
-                {reviewFirst ? <p>{reviewNotice}</p> : <>
+              </div>
+              <div className="space-y-2 border-y py-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{t('After connecting', '接入后')}</span>
+                  {reviewFirst ? choices.discover_only : (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button type="button" variant="outline" size="sm" disabled={busy}>
+                          {action === 'discover_only' ? t('Free price lookup','免费查价') : action === 'verify_only' ? t('Verify only','仅试通') : t('Verify and publish','试通并发布')} <ChevronDown className="size-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {(Object.keys(choices) as OnboardingActionMode[]).map(option => (
+                          <DropdownMenuItem key={option} onSelect={() => {setIntent(option);setError('');}}>
+                            {choices[option]}{option === action && <Check className="ml-auto size-4" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+                {action === 'discover_only' ? (
+                  <p>{t('Free. See models and prices before choosing what to test. No prices will be published.', '免费查找模型和报价，之后可选模型试用。本次不发起付费调用，也不发布售价。')}</p>
+                ) : <>
                   <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
-                  <p>{t('New selling prices start at verified cost. Existing prices and customer access stay unchanged.', '通过验证后，按采购成本补齐缺失的售价。已有售价和客户权限不变。')}</p>
+                  <p>{t('Only models with verified costs and bounded usage are tested. To pick specific models, connect and check prices first.', '只试测已核价且用量可控的模型。想指定模型，请先选“接入并查价”。')}</p>
+                  <p>{action === 'verify_only'
+                    ? t('No selling prices or customer access will change.', '不发布售价，不更改客户权限。')
+                    : t('Add missing prices at verified cost. Existing prices and customer access stay unchanged.', '验证通过后，按核定成本补齐缺失的售价。已有售价和客户权限不变。')}</p>
                 </>}
+                {reviewFirst && <p className="text-muted-foreground">{reviewNotice}</p>}
               </div>
 
               <details>
@@ -335,7 +371,7 @@ export default function ProviderConnectDialog({
                   </ul>
                   <div className="space-y-2">
                     {connectionBudget(busy, false)}
-                    {!reviewFirst && <>
+                    {action !== 'discover_only' && <>
                     <Label htmlFor="preset-probe-cap">{t(`Verification cost cap (${probeCurrency}, max 0.10)`, `本次验证上限（${probeCurrency}，最高 0.10）`)}</Label>
                     <Input
                       id="preset-probe-cap"
@@ -388,32 +424,6 @@ export default function ProviderConnectDialog({
                   </div>
                 </div>
               </details>
-          {!reviewFirst && !result && !uncertain && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!canSubmitKey}
-                onClick={() => void submitOnboarding('verify_only')}
-              >
-                {busy && pendingMode === 'verify_only'
-                  ? t('Connecting…')
-                  : t('Verify only', '仅验证，不发布售价')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!canSubmitKey}
-                onClick={() => void submitOnboarding('discover_only')}
-              >
-                {busy && pendingMode === 'discover_only'
-                  ? t('Connecting…')
-                  : t('Discover & check prices only (free)', '仅查模型与价格（不付费）')}
-              </Button>
-            </div>
-          )}
             </>
           )}
 
@@ -533,8 +543,7 @@ export default function ProviderConnectDialog({
               <Button type="submit" disabled={!canSubmitKey}>
                 {busy
                   ? t('Connecting…')
-                  : reviewFirst ? t('Connect and review prices', '接入并核价')
-                  : t('Connect & publish prices', '确认接入并发布售价')}
+                  : choices[action]}
               </Button>
             ) : (
               <Button variant={!reviewFirst && !result.deduplicated && (activeJob?.status === 'waiting_verification' || activeJob?.status === 'failed') ? 'outline' : 'default'} asChild>

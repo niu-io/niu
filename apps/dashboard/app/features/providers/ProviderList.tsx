@@ -74,8 +74,8 @@ export default function ProviderList() {
   const [customApiBase, setCustomApiBase] = useState('');
   const { probeCurrency, capLabel, capNanos, resetBudget, connectionBudget, reviewFirst, reviewNotice } = useProbeBudget(customApiBase);
   const [customApiKey, setCustomApiKey] = useState('');
-  const [customProbeAuthorized, setCustomProbeAuthorized] = useState(true);
-  const [customPublishAtCost, setCustomPublishAtCost] = useState(true);
+  const [customProbeAuthorized, setCustomProbeAuthorized] = useState(false);
+  const [customPublishAtCost, setCustomPublishAtCost] = useState(false);
   const [description, setDescription] = useState('');
   const [website, setWebsite] = useState('');
   const [logo, setLogo] = useState('');
@@ -142,7 +142,7 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
-    resetBudget(); setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
+    resetBudget(); setCustomProbeAuthorized(false); setCustomPublishAtCost(false);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
 
@@ -288,10 +288,15 @@ export default function ProviderList() {
             type="search"
             value={presetQuery}
             onChange={event => setPresetQuery(event.target.value)}
-            placeholder={uiT('Search providers (Google, DeepSeek, TypeSafe, OpenRouter)…', '搜索供应商（Google、DeepSeek、TypeSafe、OpenRouter）…')}
+            placeholder={uiT('Provider or model name', '输入供应商或模型名称')}
             aria-label={uiT('Search Providers', '搜索供应商')}
-            className="w-full max-w-md"
+            className="min-w-0 flex-1 basis-48"
           />
+          <Button asChild variant="outline">
+            <Link to={`/admin/routing?${new URLSearchParams({q:presetQuery.trim()})}`}>
+              {presetQuery.trim() ? uiT('Search models', '用此名称查模型') : uiT('Find a model', '按模型找渠道')}
+            </Link>
+          </Button>
         </div>
 
         {error && !dialog && (
@@ -316,7 +321,7 @@ export default function ProviderList() {
                   {uiT('Show disconnected providers','显示已断开的供应商')} ({disconnected.length})
                 </Label>}
                 {filteredConfigured.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">{uiT('No connected providers match your search.', '没有匹配的已接入供应商。')}</p>
+                  <p className="text-sm text-muted-foreground">{uiT('No provider by that name. Use Search models to look up a model ID.', '没有同名供应商。若输入的是型号，请点“用此名称查模型”。')}</p>
                 ) : (
                   <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Configured Providers')}>
                     {filteredConfigured.map(provider => {
@@ -326,6 +331,7 @@ export default function ProviderList() {
                         if (token) prefetchGet(token, `/api/v1/admin/providers/${encodeURIComponent(provider.id)}`);
                       };
                       const activeCount = provider.ready_offers ?? 0;
+                      const blockedCount = provider.isolated_offers ?? 0;
                       const detailHref = '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
                       return (
                         <li key={provider.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-3.5">
@@ -349,20 +355,23 @@ export default function ProviderList() {
                               </Link>
                               <p className="text-xs text-muted-foreground">
                                 {availability.usable
-                                  ? activeCount === 1
-                                    ? uiT('1 connected model', '1 个模型已连通')
-                                    : uiT(`${activeCount} connected models`, `${activeCount} 个模型已连通`)
+                                  ? uiT(`${activeCount} connected`, `${activeCount} 个模型已连通`)
                                   : availability.isolated
                                     ? (provider.isolated_offers ?? 0) === 1
                                       ? uiT('1 enabled model isolated by upstream errors; awaiting verification.', '1 个已启用模型因上游异常被隔离，待验证恢复。')
                                       : uiF('{0} enabled models isolated by upstream errors; awaiting verification.', [provider.isolated_offers ?? 0])
                                     : uiT(availability.detail)}
+                                {availability.usable && blockedCount > 0 && (
+                                  <Link className="ml-2 inline-block text-amber-800 underline underline-offset-4 dark:text-amber-300" to={`${detailHref}/models?status=review`}>
+                                    {uiT(`${blockedCount} isolated`, `${blockedCount} 个上游受阻`)}
+                                  </Link>
+                                )}
                               </p>
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <Badge variant={availability.isolated ? 'destructive' : availability.usable ? 'secondary' : 'outline'}>
-                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
+                              {blockedCount && availability.usable ? uiT('Partially available', '部分可用') : availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
                             </Badge>
                             <Button
                               asChild={availability.section !== 'refresh'}
@@ -406,12 +415,17 @@ export default function ProviderList() {
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem asChild>
-                                  <Link to={detailHref} onMouseEnter={warmProvider} onFocus={warmProvider}>
-                                    {uiT('Configure', '配置供应商')}
+                                  <Link to={`${detailHref}/keys`} onMouseEnter={warmProvider} onFocus={warmProvider}>
+                                    {uiT('Keys and health', '密钥与健康')}
                                   </Link>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem asChild>
-                                  <Link to={detailHref + '/usage'} onMouseEnter={warmProvider} onFocus={warmProvider}>
+                                  <Link to={`${detailHref}/settings`}>
+                                    {uiT('Provider settings', '供应商设置')}
+                                  </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem asChild>
+                                  <Link to={`${detailHref}/usage`} onMouseEnter={warmProvider} onFocus={warmProvider}>
                                     {uiT('Usage & Billing', '用量与结算')}
                                   </Link>
                                 </DropdownMenuItem>

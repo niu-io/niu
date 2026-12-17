@@ -1,3 +1,4 @@
+import type { ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import {
   request,
   type ProviderCredentialOnboardingState,
@@ -12,6 +13,7 @@ export type Inventory = {
   models?: ProviderModel[];
   readiness?: ProviderCredentialOnboardingState['models'];
   catalog?: ProviderCatalogModel[];
+  advertised?: Map<string, ProviderPriceEvidence['prices'][number]>;
   failed?: boolean;
 };
 
@@ -65,15 +67,13 @@ export async function inventory(
             connection.has_credential &&
             !connection.identity?.paused_at
           ) {
-            item.catalog = (
-              await request<{ data: ProviderCatalogModel[] }>(
-                token,
-                `${path}/catalog`,
-                'GET',
-                undefined,
-                signal,
-              )
-            ).data;
+            const result = await request<{ data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence }>(
+              token, `${path}/catalog`, 'GET', undefined, signal,
+            );
+            item.catalog = result.data;
+            if (result.pricing?.source === 'https://openrouter.ai/api/v1/models' && result.pricing.basis === 'advertised') {
+              item.advertised = new Map(result.pricing.prices.map(price => [price.model, price]));
+            }
           }
         } catch {
           item.failed = true;
