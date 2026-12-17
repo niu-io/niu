@@ -1134,3 +1134,11 @@ it('keeps sibling discoveries tied to their own cost, revision and verification 
   expect(source).toContain('vendor_revision: m.vendor_revision');
   expect(source).not.toContain('alsoDiscovered.some((other) => other.short_label === focusKey)');
 });
+
+it('keeps per-request charges visible and out of token-only pricing', () => {
+  const picker = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
+  const retail = readFileSync(resolve('app/features/provider-business/upstream-pricing.ts'), 'utf8');
+  expect(picker).toContain('每次请求');
+  expect(picker).toContain('requiresRequestPricing(prices.get(m.id))');
+  expect(retail).toContain('requiresRequestPricing(item)');
+});

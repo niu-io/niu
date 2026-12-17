@@ -30,6 +30,8 @@ import {
   type ProviderConnection,
 } from '@/features/providers/api';
 
+import { requiresRequestPricing } from './upstream-pricing';
+
 type Price = ProviderPriceEvidence['prices'][number];
 
 // OpenRouter's advertised amounts are decimal USD per token. Shift the
@@ -145,6 +147,23 @@ export function AddChannelModels({
       );
     const input = priceFor('input_tokens'),
       output = priceFor('output_tokens');
+    if (p && requiresRequestPricing(p)) {
+      const fee = p.rates.find(rate => rate.meter === 'requests' && rate.unit === 'request' &&
+        rate.per_units === 1 && !rate.condition && rate.currency === 'USD')?.amount;
+      return (
+        <div className="space-y-1 text-sm">
+          <p className="font-medium">
+            {fee && /^\d+(?:\.\d+)?$/.test(fee) && /[1-9]/.test(fee)
+              ? t(`USD ${fee} per request`, `每次请求 ${fee} 美元`)
+              : t('Conditional request fee', '按条件收取请求费')}
+          </p>
+          {input && output && (input !== '0' || output !== '0') && (
+            <p>{t('USD per million tokens', '美元／百万 Token')} · {t('Input', '输入')} {input} · {t('Output', '输出')} {output}</p>
+          )}
+          <p>{t('Token rates alone cannot cover this fee. Automatic publication is unavailable.', '仅按 Token 定价无法结算请求费，暂不支持自动发布。')}</p>
+        </div>
+      );
+    }
     if (!p || !input || !output)
       return (
         <p className="text-xs text-muted-foreground">
@@ -193,7 +212,8 @@ export function AddChannelModels({
   const selectedRows = available.filter(m => selected.includes(m.id));
   const mismatch = selectedRows.some(m => m.public_text_price ? m.public_text_price.currency !== platform : reviewFirst);
   const wrongBudget = selectedRows.some(m => m.public_text_price && m.public_text_price.currency !== probeCurrency);
-  const incomplete = selectedRows.some(m => m.openrouter_text_price && !m.public_text_price);
+  const incomplete = selectedRows.some(m =>
+    requiresRequestPricing(prices.get(m.id)) || (m.openrouter_text_price && !m.public_text_price));
   const [review, setReview] = useState(false);
   const lookup = review || mismatch || incomplete;
   async function save() {

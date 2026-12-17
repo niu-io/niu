@@ -366,9 +366,19 @@ pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if price["unsupported_dimensions"]
+    if tiers.iter().any(|tier| {
+        tier.get("request").is_some_and(|amount| {
+            amount
+                .as_str()
+                .and_then(|s| decimal_amount_to_nanos_per_1m(s, 1))
+                != Some(0)
+        })
+    }) || price["unsupported_dimensions"]
         .as_array()
-        .is_some_and(|dims| dims.iter().any(|d| d == "invalid_pricing_override"))
+        .is_some_and(|dims| {
+            dims.iter()
+                .any(|d| d == "invalid_pricing_override" || d == "request")
+        })
     {
         return None;
     }
