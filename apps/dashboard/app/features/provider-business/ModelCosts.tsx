@@ -94,6 +94,7 @@ type Agreement = {
   terms_json: { term_kind: string }[];
 };
 type Row = {
+  referenceOnly?: ProviderCatalogModel;
   model: Candidate;
   alsoDiscovered?: Row[];
   sharedOwner?: { label: string; upstream: string; published: boolean };
@@ -490,6 +491,7 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        {row.referenceOnly && <PublicQuote model={row.referenceOnly} imported />}
         {offer && !offer.active && (
           <p className="text-sm text-muted-foreground">
             {t('Saving keeps this price paused. Review the updated rates before enabling it.', '保存后报价仍停用。请核对新报价，再确认启用。')}
@@ -562,46 +564,10 @@ function EditCost({
                 {t('Settlement', '平台结算')} {currency}
               </span>
             </div>
-            {!supported ? (
+            {!supported && (
               <p role="alert">
                 {t('Verification supports CNY and USD only.', '目前仅支持人民币或美元验证。')}
               </p>
-            ) : (
-              converting && (
-                <>
-                  <div className="flex items-center gap-2 text-sm">
-                    <Label htmlFor="settlement-rate">
-                      {t('Agreed rate', '约定汇率')} · 1 {inputCurrency} =
-                    </Label>
-                    <Input
-                      className="w-32"
-                      id="settlement-rate"
-                      inputMode="decimal"
-                      value={factor}
-                      disabled={busy}
-                      onChange={(e) => {
-                        setFactor(e.target.value);
-                        setConfirmed(false);
-                      }}
-                    />
-                    <span>{currency}</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {t(
-                      'Use only for a fixed settlement agreement. No live exchange rate is applied.',
-                      '仅适用于双方约定固定汇率的采购。平台不会自动更新汇率。',
-                    )}
-                  </p>
-                  {factor && fx <= 0n && (
-                    <p role="alert">
-                      {t(
-                        'Enter a positive rate with up to 9 decimal places.',
-                        '汇率须大于零，最多 9 位小数。',
-                      )}
-                    </p>
-                  )}
-                </>
-              )
             )}
           </div>
         )}
@@ -851,6 +817,41 @@ function EditCost({
             {t('Add a context tier', '添加长上下文阶梯')}
           </Button>
         )}
+        {supported && converting && (
+          <>
+            <div className="flex items-center gap-2 text-sm">
+              <Label htmlFor="settlement-rate">
+                {t('Agreed rate', '约定汇率')} · 1 {inputCurrency} =
+              </Label>
+              <Input
+                className="w-32"
+                id="settlement-rate"
+                inputMode="decimal"
+                value={factor}
+                disabled={busy}
+                onChange={(e) => {
+                  setFactor(e.target.value);
+                  setConfirmed(false);
+                }}
+              />
+              <span>{currency}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'Use only for a fixed settlement agreement. No live exchange rate is applied.',
+                '仅适用于双方约定固定汇率的采购。平台不会自动更新汇率。',
+              )}
+            </p>
+            {factor && fx <= 0n && (
+              <p role="alert">
+                {t(
+                  'Enter a positive rate with up to 9 decimal places.',
+                  '汇率须大于零，最多 9 位小数。',
+                )}
+              </p>
+            )}
+          </>
+        )}
         {(!sale || checkingSale || saleError) && <p className="text-xs text-muted-foreground" role="status">
           {checkingSale ? t('Checking the standard selling price…', '正在核对标准售价…')
             : saleError ? t('Could not refresh the standard price.', '未能更新标准售价。')
@@ -1084,7 +1085,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   const [health, setHealth] = useState<Row | null>(null);
   const [verify, setVerify] = useState<Candidate | null>(null);
-  const [preview, setPreview] = useState<{ target: Candidate; model?: ProviderCatalogModel }>();
+  const [preview, setPreview] = useState<{ target: Candidate; failed?: boolean; model?: ProviderCatalogModel }>();
   const endpoint = keys.find(c => c.id === verify?.vendor_id)?.api_base;
   const lookup = verify?.unpricedImport && endpointCurrency(endpoint) && !endpoint?.startsWith('https://openrouter.ai/') ? verify : null;
   useEffect(() => {
@@ -1097,7 +1098,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       const matches = data.filter(m => m.id === lookup.upstream_model);
       setPreview({target: lookup, model: matches.length === 1 ? matches[0] : undefined});
     }).catch(() => {
-      if (!controller.signal.aborted) setPreview({target: lookup});
+      if (!controller.signal.aborted) setPreview({target: lookup, failed: true});
     });
     return () => controller.abort();
   }, [token, lookup]);
@@ -2235,7 +2236,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             {lookingUp ? (
               <p role="status">{t('Reading provider prices…', '正在读取渠道报价…')}</p>
             ) : previewModel && (publicPrice || previewModel.openrouter_text_price) ? (
-              <PublicQuote model={previewModel} />
+              <PublicQuote model={previewModel} imported />
+            ) : lookup ? (
+              <p className="text-sm" role="status">
+                {preview?.failed
+                  ? t('Could not read provider prices. Retry or enter your agreed rates.', '渠道报价读取失败。可重试或按协议填写采购成本。')
+                  : previewModel
+                    ? t('No complete provider quote. Enter the rates agreed with this provider.', '未查到完整的渠道报价。请按此渠道的价单填写采购成本。')
+                    : t('No unique match for this version. Check the exact model before entering rates.', '无法唯一匹配这个版本，请核实型号后填写采购成本。')}
+              </p>
             ) : verify.unpricedImport && (
               <p className="text-sm">
                 {t(
@@ -2283,8 +2292,22 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 }}>
                   {t('Review cost', '核对采购成本')}
                 </Button>
+              ) : lookup ? (
+                <>
+                  {preview?.failed && !lookingUp && (
+                    <Button variant="outline" disabled={busy} onClick={() => setVerify({ ...lookup })}>
+                      {t('Retry lookup', '重新查价')}
+                    </Button>
+                  )}
+                  <Button disabled={busy} variant={lookingUp ? "outline" : "default"} onClick={() => {
+                    setVerify(null);
+                    setEdit({model: lookup, referenceOnly: previewModel?.openrouter_text_price ? previewModel : undefined});
+                  }}>
+                    {lookingUp ? t('Enter agreed rates now', '直接填协议价') : t('Enter cost', '填写成本')}
+                  </Button>
+                </>
               ) : (
-              <Button disabled={busy || lookingUp || invalidLimit} onClick={() => void run()}>
+              <Button disabled={busy || invalidLimit} onClick={() => void run()}>
                 {verify.unpricedImport
                   ? t('Look up rates', '查找报价')
                   : t('Verify and publish', '验证并发布')}

@@ -1303,3 +1303,11 @@ it('keeps free discovery and the first pricing decision scoped to the selected c
   expect(read('provider-business/ModelDirectory')).toContain("search.set('model', model.alias)");
   expect(read('provider-business/ModelCosts')).toContain('!exactAlias || model.model_alias === exactAlias');
 });
+
+it('keeps reference prices visible without asking for another import after provider lookup', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('<PublicQuote model={previewModel} imported />');
+  expect(costs).toContain('<PublicQuote model={row.referenceOnly} imported />');
+  expect(costs).toContain('setEdit({model: lookup, referenceOnly:');
+  expect(costs).toContain('setPreview({target: lookup, failed: true})');
+});

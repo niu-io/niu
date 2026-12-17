@@ -428,3 +428,5 @@ When a Provider edits a synchronized catalog name, show that an upstream refresh
 ### Provider discovery and first model selection
 
 Default new credentials to free discovery across presets, custom connections and additional keys. Make profile-only creation explicit. Distinguish catalog visibility, credential authentication and successful model verification. Disclose the scope and spending limit of automatic verification before consent. Clear that choice when the credential or destination changes. Carry the selected connection and exact model alias through pricing, including counts and available actions. Let administrators deliberately return to all models on that key or across the provider.
+
+For an imported model, a completed catalog lookup must lead directly to review of applicable rates or entry of missing costs. Keep reference-only rates visible without using them to fill purchase prices. Distinguish a failed request from incomplete pricing and an ambiguous model match. Never instruct an administrator to import the same model again.
