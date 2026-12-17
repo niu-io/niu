@@ -1220,3 +1220,18 @@ it('keeps first-run discovery free and resumes model pricing after currency setu
   expect(read('features/platform-settings/platform-currency')).toContain('notifyCurrencySaved();');
   expect(read('shell/platform-currency')).toContain("channel.postMessage('refresh')");
 });
+
+it('shows time windows and cache duration before approving channel rates', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  const picker = read('AddChannelModels');
+  expect(picker).toContain('clockTime(rule.utc_start)');
+  expect(picker).toContain('rule.utc_days');
+  expect(picker).toContain("priceFor('cache_write_tokens', '1h')");
+  expect(picker).toContain('rule.input_cache_write_1h');
+  expect(picker).toContain('const incomplete = timed || hourly');
+  expect(picker).not.toContain("t('Conditional rate'");
+  expect(picker).toContain('direct.currency === router.currency');
+  expect(read('RateDifference')).toContain("skipWrite && k === 'cache_write_prompt_rate'");
+  expect(read('ModelCosts')).toContain('<RateDifference');
+  expect(picker).toContain('<RateDifference');
+});

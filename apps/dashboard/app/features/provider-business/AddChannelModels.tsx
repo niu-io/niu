@@ -32,6 +32,8 @@ import {
 
 import { extraMeters, requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
 
+import { RateDifference } from './RateDifference';
+
 type Price = ProviderPriceEvidence['prices'][number];
 
 // OpenRouter's advertised amounts are decimal USD per token. Shift the
@@ -45,14 +47,82 @@ function perMillion(raw: unknown) {
 }
 
 function tokenPrices(p?: AdapterModelPrice) {
-  const priceFor = (meter: string) =>
+  const priceFor = (meter: string, condition = '') =>
     perMillion(
       p?.rates?.find(
         r => r.meter === meter && r.currency === 'USD' && r.unit === 'token' &&
-          r.per_units === 1 && !r.condition,
+          r.per_units === 1 && (r.condition ?? '') === condition,
       )?.amount,
     );
   return { priceFor, input: priceFor('input_tokens'), output: priceFor('output_tokens') };
+}
+
+function timedRates(price?: AdapterModelPrice) {
+  return Array.isArray(price?.source_rules) && price.source_rules.some(rule =>
+    rule && ['utc_days', 'utc_start', 'utc_end'].some(field => Object.hasOwn(rule, field)));
+}
+
+function clockTime(value: unknown) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 2400 || value % 100 > 59) return null;
+  const clock = String(value).padStart(4, '0');
+  return `${clock.slice(0, 2)}:${clock.slice(2)}`;
+}
+
+function RateConditions({ price }: { price: Price }) {
+  const { t } = useLocale();
+  if (!Array.isArray(price.source_rules) || !price.source_rules.length) return null;
+  const days = new Map([
+    ['monday', t('Mon','周一')], ['tuesday', t('Tue','周二')], ['wednesday', t('Wed','周三')],
+    ['thursday', t('Thu','周四')], ['friday', t('Fri','周五')], ['saturday', t('Sat','周六')], ['sunday', t('Sun','周日')],
+  ]);
+  const groups = new Map<string, string[]>();
+  let missing = false;
+  for (const rule of price.source_rules) {
+    if (!rule || typeof rule !== 'object') { missing = true; continue; }
+    const labels: string[] = [];
+    if (Number.isSafeInteger(rule.min_prompt_tokens)) {
+      labels.push(t(`From ${rule.min_prompt_tokens} input tokens`, `输入 Token ≥ ${rule.min_prompt_tokens}`));
+    }
+    if (Array.isArray(rule.utc_days)) {
+      const names = rule.utc_days.map((day: string) => days.get(day));
+      if (!names.length || names.some((name: string | undefined) => !name)) { missing = true; continue; }
+      const week = [...days.keys()].slice(0,5);
+      labels.push(names.length === 5 && week.every(day=>rule.utc_days.includes(day))
+        ? t('Mon–Fri', '周一至周五') : names.join(t(', ', '、')));
+    }
+    if (rule.utc_start != null || rule.utc_end != null) {
+      const from = clockTime(rule.utc_start);
+      const to = clockTime(rule.utc_end);
+      if (!from || !to || from === to) { missing = true; continue; }
+      labels.push(`${from}–${to < from ? t('next day ', '次日') : ''}${to}`);
+    }
+    const rates = [
+      [t('Input','输入'), rule.prompt], [t('Output','输出'), rule.completion],
+      [t('Cache read','缓存读'), rule.input_cache_read], [t('Cache write','缓存写'), rule.input_cache_write],
+      [t('1h cache write','缓存写入 1 小时'), rule.input_cache_write_1h],
+    ].flatMap(([label, value]) => {
+      if (value == null) return [];
+      const amount = perMillion(value);
+      if (amount == null) { missing = true; return []; }
+      return [`${label} ${amount}`];
+    });
+    if (rule.audio != null || rule.input_audio_cache != null || rule.image != null || rule.request != null) missing = true;
+    if (!labels.length || !rates.length) { missing = true; continue; }
+    const key = rates.join(' · ');
+    groups.set(key, [...(groups.get(key) ?? []), labels.join(' ')]);
+  }
+  return (
+    <div className="space-y-2 border-l-2 pl-2">
+      {timedRates(price) && <p>{t('UTC schedule · check the time before pricing', '按 UTC 时段计费，请按实际时段核价')}</p>}
+      {[...groups].map(([rates, labels]) => (
+        <div key={rates}>
+          <p>{labels.join(' / ')}</p>
+          <p className="text-foreground">{rates}</p>
+        </div>
+      ))}
+      {missing && <p>{t('Some fees or conditions are not shown. Check the provider rate card.', '部分费用或条件未列出，请核对渠道价单。')}</p>}
+    </div>
+  );
 }
 
 export function ExtraMeterNotice({price}: {price?: AdapterModelPrice | null}) {
@@ -201,7 +271,9 @@ export function AddChannelModels({
   const selectedRows = available.filter(m => selected.includes(m.id));
   const mismatch = selectedRows.some(m => m.public_text_price ? m.public_text_price.currency !== platform : reviewFirst);
   const wrongBudget = selectedRows.some(m => m.public_text_price && m.public_text_price.currency !== probeCurrency);
-  const incomplete = selectedRows.some(m =>
+  const timed = selectedRows.some(m => timedRates(prices.get(m.id)));
+  const hourly = selectedRows.some(m => prices.get(m.id)?.rates.some(r => r.meter === 'cache_write_tokens' && r.condition === '1h'));
+  const incomplete = timed || hourly || selectedRows.some(m =>
     requiresRequestPricing(prices.get(m.id)) || extraMeters(prices.get(m.id)).length > 0 || (m.openrouter_text_price && !m.public_text_price));
   const [review, setReview] = useState(false);
   const picking = !exact && !confirming;
@@ -389,7 +461,7 @@ export function AddChannelModels({
           </div>
         )}
         {!picking && catalog && selected.length > 0 && (!exact || !changed) && (
-          <div className="max-h-[33dvh] overflow-y-auto divide-y">
+          <div className="divide-y">
             {selected.map((id) => (
               <div key={id} className="py-1.5">
                 {!exact && (
@@ -429,6 +501,8 @@ export function AddChannelModels({
                 ? t('Import the selected models to confirm missing costs.', '缺少可核实的采购报价。导入后只需确认缺失的费用。')
                 : mismatch
                 ? t('The currencies differ. Confirm the settlement cost after import.', '币种不一致，导入后请确认结算成本。')
+                : timed
+                  ? t('Time-based rates vary. Confirm the applicable cost before verification.', '分时价格会变动，验证前请先确认适用成本。')
                 : incomplete
                   ? t('Some provider prices need confirmation.', '部分渠道报价需要确认。')
                   : t('You can adjust rates after import.', '导入后可以调整单价。')}
@@ -548,6 +622,10 @@ export function PublicQuote({ model }: { model: ProviderCatalogModel }) {
         <p className="text-sm">{t('Missing provider price. Import to enter your agreed rates.', '渠道报价不完整，导入后可填协议价。')}</p>
       )}
       {router && bands(router, true)}
+      {direct && router && direct.currency === router.currency && (
+        <RateDifference costs={direct.bands} other={router.bands} currency={direct.currency}
+          published skipWrite={direct.write_ceiling || router.write_ceiling} />
+      )}
       {direct && router && direct.currency !== router.currency && (
         <p className="text-xs text-muted-foreground">{t('Different currencies. No automatic conversion.', '币种不同，未自动换算。')}</p>
       )}
@@ -568,7 +646,8 @@ export function ChannelQuote({model,price:p}: {model?: ProviderCatalogModel; pri
         </p>
       );
     const read = priceFor('cached_input_tokens'),
-      write = priceFor('cache_write_tokens');
+      write = priceFor('cache_write_tokens'),
+      hourly = priceFor('cache_write_tokens', '1h');
     return (
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>{t('OpenRouter base rates · USD per million tokens', 'OpenRouter 基础报价 · 美元／百万 Token')}</p>
@@ -576,29 +655,10 @@ export function ChannelQuote({model,price:p}: {model?: ProviderCatalogModel; pri
           {t('Input', '输入')} {input} · {t('Output', '输出')} {output}
           {read && ` · ${t('Cache read', '缓存读')} ${read}`}
           {write && ` · ${t('Cache write', '缓存写')} ${write}`}
+          {hourly && ` · ${t('1h cache write', '缓存写入 1 小时')} ${hourly}`}
         </p>
-        {Array.isArray(p.source_rules) &&
-          p.source_rules.map((rule, i) => {
-            const a = perMillion(rule?.prompt),
-              b = perMillion(rule?.completion);
-            return a &&
-              b &&
-              Number.isSafeInteger(rule?.min_prompt_tokens) &&
-              !Object.keys(rule).some((k) => k.startsWith('utc_')) ? (
-              <p key={JSON.stringify(rule)}>
-                {t('Input tokens ≥ ', '输入 Token ≥ ')}
-                {rule.min_prompt_tokens} · {t('Input', '输入')} {a} · {t('Output', '输出')} {b}
-                {perMillion(rule.input_cache_read) &&
-                  ` · ${t('Cache read', '缓存读')} ${perMillion(rule.input_cache_read)}`}
-                {perMillion(rule.input_cache_write) &&
-                  ` · ${t('Cache write', '缓存写')} ${perMillion(rule.input_cache_write)}`}
-              </p>
-            ) : (
-              <p key={JSON.stringify(rule)}>
-                {t('Conditional rate', '有条件报价')} {i + 1}
-              </p>
-            );
-          })}
+        {hourly && <p>{t('Cache writes depend on retention time. Check the applicable cost before publishing.', '缓存写入按保存时长计费，发布前请核对适用成本。')}</p>}
+        <RateConditions price={p} />
         <ExtraMeterNotice price={p} />
       </div>
     );
