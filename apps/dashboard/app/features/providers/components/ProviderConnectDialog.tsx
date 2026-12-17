@@ -262,11 +262,14 @@ export default function ProviderConnectDialog({
     if (typeof held === 'string' && held) heldReasons.add(held);
   }
 
+  const discovery = activeJob?.probe_budget_authorized === false;
   const descriptionText = result?.deduplicated
     ? t('This API key is already saved. Showing its current state without changing it.', '此 API 密钥已存在，以下为其当前真实状态（不会自动修改或复活暂停项）。')
     : result
       ? pollingActive
-        ? t('Key saved. Checking models, official pricing, and availability…', '密钥已保存，正在后台检查模型、官方报价与可用性…')
+        ? discovery
+          ? t('Key saved. Looking up models and prices without paid calls.', '密钥已保存，正在查询模型与报价。本次不发起付费调用。')
+          : t('Key saved. Checking models, official pricing, and availability…', '密钥已保存，正在后台检查模型、官方报价与可用性…')
         : reviewFirst && (activeJob?.status === 'waiting_pricing' || activeJob?.status === 'waiting_verification')
           ? t('Open Models & Costs, choose a model and confirm its settlement cost before verification.', '进入模型与成本，选择要启用的模型，确认结算成本后再验证。')
         : activeJob?.status === 'waiting_pricing'
@@ -274,7 +277,9 @@ export default function ProviderConnectDialog({
           : activeJob?.status === 'waiting_verification'
             ? t('Free check complete. Choose below when you are ready to verify models.', '免费检查已完成，可在下方继续验证模型。')
             : activeJob?.status === 'failed'
-              ? t('Key saved, but initial verification did not complete.', '密钥已保存，但首次验证未能完成。')
+              ? discovery
+                ? t('Key saved. The catalog lookup did not finish.', '密钥已保存，目录查询未完成。')
+                : t('Key saved, but initial verification did not complete.', '密钥已保存，但首次验证未能完成。')
               : format('Discovered {0} models · {1} ready', [activeJob?.discovered_count ?? 0, activeJob?.ready_count ?? 0])
       : t('Paste your API key to connect.', '粘贴 API 密钥即可接入。');
 
@@ -525,7 +530,9 @@ export default function ProviderConnectDialog({
                   )}
                   {pollingActive && (
                     <p className="text-xs text-muted-foreground">
-                      {t('This job runs durably in the background; you can close this window without interrupting it.', '关闭窗口后，验证会在后台继续。')}
+                      {discovery
+                        ? t('You can close this window. The lookup will continue.', '关闭窗口后，模型和报价查询会在后台继续。')
+                        : t('Verification continues if you close this window.', '关闭窗口后，验证会在后台继续。')}
                     </p>
                   )}
                 </div>
