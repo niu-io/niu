@@ -10,6 +10,8 @@ pub(super) struct SettlementQuote {
     currency: String,
     rate: String,
     confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    purchase_request_fee_nanos: Option<String>,
     bands: Vec<ContextPriceTier>,
 }
 
@@ -77,6 +79,13 @@ impl SettlementQuote {
             let mut metadata = json!({"currency":target,"rate_unit":"per_1m_tokens"});
             if meter == "input_tokens" {
                 metadata["settlement_quote"] = json!(self);
+                if let Some(fee) = self.purchase_request_fee_nanos.as_deref() {
+                    metadata["purchase_request_fee_nanos"] = json!(
+                        scaled(fee, multiplier)?
+                            .parse::<i64>()
+                            .map_err(|_| invalid())?
+                    );
+                }
                 metadata["settlement_tiers"] = json!(tiers);
             }
             terms.push(

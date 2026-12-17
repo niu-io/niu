@@ -167,6 +167,11 @@ Location: **path**. **Required.**
       "pattern": "^[0-9]+$",
       "description": "Currency nanounits per million tokens; maximum 1000000000000000."
     },
+    "purchase_request_fee_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Net fixed fee in currency nanounits per completed provider attempt. Include it when editing an existing fee. Zero removes the fee."
+    },
     "cache_write_prompt_rate": {
       "type": [
         "string",

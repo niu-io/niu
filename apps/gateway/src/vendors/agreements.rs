@@ -505,7 +505,7 @@ pub async fn list(
 ///               "pricing_wait_status": { "type": "string" },
 ///               "expected_revision": { "type": ["integer", "null"] },
 ///               "publish_at_cost_consent": {"type":"boolean","default":false,"description":"With verify_model, publish a missing standard price at verified cost for this model only. Preserves existing prices and customer access."},
-///               "settlement_quote": {"type":"object","additionalProperties":false,"required":["currency","rate","confirmed","bands"],"description":"Instead of terms, an explicitly confirmed single-model fixed settlement schedule. With verify_model and custom_net, multiply each source rate by target units per source unit and round up to a nano. The agreement currency must match the platform.","properties":{"currency":{"type":"string","enum":["USD","CNY"]},"rate":{"type":"string","description":"Positive decimal, at most nine fractional digits."},"confirmed":{"const":true},"bands":{"type":"array","minItems":1,"maxItems":33,"items":{"type":"object","description":"ContextPriceTier in source nanos per million tokens. The first threshold is 0.","required":["minimum_input_tokens","prompt_rate","completion_rate"],"properties":{"minimum_input_tokens":{"type":"string"},"prompt_rate":{"type":"string"},"completion_rate":{"type":"string"},"cached_prompt_rate":{"type":["string","null"]},"cache_write_prompt_rate":{"type":["string","null"]},"reasoning_completion_rate":{"type":["string","null"]}}}}}},
+///               "settlement_quote": {"type":"object","additionalProperties":false,"required":["currency","rate","confirmed","bands"],"description":"Instead of terms, an explicitly confirmed single-model fixed settlement schedule. With verify_model and custom_net, multiply each source rate by target units per source unit and round up to a nano. The agreement currency must match the platform.","properties":{"purchase_request_fee_nanos":{"type":"string","pattern":"^[0-9]+$","description":"Source nanounits per completed provider attempt, converted independently from token rates."},"currency":{"type":"string","enum":["USD","CNY"]},"rate":{"type":"string","description":"Positive decimal, at most nine fractional digits."},"confirmed":{"const":true},"bands":{"type":"array","minItems":1,"maxItems":33,"items":{"type":"object","description":"ContextPriceTier in source nanos per million tokens. The first threshold is 0.","required":["minimum_input_tokens","prompt_rate","completion_rate"],"properties":{"minimum_input_tokens":{"type":"string"},"prompt_rate":{"type":"string"},"completion_rate":{"type":"string"},"cached_prompt_rate":{"type":["string","null"]},"cache_write_prompt_rate":{"type":["string","null"]},"reasoning_completion_rate":{"type":["string","null"]}}}}}},
 ///               "verify_model": {"type":"boolean","default":false,"description":"Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."},
 ///               "raw_expression": { "type": ["string", "null"] },
 ///               "terms": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
@@ -625,7 +625,9 @@ pub async fn upsert(
         ));
     }
     if input.terms.iter().any(|t| {
-        t.metadata.get("settlement_tiers").is_some() || t.metadata.get("settlement_quote").is_some()
+        t.metadata.get("purchase_request_fee_nanos").is_some()
+            || t.metadata.get("settlement_tiers").is_some()
+            || t.metadata.get("settlement_quote").is_some()
     }) {
         return Err(ApiError::invalid_request(
             "Use settlement_quote for a fixed settlement schedule.",

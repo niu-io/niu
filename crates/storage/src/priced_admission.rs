@@ -309,7 +309,7 @@ impl Store {
                         JOIN provider_offer_revisions pr ON pr.id = po.revision_id \
                         WHERE po.attempt_id = $1 \
                           AND pr.rate_kind = 'text' \
-                          AND (pr.prompt_rate > 1 OR pr.completion_rate > 1 \
+                          AND (pr.purchase_request_fee_nanos > 0 OR pr.prompt_rate > 1 OR pr.completion_rate > 1 \
                                OR COALESCE(pr.cached_prompt_rate, 0) > 1 \
                                OR COALESCE(pr.reasoning_completion_rate, 0) > 1 \
                                OR COALESCE(pr.cache_write_prompt_rate, 0) > 1)\

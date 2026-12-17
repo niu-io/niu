@@ -956,11 +956,18 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         next.set('key', resolved.slug);
         navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true });
       }
-    } else if (!preferredKey && draft.ready && !selectedKeyId) {
-      const match=trialModel && workspaceKeys.find(key=>key.allowed_models?.some(m=>m==='*'||m===trialModel));
-      setSelectedKeyId(match ? match.id : keyChoices[0]?.id ?? '');
+    } else if (!preferredKey && draft.ready) {
+      // A restored draft may refer to a key scoped to a previous trial.
+      if (trialModel && workspaceKeysReady && !keyLoadError && (!selectedKeyId || missingTrialAccess)) {
+        const match = workspaceKeys.find(key => key.allowed_models?.some(model => model === '*' || model === trialModel));
+        if (match) {
+          setSelectedKeyId(match.id);
+          return;
+        }
+      }
+      if (!selectedKeyId) setSelectedKeyId(keyChoices[0]?.id ?? '');
     }
-  }, [preferredKey, keyIds, draft.ready, selectedKeyId, trialModel, workspaceKeys, keyChoices]);
+  }, [preferredKey, keyIds, draft.ready, selectedKeyId, trialModel, workspaceKeys, keyChoices, workspaceKeysReady, keyLoadError, missingTrialAccess]);
 
   const draftNavigation = useDraftNavigation({
     hasUnsavedChanges: () => Boolean((prompt.trim() || attachments.length > 0) && draft.hasUnsavedChanges()),

@@ -2218,7 +2218,8 @@ pub(crate) fn verifiable_probe_hard_cap(
     }
     // A paid dispatch requires a matching single-run denomination. Free contracts are
     // currency-neutral because their exact upper bound is 0 nanos.
-    let is_zero_cost = rates.prompt_rate_per_1m_nanos == 0
+    let is_zero_cost = rates.request_fee() == 0
+        && rates.prompt_rate_per_1m_nanos == 0
         && rates.completion_rate_per_1m_nanos == 0
         && rates.context_tiers.is_empty()
         && rates.cached_prompt_rate_per_1m_nanos.unwrap_or(0) == 0
@@ -2497,6 +2498,7 @@ impl VerifiedProbeRates {
         let rate_snapshot = json!({
             "basis": "verified_contract",
             "offer_id": c.offer_id,
+            "purchase_request_fee_nanos": c.purchase_request_fee_nanos,
             "rate_revision": c.rate_revision,
             "cache_write_prompt_rate_per_1m_nanos":c.cache_write_rate,
             "reasoning_completion_rate_per_1m_nanos":c.reasoning_rate,
@@ -2553,6 +2555,8 @@ impl VerifiedProbeRates {
             });
             if let Some(term) = evidence {
                 rate_snapshot["settlement_quote"] = term.metadata["settlement_quote"].clone();
+                rate_snapshot["purchase_request_fee_nanos"] =
+                    term.metadata["purchase_request_fee_nanos"].clone();
                 rate_snapshot["context_tiers"] = json!(context_tiers);
             }
             return Some(Self {
@@ -2685,6 +2689,7 @@ impl VerifiedProbeRates {
                 "source": pricing.source,
                 "context_tiers":pricing.context_tiers,
                 "offer_revision":pricing.offer_revision,
+                "purchase_request_fee_nanos":pricing.purchase_request_fee_nanos,
                 "currency": pricing.currency,
                 "prompt_rate": pricing.prompt_rate,
                 "completion_rate": pricing.completion_rate,
@@ -2693,6 +2698,12 @@ impl VerifiedProbeRates {
                 "reasoning_completion_rate_per_1m_nanos": pricing.reasoning_completion_rate,
             }),
         }
+    }
+
+    fn request_fee(&self) -> i64 {
+        self.rate_snapshot["purchase_request_fee_nanos"]
+            .as_i64()
+            .unwrap_or_default()
     }
 
     /// Exact conservative pre-dispatch upper bound in currency nanounits using
@@ -2728,11 +2739,8 @@ impl VerifiedProbeRates {
         let num = i128::from(cap.max_prompt_tokens)
             .checked_mul(i128::from(max_prompt))?
             .checked_add(i128::from(total_output_bound).checked_mul(i128::from(max_completion))?)?;
-        if num == 0 {
-            return Some(0);
-        }
         let bound = num.checked_add(999_999)? / 1_000_000;
-        i64::try_from(bound).ok()
+        i64::try_from(bound).ok()?.checked_add(self.request_fee())
     }
 
     /// Exact actual post-usage probe cost in currency nanounits computed from
@@ -2809,11 +2817,8 @@ impl VerifiedProbeRates {
             }
             sum.checked_add(i128::from(tokens) * i128::from(rate))
         })?;
-        if num == 0 {
-            return Some(0);
-        }
         let nanos = num.checked_add(999_999)? / 1_000_000;
-        i64::try_from(nanos).ok()
+        i64::try_from(nanos).ok()?.checked_add(self.request_fee())
     }
 }
 
@@ -4411,6 +4416,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             .zip(official_verified_rates.as_ref())
             .is_some_and(|(old, new)| {
                 old.currency == new.currency
+                    && old.purchase_request_fee_nanos == new.request_fee()
                     && old.prompt_rate_nanos == new.prompt_rate_per_1m_nanos
                     && old.completion_rate_nanos == new.completion_rate_per_1m_nanos
                     && old.cached_prompt_rate_nanos == new.cached_prompt_rate_per_1m_nanos
@@ -4765,6 +4771,9 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             (st, None, None, http_status, 0)
                         }
                         Ok(niu_storage::ProbeDispatchDecision::BudgetExhausted) => {
+                            pricing_details["probe_skip_reason"] =
+                                json!("verification_budget_exhausted");
+                            pricing_details["probe_bound_nanos"] = json!(bound_nanos.to_string());
                             skipped_limit = Some((
                                 "verification_budget_exhausted",
                                 "probe_uncertain",
@@ -4865,6 +4874,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 .store
                 .activate_verified_onboarding_model_fenced(
                     niu_storage::ActivateOnboardingModelInput {
+                        purchase_request_fee_nanos: rates.request_fee(),
                         job_id: job.id,
                         lease_owner: &lease_owner,
                         claim_generation: claim_gen,
@@ -5454,7 +5464,9 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
     // - Verified models published end-to-end: `succeeded` (with honest `ready_count`).
     let final_status = if discovered_count > 0 && priced_count == 0 {
         "waiting_pricing"
-    } else if !job.probe_budget_authorized && discovered_count > 0 {
+    } else if discovered_count > 0
+        && (!job.probe_budget_authorized || (verified_count == 0 && skipped_limit.is_some()))
+    {
         "waiting_verification"
     } else {
         "succeeded"
@@ -5496,10 +5508,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             Some(&summary),
         )
         .await;
-    let (job_err_code, job_err_cat, job_err_msg) = if final_status == "succeeded"
-        && verified_count > 0
-        && ready_count == 0
+    let (job_err_code, job_err_cat, job_err_msg) = if let Some((code, category, message)) =
+        skipped_limit.filter(|_| final_status == "waiting_verification")
     {
+        (Some(code), Some(category), Some(message))
+    } else if final_status == "succeeded" && verified_count > 0 && ready_count == 0 {
         if saw_model_missing {
             (
                 Some("candidate_model_missing"),
@@ -6556,6 +6569,7 @@ mod tests {
     #[test]
     fn verification_reserves_and_settles_the_applicable_context_band() {
         let pricing = niu_storage::VerifiedProtocolProbePricing {
+            purchase_request_fee_nanos: 0,
             provider_id: None,
             offer_revision: None,
             currency: "USD".into(),

@@ -1377,6 +1377,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         .unwrap();
     let private_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            purchase_request_fee_nanos: 0,
             resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
@@ -1444,6 +1445,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         .unwrap();
     let inverted_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            purchase_request_fee_nanos: 0,
             resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
@@ -1489,6 +1491,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
     assert!(matches!(
         store
             .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+                purchase_request_fee_nanos: 0,
                 resolved_agreement_id: None,
                 job_id,
                 lease_owner: "worker-atomic",
@@ -1517,6 +1520,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
     // 4. Clean happy path on `clean_alias` atomically enables route + activates offer + publishes retail price!
     let clean_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            purchase_request_fee_nanos: 0,
             resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
@@ -1568,6 +1572,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         .unwrap();
     let _paused_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            purchase_request_fee_nanos: 0,
             resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",

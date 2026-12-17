@@ -11,6 +11,7 @@ description: "Generated TypeScript declaration for UpsertProcurementAgreementInp
 export type UpsertProcurementAgreementInput = {
     verify_model?: boolean;
     settlement_quote?: {
+        purchase_request_fee_nanos?: string;
         currency: 'CNY' | 'USD';
         rate: string;
         confirmed: true;

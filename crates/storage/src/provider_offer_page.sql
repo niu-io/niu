@@ -22,7 +22,7 @@ SELECT ($2::text IS NULL OR EXISTS(SELECT 1 FROM anchor)),
             'qualified',o.qualified,
             'revision',r.id,'rate_kind',r.rate_kind,'currency',r.currency,
             'prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,
-            'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,
+            'purchase_request_fee_nanos',r.purchase_request_fee_nanos::text,'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,
             'route_ready',m.enabled AND h.healthy AND m.vendor_id=o.vendor_id
                 AND o.qualified,
             'route_configured_enabled',m.enabled AND h.has_key AND m.vendor_id=o.vendor_id

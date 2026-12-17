@@ -1003,6 +1003,10 @@ describe('Model onboarding decisions', () => {
   it('limits a model-specific trial to the requested model and time', () => {
     expect(feature('models/components/ModelTable.tsx')).toContain('trialModels: [pendingTry.model.id]');
     const trial = feature('generations/QuickKeyDialog.tsx');
+    const trialView = feature('playground/components/PlaygroundView.tsx');
+    expect(trialView).toContain('!preferredKey && draft.ready');
+    expect(trialView).toContain('!selectedKeyId || missingTrialAccess');
+    expect(trialView).toContain("model === '*' || model === trialModel");
     expect(trial).toContain('allowed_models: trialModels');
     expect(trial).toMatch(/trialModels\s*\?\s*3600/);
   });
@@ -1154,4 +1158,13 @@ it('surfaces extra fees at selection, cost review, and single-model confirmation
   expect(costs).toContain('<ExtraMeterNotice price={baseline}');
   expect(costs).toContain('<ExtraMeterNotice price={verify.pricing_details');
   expect(costs).toContain('review_extra_meters');
+});
+
+it('separates provider request fees, retail fees and verification consent', () => {
+  const page = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(page).toContain('purchase_request_fee_nanos: fee.toString()');
+  expect(page).toContain('purchase_request_fee_nanos: sourceFee');
+  expect(page).toContain('m.selling_price.request_fee_nanos');
+  expect(page).toContain('busy || lookingUp || invalidLimit');
+  expect(page).toContain('probe_bound_nanos');
 });

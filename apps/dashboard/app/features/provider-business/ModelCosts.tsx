@@ -66,6 +66,7 @@ function meterLabel(k: Field, t: (en: string, zh: string) => string) {
 type Rates = Partial<Record<Field, string | null>> & { minimum_input_tokens?: string };
 type Quote = Pick<AdapterModelPrice, 'rates' | 'unsupported_dimensions'> & Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & {
   settlement_quote?: { currency: string; rate: string };
+  purchase_request_fee_nanos?: number | string;
   public_reference?: Quote;
   openrouter?: Quote;
   agreement_id?: string;
@@ -75,6 +76,7 @@ type Quote = Pick<AdapterModelPrice, 'rates' | 'unsupported_dimensions'> & Parti
   context_tiers?: Rates[];
   activation_held_reason?: string;
   probe_skip_reason?: string;
+  probe_bound_nanos?: string;
   source_rules?: { source?: string; snapshot_date?: string; model?: string; nano_ceiling?: boolean; write_ceiling?: boolean };
 };
 type Candidate = {
@@ -86,7 +88,7 @@ type Candidate = {
   key_last4?: string;
   model_alias: string;
   upstream_model: string;
-  selling_price?: Rates & { currency: string };
+  selling_price?: Rates & { currency: string; request_fee_nanos?: string };
   probe_status: string;
   pricing_status: string;
   callable_ready: boolean;
@@ -230,6 +232,10 @@ function EditCost({
         fields.every((k) => (r[k] != null) === (quoted[i][k] != null)),
     );
   const original = comparable ? quoted : current;
+  const currentFee = String(offer?.purchase_request_fee_nanos ?? m.pricing_details?.purchase_request_fee_nanos ?? '0');
+  const referenceFee = String(comparable && baseline?.purchase_request_fee_nanos != null
+    ? baseline.purchase_request_fee_nanos : currentFee);
+  const [feeDraft, setFeeDraft] = useState(() => decimal(currentFee));
   const editing = !!offer;
   const missing = m.pricing_details?.missing_meters ?? [];
   const currency = offer?.currency || platform;
@@ -267,6 +273,10 @@ function EditCost({
   const [id] = useState(() => crypto.randomUUID());
   const [start] = useState(() => new Date().toISOString());
   const bps = /^\d{1,3}(\.\d{1,2})?$/.test(percent) ? Math.round(Number(percent) * 100) : -1;
+  const sourceFee = mode === 'discount'
+    ? bps >= 0 && bps <= 10000 ? ((BigInt(referenceFee) * BigInt(bps) + 9999n) / 10000n).toString() : null
+    : exact(feeDraft);
+  const fee = sourceFee == null ? null : (BigInt(sourceFee) * fx + 999999999n) / 1000000000n;
   const sourceRates = draft.map((r, i) => {
     const result: Rates = {};
     if (i) result.minimum_input_tokens = r.minimum_input_tokens ?? original[i]?.minimum_input_tokens;
@@ -299,7 +309,7 @@ function EditCost({
         Number(band.minimum_input_tokens) > Number(rates[i - 1].minimum_input_tokens ?? 0)),
   );
   const valid =
-    ordered &&
+    ordered && fee != null && fee <= 1000000000000000n &&
     !!currency &&
     !overflow &&
     (editing || supported) &&
@@ -307,12 +317,13 @@ function EditCost({
     (!converting || (fx > 0n && confirmed)) &&
     rates.every((r, i) => fields.every((k) => draft[i][k] == null || r[k] != null));
   async function save(publishAtCost = false) {
-    if (!valid || busy || (publishAtCost && row.sharedOwner)) return;
+    if (!valid || busy || fee == null || (publishAtCost && row.sharedOwner)) return;
     const sale = m.selling_price;
     if (
       sale &&
       sale.currency === currency &&
-      fields.some((k) => sale[k] != null && rates[0][k] != null && BigInt(rates[0][k]) > BigInt(sale[k]))
+      (fee > BigInt(sale.request_fee_nanos ?? '0') ||
+        fields.some((k) => sale[k] != null && rates[0][k] != null && BigInt(rates[0][k]) > BigInt(sale[k])))
     ) {
       setError(
         t(
@@ -331,6 +342,7 @@ function EditCost({
           model_alias: m.model_alias,
           currency,
           ...base,
+          purchase_request_fee_nanos: fee.toString(),
           context_tiers: tiers,
           expected_revision: offer.revision,
           activate: offer.active,
@@ -375,9 +387,10 @@ function EditCost({
             expected_revision: row.editableRevision ?? null,
             verify_model: true,
             publish_at_cost_consent: publishAtCost,
-            ...(converting || tiers.length
+            ...(converting || tiers.length || fee > 0n
               ? {
                   settlement_quote: {
+                    purchase_request_fee_nanos: sourceFee,
                     currency: inputCurrency,
                     rate: converting ? factor.trim() : '1',
                     confirmed: !converting || confirmed,
@@ -706,6 +719,23 @@ function EditCost({
             </div>
           ))}
         </div>
+        {(mode === 'detail' || referenceFee !== '0') && (
+          <div className="space-y-2">
+            <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
+            {mode === 'detail' && (
+              <Input id="cost-request-fee" inputMode="decimal" value={feeDraft} disabled={busy}
+                onChange={e => {setConfirmed(false); setFeeDraft(e.target.value);}} />
+            )}
+            <p className="text-xs text-muted-foreground">
+              {mode === 'detail' ? t('Added once to token costs. Enter zero for token pricing only.', '每次请求收取一次，另计 Token 成本。只按 Token 收费时填 0。')
+                : t('Discounted fee per request', '折后每次请求费用')}
+              {fee != null && currency && (converting || mode === 'discount') && ` · ${money(fee.toString(),currency)}`}
+            </p>
+            {!editing && fee != null && fee >= 2000000n && (
+              <p className="text-xs">{t('If the verification limit is insufficient, the price is saved for a separate check with your chosen cap.', '如验证额度不足，将保留报价，稍后可单独调整上限再验证。')}</p>
+            )}
+          </div>
+        )}
         {!editing && !fixedSource && draft.length < 33 && (
           <Button
             variant="outline"
@@ -724,6 +754,9 @@ function EditCost({
           <p role="alert">
             {t('Use increasing positive token thresholds.', '请输入逐档递增的正整数 Token 门槛。')}
           </p>
+        )}
+        {(fee == null && mode === 'detail' || fee != null && fee > 1000000000000000n) && (
+          <p role="alert">{t('Enter a fee from 0 to 1,000,000 with up to nine decimal places.', '请求费须在 0 至 1,000,000 之间，最多保留 9 位小数。')}</p>
         )}
         {overflow && <p role="alert">{t('Unit price is too high.', '单价超出允许范围。')}</p>}
         {converting && supported && (
@@ -1100,6 +1133,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       setEdit(null);
       setVerify(null);
+      setRows(null);
       setNotice(text);
       setRevision((n) => n + 1);
     },
@@ -1219,8 +1253,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       setBusy(false);
     }
   }
+  const minimumBudget = verify?.pricing_details?.probe_bound_nanos ?? verify?.pricing_details?.purchase_request_fee_nanos ?? '0';
+  const wrongUnit = !!verify?.pricing_details?.currency && verify.pricing_details.currency !== probeCurrency;
+  const belowBound = BigInt(minimumBudget) > BigInt(capNanos);
+  const invalidLimit = !verify?.unpricedImport && (wrongUnit || belowBound);
   async function run() {
-    if (!verify || busy) return;
+    if (!verify || busy || invalidLimit) return;
     setBusy(true);
     setError('');
     try {
@@ -1427,6 +1465,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const rates = schedule(row);
               const cost = rates[0];
               const q = m.pricing_details;
+              const fixedFee = String(offer?.purchase_request_fee_nanos ?? q?.purchase_request_fee_nanos ?? '0');
               const requestPrice = !cost && q && requiresRequestPricing(q) ? q : null;
               const currency = offer?.currency || q?.currency;
               const reference = q?.openrouter;
@@ -1460,7 +1499,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const needsReview = !!blocked && !manual && blocked !== 'vendor_paused_or_retired';
               const canEdit = !!cost && (!row.sharedOwner || row.sharedOwner.published) && (offer
                 ? offer.rate_kind !== 'media' && offer.active
-                : (row.sharedOwner && row.editableRevision != null || !!baseline && !q?.agreement_id) && !settle && !missing.length && !paused);
+                : (row.editableRevision != null || !!baseline && !q?.agreement_id) && !settle && !missing.length && !paused);
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
               const state = row.sharedOwner && !row.sharedOwner.published
                 ? t('Shared model not active', '共享模型未启用')
@@ -1490,6 +1529,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                               missing
                                 .map((k) => meterLabel(k, t))
                                 .join(' / ')
+                            : q?.probe_skip_reason === 'verification_budget_exhausted'
+                              ? t('Verification limit too low', '验证上限不足，尚未调用')
                             : blocked === 'below_cost_retail_conflict'
                               ? t('Selling price below cost', '售价低于成本')
                               : q?.probe_skip_reason === 'verification_currency_mismatch'
@@ -1577,6 +1618,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           {m.pricing_status === 'verified_official' && !router
                             ? t('Provider list price', '渠道公开报价')
                             : t('Purchase cost', '采购成本')}
+                          {fixedFee !== '0' && ` · ${t('Per request', '每次请求')} ${money(fixedFee, currency)}`}
                           {rates.length > 1 ? ` · ${rates.length}${t(' tiers', ' 档')}` : ''}
                           {fields.slice(2).map(k => cost[k] == null ? null : (
                             <span key={k}> · {meterLabel(k, t)} {money(cost[k], currency)}</span>
@@ -1608,6 +1650,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {money(m.selling_price.prompt_rate, m.selling_price.currency)} /{' '}
                         {money(m.selling_price.completion_rate, m.selling_price.currency)}{' '}
                         {m.selling_price.currency}
+                        {m.selling_price.request_fee_nanos && m.selling_price.request_fee_nanos !== '0' &&
+                          ` · ${t('Per request', '每次请求')} ${money(m.selling_price.request_fee_nanos, m.selling_price.currency)}`}
                       </p>
                     )}
                     {ref?.prompt_rate && ref.completion_rate && reference?.currency && (
@@ -1847,6 +1891,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             </DialogHeader>
             {resumeOffer.rate_kind !== 'media' && (
               <div className="space-y-2">
+                {resumeOffer.purchase_request_fee_nanos && resumeOffer.purchase_request_fee_nanos !== '0' && (
+                  <p>{t('Per request', '每次请求')} {money(resumeOffer.purchase_request_fee_nanos,resumeOffer.currency)}</p>
+                )}
                 {([resumeOffer, ...(resumeOffer.context_tiers ?? [])] as Rates[]).map((r) => (
                   <div key={r.minimum_input_tokens ?? 'base'}>
                     <p>
@@ -1970,6 +2017,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               </p>
             )}
             {!verify.unpricedImport && budgetFields(busy)}
+            {!verify.unpricedImport && belowBound && !wrongUnit && (
+              <p className="text-sm" role="status">
+                {BigInt(minimumBudget) > 100000000n
+                  ? t('This check exceeds the maximum verification budget. No request will be sent.', '本次验证超过允许的最高额度，不会发起调用。')
+                  : t(`Choose a limit of at least ${probeCurrency} ${decimal(String(minimumBudget))}. No call has been made.`,
+                    `验证上限至少需要 ${probeCurrency} ${decimal(String(minimumBudget))}，尚未发起调用。`)}
+              </p>
+            )}
             {verify.pricing_details?.currency && (
               <p className="text-sm">
                 {t(
@@ -2001,7 +2056,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   {t('Review cost', '核对采购成本')}
                 </Button>
               ) : (
-              <Button disabled={busy || lookingUp} onClick={() => void run()}>
+              <Button disabled={busy || lookingUp || invalidLimit} onClick={() => void run()}>
                 {verify.unpricedImport
                   ? t('Look up rates', '查找报价')
                   : t('Verify and publish', '验证并发布')}

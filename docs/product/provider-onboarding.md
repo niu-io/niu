@@ -110,6 +110,14 @@ A matching provider, protocol, endpoint and funding scope can make another key a
 
 OpenRouter token quotes retain the original decimal in the source snapshot. The working rate rounds up to the next billionth of a currency unit per million tokens when necessary. Models & Costs marks this rounding and shows the applicable cache and reasoning rates. A saved price still requires verification.
 
-A request or song charge remains visible after discovery. A zero token price does not cover this charge. The token editor cannot settle such purchases, so these entries stay in review without automatic publication.
+A request or song charge remains visible after discovery. A zero token price does not cover this charge. Song generation and unresolved conditional charges stay in review. Their units and verification protocols differ from completed text requests.
 
 OpenRouter reference prices can cover text while leaving image, audio, web search or other charges unquantified. Discovery and bulk activation hold these new prices for individual review. Review the listed exclusions in Models & Costs before authorizing a bounded check on a single model. A successful text check establishes no settlement coverage for those extra units. Existing explicit purchase terms and credential rotations retain their own qualification rules.
+
+### Fixed fees for completed text requests
+
+In **Edit rates**, set the fee per completed request in the quote currency. Enter zero for token-only billing or zero token rates for a flat charge. The fee applies once per completed provider attempt, independent of the selected context band. Discount and agreed currency conversion round up separately, just as for token rates. The provider payable breakdown includes a request line. Attempts lacking required usage evidence remain pending reconciliation.
+
+The provider API uses `purchase_request_fee_nanos` for the fee on a text offer or a source `settlement_quote`. A revision with an existing positive fee requires explicit resubmission, including an explicit zero to remove it. The separate customer field is `request_fee_nanos`. Publishing at cost includes the fee when creating a missing price. Editing a purchase never rewrites a customer price or historical attempt.
+
+A probe reserves the fee plus a bounded token estimate in the authorized currency. If that exceeds the cap, the quote remains available for manual verification. The operator can choose a higher cap within the platform limit. No automatic retry increases the authorized amount.

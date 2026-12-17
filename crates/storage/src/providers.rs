@@ -177,6 +177,7 @@ fn valid_profile_fields(
 /// Optional edits distinguish omission from explicit category clearing.
 #[derive(Default)]
 pub struct ProviderOfferSchedule<'a> {
+    pub purchase_request_fee_nanos: Option<&'a str>,
     pub cached_prompt_rate: Option<Option<&'a str>>,
     pub reasoning_completion_rate: Option<Option<&'a str>>,
     pub cache_write_prompt_rate: Option<Option<&'a str>>,
@@ -276,7 +277,7 @@ impl Store {
                  OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
                ) \
                AND ( \
-                 r.prompt_rate > 1 \
+                 r.purchase_request_fee_nanos > 0 OR r.prompt_rate > 1 \
                  OR r.completion_rate > 1 \
                  OR COALESCE(r.cached_prompt_rate, 0) > 1 \
                  OR COALESCE(r.reasoning_completion_rate, 0) > 1 \
@@ -751,6 +752,7 @@ impl Store {
             provider,
             input,
             ProviderOfferSchedule {
+                purchase_request_fee_nanos: None,
                 cached_prompt_rate,
                 reasoning_completion_rate,
                 cache_write_prompt_rate,
@@ -769,11 +771,16 @@ impl Store {
         schedule: ProviderOfferSchedule<'_>,
     ) -> Result<Uuid, StoreError> {
         let ProviderOfferSchedule {
+            purchase_request_fee_nanos,
             cached_prompt_rate,
             reasoning_completion_rate,
             cache_write_prompt_rate,
             context_tiers,
         } = schedule;
+        let fee = purchase_request_fee_nanos
+            .map(crate::pricing::parse_token_rate)
+            .transpose()?
+            .unwrap_or(0);
         let mut tiers = context_tiers.unwrap_or_default().to_vec();
         crate::normalize_context_tiers(&mut tiers)?;
         let written = cache_write_prompt_rate
@@ -823,6 +830,7 @@ impl Store {
         }
         #[derive(sqlx::FromRow)]
         struct CurrentOffer {
+            purchase_request_fee_nanos: i64,
             id: Uuid,
             provider_id: Uuid,
             current_revision: Uuid,
@@ -832,9 +840,10 @@ impl Store {
             cache_write_prompt_rate: Option<i64>,
             context_tiers: Value,
         }
-        let existing: Option<CurrentOffer> = sqlx::query_as("SELECT o.id,o.provider_id,o.current_revision,o.vendor_id,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision WHERE o.model_alias=$1 FOR UPDATE OF o").bind(&input.model_alias).fetch_optional(&mut *tx).await?;
+        let existing: Option<CurrentOffer> = sqlx::query_as("SELECT o.id,o.provider_id,o.current_revision,o.vendor_id,r.purchase_request_fee_nanos,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision WHERE o.model_alias=$1 FOR UPDATE OF o").bind(&input.model_alias).fetch_optional(&mut *tx).await?;
         let offer = match existing {
             Some(CurrentOffer {
+                purchase_request_fee_nanos: prior_fee,
                 id,
                 provider_id: owner,
                 current_revision: revision,
@@ -848,6 +857,7 @@ impl Store {
                     && prior_tiers
                         .as_array()
                         .is_some_and(|tiers| !tiers.is_empty()))
+                    || (prior_fee != 0 && purchase_request_fee_nanos.is_none())
                     || (prior_written.is_some() && cache_write_prompt_rate.is_none())
                     || (prior_reasoning.is_some() && reasoning_completion_rate.is_none())
                     || (prior_cached.is_some() && cached_prompt_rate.is_none())
@@ -869,7 +879,7 @@ impl Store {
             }
         };
         let revision = Uuid::new_v4();
-        sqlx::query("INSERT INTO provider_offer_revisions(id,offer_id,currency,prompt_rate,completion_rate,cached_prompt_rate,reasoning_completion_rate,cache_write_prompt_rate,context_tiers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(revision).bind(offer).bind(&input.currency).bind(prompt).bind(completion).bind(cached).bind(reasoning).bind(written).bind(sqlx::types::Json(&tiers)).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO provider_offer_revisions(id,offer_id,currency,prompt_rate,completion_rate,cached_prompt_rate,reasoning_completion_rate,cache_write_prompt_rate,context_tiers,purchase_request_fee_nanos) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(revision).bind(offer).bind(&input.currency).bind(prompt).bind(completion).bind(cached).bind(reasoning).bind(written).bind(sqlx::types::Json(&tiers)).bind(fee).execute(&mut *tx).await?;
         sqlx::query("UPDATE provider_offers SET current_revision=$2,active=FALSE,current_qualification_review=NULL WHERE id=$1")
             .bind(offer)
             .bind(revision)
@@ -891,11 +901,16 @@ impl Store {
         actor: OperatorAuditActor,
     ) -> Result<(Uuid, Uuid, Uuid), StoreError> {
         let ProviderOfferSchedule {
+            purchase_request_fee_nanos,
             cached_prompt_rate,
             reasoning_completion_rate,
             cache_write_prompt_rate,
             context_tiers,
         } = schedule;
+        let fee = purchase_request_fee_nanos
+            .map(crate::pricing::parse_token_rate)
+            .transpose()?
+            .unwrap_or(0);
         let mut tiers = context_tiers.unwrap_or_default().to_vec();
         crate::normalize_context_tiers(&mut tiers)?;
         let written = cache_write_prompt_rate
@@ -955,6 +970,7 @@ impl Store {
         .ok_or(StoreError::Conflict)?;
         #[derive(sqlx::FromRow)]
         struct CurrentOffer {
+            purchase_request_fee_nanos: i64,
             id: Uuid,
             provider_id: Uuid,
             current_revision: Uuid,
@@ -965,7 +981,7 @@ impl Store {
             context_tiers: Value,
         }
         let existing: Option<CurrentOffer> = sqlx::query_as(
-            "SELECT o.id,o.provider_id,o.current_revision,o.vendor_id,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers \
+            "SELECT o.id,o.provider_id,o.current_revision,o.vendor_id,r.purchase_request_fee_nanos,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers \
              FROM provider_offers o \
              JOIN provider_offer_revisions r ON r.id=o.current_revision \
              WHERE o.model_alias=$1 FOR UPDATE OF o",
@@ -975,6 +991,7 @@ impl Store {
         .await?;
         let offer = match existing {
             Some(CurrentOffer {
+                purchase_request_fee_nanos: prior_fee,
                 id,
                 provider_id: owner,
                 current_revision: revision,
@@ -988,6 +1005,7 @@ impl Store {
                     && prior_tiers
                         .as_array()
                         .is_some_and(|tiers| !tiers.is_empty()))
+                    || (prior_fee != 0 && purchase_request_fee_nanos.is_none())
                     || (prior_written.is_some() && cache_write_prompt_rate.is_none())
                     || (prior_reasoning.is_some() && reasoning_completion_rate.is_none())
                     || (prior_cached.is_some() && cached_prompt_rate.is_none())
@@ -1019,6 +1037,7 @@ impl Store {
         // Cost edits have the same floor as initial activation, including shared
         // calling aliases, long contexts, cache meters and scheduled promotions.
         let purchase = crate::vendor_credentials::EffectivePurchaseSchedule {
+            request_fee: fee,
             currency: input.currency.clone(),
             prompt,
             completion,
@@ -1064,8 +1083,8 @@ impl Store {
         }
         let revision = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO provider_offer_revisions(id,offer_id,currency,prompt_rate,completion_rate,cached_prompt_rate,reasoning_completion_rate,cache_write_prompt_rate,context_tiers,resolved_agreement_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,
+            "INSERT INTO provider_offer_revisions(id,offer_id,currency,prompt_rate,completion_rate,cached_prompt_rate,reasoning_completion_rate,cache_write_prompt_rate,context_tiers,purchase_request_fee_nanos,resolved_agreement_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$14,
                COALESCE((SELECT resolved_agreement_id FROM provider_offer_revisions WHERE id=$10),
                         (SELECT a.id FROM vendor_model_readiness h
                          JOIN procurement_agreements a ON a.id::text=h.pricing_details->>'agreement_id'
@@ -1088,6 +1107,7 @@ impl Store {
         .bind(vendor)
         .bind(&input.model_alias)
         .bind(provider)
+        .bind(fee)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -1364,7 +1384,7 @@ impl Store {
                 'revision',r.id,'model_alias',o.model_alias,'rate_kind',r.rate_kind,
                 'currency',r.currency,'prompt_rate',r.prompt_rate::text,
                 'completion_rate',r.completion_rate::text,
-                'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,'created_at',r.created_at)
+                'purchase_request_fee_nanos',r.purchase_request_fee_nanos::text,'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,'created_at',r.created_at)
              FROM provider_offer_revisions r
              JOIN provider_offers o ON o.id=r.offer_id
              WHERE o.provider_id=$1 AND o.id=$2 AND r.id=$3",
@@ -1548,7 +1568,7 @@ impl Store {
             return Ok(());
         }
 
-        let row=sqlx::query("SELECT b.provider_id,b.revision_id,r.resolved_agreement_id,o.model_alias,r.currency,r.prompt_rate,r.completion_rate,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers,a.usage_confidence,a.prompt_tokens,a.completion_tokens,d.cached_input_tokens,d.reasoning_output_tokens,d.cache_write_input_tokens,pb.vendor_id AS pinned_vendor_id,pb.vendor_revision AS pinned_vendor_revision,pb.account_scope_key AS pinned_account_scope_key,pb.agreement_id AS pinned_agreement_id,pb.agreement_revision AS pinned_agreement_revision,COALESCE(pb.agreement_timezone,'UTC') AS pinned_timezone,COALESCE(pb.time_window_band,'standard') AS pinned_time_band,pb.reserved_provider_bound_nanos AS pinned_reserved_bound,COALESCE(pb.agreement_terms_json,'[]'::jsonb) AS pinned_terms_json,COALESCE(pb.modality_rates_json,'{}'::jsonb) AS pinned_modality_rates_json,extract(epoch from COALESCE(a.dispatched_at,pb.pinned_at,clock_timestamp()))::double precision AS billing_epoch FROM provider_attempt_offers b JOIN provider_offers o ON o.id=b.offer_id JOIN attempts a ON a.id=b.attempt_id LEFT JOIN request_token_categories d ON d.attempt_id=a.id LEFT JOIN provider_attempt_procurement_bindings pb ON pb.attempt_id=a.id JOIN provider_offer_revisions r ON r.id=b.revision_id WHERE a.id=$1 AND r.rate_kind='text' AND a.execution='confirmed_completed'")
+        let row=sqlx::query("SELECT b.provider_id,b.revision_id,r.resolved_agreement_id,r.purchase_request_fee_nanos,o.model_alias,r.currency,r.prompt_rate,r.completion_rate,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers,a.usage_confidence,a.prompt_tokens,a.completion_tokens,d.cached_input_tokens,d.reasoning_output_tokens,d.cache_write_input_tokens,pb.vendor_id AS pinned_vendor_id,pb.vendor_revision AS pinned_vendor_revision,pb.account_scope_key AS pinned_account_scope_key,pb.agreement_id AS pinned_agreement_id,pb.agreement_revision AS pinned_agreement_revision,COALESCE(pb.agreement_timezone,'UTC') AS pinned_timezone,COALESCE(pb.time_window_band,'standard') AS pinned_time_band,pb.reserved_provider_bound_nanos AS pinned_reserved_bound,COALESCE(pb.agreement_terms_json,'[]'::jsonb) AS pinned_terms_json,COALESCE(pb.modality_rates_json,'{}'::jsonb) AS pinned_modality_rates_json,extract(epoch from COALESCE(a.dispatched_at,pb.pinned_at,clock_timestamp()))::double precision AS billing_epoch FROM provider_attempt_offers b JOIN provider_offers o ON o.id=b.offer_id JOIN attempts a ON a.id=b.attempt_id LEFT JOIN request_token_categories d ON d.attempt_id=a.id LEFT JOIN provider_attempt_procurement_bindings pb ON pb.attempt_id=a.id JOIN provider_offer_revisions r ON r.id=b.revision_id WHERE a.id=$1 AND r.rate_kind='text' AND a.execution='confirmed_completed'")
             .bind(attempt).fetch_optional(&mut **tx).await?;
         if let Some(row) = row {
             let provider_id: Uuid = row.get("provider_id");
@@ -1720,6 +1740,19 @@ impl Store {
                 vec![]
             };
 
+            // A key-specific net agreement may have its own fixed charge.
+            // A resolved offer revision already includes the agreed fee,
+            // including any subsequent operator discount.
+            let mut request_fee: i64 = row.get("purchase_request_fee_nanos");
+            if pinned_agreement_id.is_some()
+                && row.get::<Option<Uuid>, _>("resolved_agreement_id") != pinned_agreement_id
+                && let Some(net) = active_terms
+                    .iter()
+                    .find_map(|term| term.metadata["purchase_request_fee_nanos"].as_i64())
+            {
+                request_fee = net;
+            }
+
             // Net offer rates already include simple per-token terms of this exact
             // agreement. Later agreements and other charges still apply at dispatch.
             if pinned_agreement_id.is_some()
@@ -1745,6 +1778,7 @@ impl Store {
                     cached_input_tokens: cached.map(|(q, _)| q),
                     cache_write_input_tokens: written.map(|(q, _)| q),
                     reasoning_output_tokens: reasoning.map(|(q, _)| q),
+                    base_request_fee_nanos: request_fee,
                     base_prompt_rate: rates.prompt,
                     base_completion_rate: rates.completion,
                     base_cached_rate: cached.map(|(_, r)| r),
