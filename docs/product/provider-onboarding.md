@@ -111,3 +111,5 @@ A matching provider, protocol, endpoint and funding scope can make another key a
 OpenRouter token quotes retain the original decimal in the source snapshot. The working rate rounds up to the next billionth of a currency unit per million tokens when necessary. Models & Costs marks this rounding and shows the applicable cache and reasoning rates. A saved price still requires verification.
 
 A request or song charge remains visible after discovery. A zero token price does not cover this charge. The token editor cannot settle such purchases, so these entries stay in review without automatic publication.
+
+OpenRouter reference prices can cover text while leaving image, audio, web search or other charges unquantified. Discovery and bulk activation hold these new prices for individual review. Review the listed exclusions in Models & Costs before authorizing a bounded check on a single model. A successful text check establishes no settlement coverage for those extra units. Existing explicit purchase terms and credential rotations retain their own qualification rules.

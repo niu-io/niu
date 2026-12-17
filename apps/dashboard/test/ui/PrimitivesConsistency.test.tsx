@@ -1145,3 +1145,13 @@ it('keeps per-request charges visible and out of token-only pricing', () => {
   expect(picker).toContain('requiresRequestPricing(prices.get(m.id))');
   expect(retail).toContain('requiresRequestPricing(item)');
 });
+
+it('surfaces extra fees at selection, cost review, and single-model confirmation', () => {
+  const picker = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(picker).toContain('extraMeters(prices.get(m.id)).length > 0');
+  expect(picker).toContain('<ExtraMeterNotice price={p}');
+  expect(costs).toContain('<ExtraMeterNotice price={baseline}');
+  expect(costs).toContain('<ExtraMeterNotice price={verify.pricing_details');
+  expect(costs).toContain('review_extra_meters');
+});
