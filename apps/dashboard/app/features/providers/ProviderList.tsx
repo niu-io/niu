@@ -5,7 +5,7 @@ import { providerPathSegment } from '@/shell/provider-route';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useDashboardContext } from '@/shell/dashboard-context';
-import { providerAvailability, type ProviderSetup } from './provider-setup';
+import { providerAvailability, replacementHref, type ProviderSetup } from './provider-setup';
 import ProviderMark from './components/ProviderMark';
 import { identifyProvider } from '@/lib/providers';
 import { matchesProviderPresetQuery, providerPreset, type ProviderPreset } from './provider-presets';
@@ -25,7 +25,7 @@ import { providerLogoPresets, providerLogoIsMonochrome } from './provider-logos'
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
 import { prefetchRouteIntent } from '@/shell/prefetch';
-import { prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, type OnboardProviderCredentialResult, type ProviderAdapter } from './api';
+import { cachedGet, type ProviderConnection, prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, type OnboardProviderCredentialResult, type ProviderAdapter } from './api';
 
 type ProviderSummary = ProviderSetup & { id: string; slug?: string; name: string; logo_url?: string; api_keys?: number; models?: number; members?: number };
 const PROVIDERS_PATH = '/api/v1/admin/providers';
@@ -60,6 +60,28 @@ export default function ProviderList() {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const lastRevision = useRef(0);
+  const [replacements, setReplacements] = useState<Map<string, string[]> | null>(new Map());
+  useEffect(() => {
+    setReplacements(new Map());
+    if (!token) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void cachedGet<{ data: ProviderConnection[] }>(token, '/api/v1/admin/providers/connections', {signal, force:true})
+      .then(({data}) => {
+        if (signal.aborted) return;
+        const pending = new Map<string, string[]>();
+        for (const connection of data) {
+          const id = (connection.provider ?? connection.supplier)?.id;
+          if (!id || !connection.rotation_pending || connection.owner_funded || connection.access_scope === 'personal') continue;
+          const labels = pending.get(id) ?? [];
+          labels.push(connection.identity?.short_label ?? '');
+          pending.set(id, labels);
+        }
+        setReplacements(pending);
+      })
+      .catch(() => {if (!signal.aborted) setReplacements(null);});
+    return () => controller.abort();
+  }, [token, revision]);
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([]);
   const [presetError, setPresetError] = useState('');
   const [presetsLoading, setPresetsLoading] = useState(true);
@@ -299,6 +321,12 @@ export default function ProviderList() {
           </Button>
         </div>
 
+        {!replacements && !error && (
+          <p role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+            {uiT('Could not check pending key replacements.', '暂时无法核对换钥进度。')}
+            <Button variant="outline" size="sm" onClick={() => setRevision(value=>value+1)}>{uiT('Retry')}</Button>
+          </p>
+        )}
         {error && !dialog && (
           <p role="alert" className="flex items-center gap-2 text-sm text-destructive">
             <span>{uiT(error)}</span>
@@ -330,6 +358,7 @@ export default function ProviderList() {
                         prefetchRouteIntent('providers');
                         if (token) prefetchGet(token, `/api/v1/admin/providers/${encodeURIComponent(provider.id)}`);
                       };
+                      const waiting = replacements?.get(provider.id) ?? [];
                       const activeCount = provider.ready_offers ?? 0;
                       const blockedCount = provider.isolated_offers ?? 0;
                       const detailHref = '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
@@ -367,6 +396,14 @@ export default function ProviderList() {
                                   </Link>
                                 )}
                               </p>
+                              {waiting.length > 0 && provider.slug && (
+                                <Link className="inline-block text-sm font-medium text-amber-800 underline underline-offset-4 dark:text-amber-300"
+                                  to={replacementHref(provider.slug, waiting.length === 1 ? waiting[0] : null)}>
+                                  {waiting.length === 1
+                                    ? uiT(`Review replacement · ${waiting[0] || 'API'}`, `查看待处理的换钥 · ${waiting[0] || 'API'}`)
+                                    : uiT(`Review ${waiting.length} key replacements`, `查看 ${waiting.length} 项待处理的换钥`)}
+                                </Link>
+                              )}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">

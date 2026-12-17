@@ -1235,3 +1235,14 @@ it('shows time windows and cache duration before approving channel rates', () =>
   expect(read('ModelCosts')).toContain('<RateDifference');
   expect(picker).toContain('<RateDifference');
 });
+
+it('targets a unique pending provider replacement without granting authority from the URL', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/${name}.tsx`), 'utf8');
+  expect(read('admin-overview/page')).toContain('replacementHref(providerSlug, job.short_label)');
+  expect(read('providers/ProviderList')).toContain('replacementHref(provider.slug, waiting.length === 1');
+  const keys = read('providers/components/ProvidersView');
+  expect(keys).toContain('matches.length === 1 && matches[0].rotation_pending');
+  expect(keys).toContain('openRotateKeyDialog(matches[0], null)');
+  expect(keys).toContain('setAllowUnprovenDeactivation(false)');
+  expect(keys).toContain('force: !!requestedReplacement');
+});

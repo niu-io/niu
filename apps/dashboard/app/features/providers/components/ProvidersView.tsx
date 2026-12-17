@@ -234,7 +234,14 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   refreshWorkspace: () => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
+  const requestedReplacement = fixedConnectionId || search.has('incident') ? null : search.get('replacement');
+  function clearReplacementTarget() {
+    if (!requestedReplacement) return;
+    const next = new URLSearchParams(search);
+    next.delete('replacement');
+    setSearch(next, { replace: true });
+  }
   const { providerId: routeProviderId, supplierId: routeSupplierId } = useProviderParams();
   const routeScopedId = routeProviderId ?? routeSupplierId;
   const providerId = explicitProviderId ?? routeScopedId ?? search.get('provider') ?? search.get('supplier');
@@ -341,7 +348,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         const {data}=await request<{data:ProviderCredentialOnboardingState}>(token,`/api/v1/admin/providers/connections/${encodeURIComponent(connection.id)}/onboarding`,'GET',undefined,signal);
         if(signal.aborted || generation!==authGeneration.current)return;
         if(data.active_rotation) setRotateJob(data.active_rotation);
-        else await reloadConnections(signal,true);
+        else {
+          setEditMode(null);
+          clearReplacementTarget();
+          await reloadConnections(signal,true);
+          setNotice('No replacement is pending for this key.');
+        }
       }).catch(()=>{ /* mutate reports the error */ });
     }
   }
@@ -365,6 +377,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
   function closeEditDialog() {
     if (busy) return;
+    if (editMode === 'rotate') clearReplacementTarget();
     setEditMode(null);
     setEditKeyName('');
     setEditKeySecret('');
@@ -430,11 +443,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       setLoadingConnections(true);
     }
     setError('');
-    void cachedGet<{ data: ProviderConnection[] }>(token, connectionsPath, { signal: controller.signal })
+    void cachedGet<{ data: ProviderConnection[] }>(token, connectionsPath, { signal: controller.signal, force: !!requestedReplacement })
       .then(result => {
         if (controller.signal.aborted || generation !== authGeneration.current) return;
         const visible = fixedConnectionId ? result.data.filter(connection => connection.id === fixedConnectionId) : result.data;
         setConnections(visible);
+        if (requestedReplacement) {
+          const matches = visible.filter(c => c.identity?.short_label === requestedReplacement);
+          if (matches.length === 1 && matches[0].rotation_pending && !busyRef.current) {
+            openRotateKeyDialog(matches[0], null);
+            return;
+          }
+          setNotice('No pending replacement could be matched to this link. Check the current key list.');
+        }
         setActiveConnectionId(current => visible.some(connection => connection.id === current) ? current : visible[0]?.id ?? '');
       })
       .catch(reason => {
@@ -451,7 +472,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       busyRef.current = false;
       setBusy(false);
     };
-  }, [canManage, token, explainError, connectionsPath, fixedConnectionId]);
+  }, [canManage, token, explainError, connectionsPath, fixedConnectionId, requestedReplacement]);
 
   useEffect(() => {
     setPresetTarget(undefined);
@@ -692,7 +713,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             window.dispatchEvent(new Event('niu:provider-connections-updated'));
             await reloadConnections(undefined, true);
             void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
-            setNotice(uiT('Replacement API key verified and switched into service.', '替换密钥已核验并切换生效。'));
+            setNotice('Replacement API key verified and switched into service.');
           }
         }
       } catch {
@@ -832,7 +853,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         window.dispatchEvent(new Event('niu:provider-profile-updated'));
         window.dispatchEvent(new Event('niu:provider-connections-updated'));
         await reloadConnections(signal, true);
-        setNotice(uiT('Replacement API key verified and switched into service.', '替换密钥已核验并切换生效。'));
+        setNotice('Replacement API key verified and switched into service.');
         void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
       }
     }).catch(() => { /* mutate handler records and displays error */ });
@@ -862,6 +883,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       window.dispatchEvent(new Event('niu:provider-profile-updated'));
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       await reloadConnections(signal, true);
+      clearReplacementTarget();
       setNotice(allowUnprovenDeactivation
         ? uiT('Key replaced. Review the paused prices before re-enabling the affected models.', '密钥已替换。请核对已停用的报价，再启用受影响的模型。')
         : uiT('Replacement API key confirmed and switched into service.', '已确认并切换至新密钥。'));
@@ -884,7 +906,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       setRotateJob(null);
       invalidateForMutation(token,'/api/v1/admin/providers','POST');
       await reloadConnections(signal,true);
-      setNotice(uiT('Replacement cancelled. Current active key remains in service.', '已取消本次替换，原密钥继续提供服务。'));
+      clearReplacementTarget();
+      setNotice('Replacement cancelled. Current active key remains in service.');
     }).catch(() => { /* mutate handler records and displays error */ });
   }
 
@@ -1987,7 +2010,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
     {/* Candidate-before-cutover Replace API key modal */}
     <Dialog open={editMode === 'rotate' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
-      <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
         {activeConnection && (() => {
           const lostModels = Array.isArray(rotateJob?.coverage_diff?.lost_models)
             ? (rotateJob.coverage_diff.lost_models as string[])
@@ -2008,7 +2031,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 </DialogDescription>
               </DialogHeader>
 
-              {!rotateJob ? (
+              {!rotateJob && activeConnection.rotation_pending ? (
+                <>
+                  {error ? <p role="alert" className="text-sm text-destructive">{uiT(error)}</p>
+                    : <p role="status" className="text-sm">{uiT('Checking the pending replacement…','正在读取换钥进度…')}</p>}
+                  <DialogFooter>
+                    <Button variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT('Close')}</Button>
+                    {error && <Button disabled={busy} onClick={()=>openRotateKeyDialog(activeConnection,null)}>{uiT('Retry')}</Button>}
+                  </DialogFooter>
+                </>
+              ) : !rotateJob ? (
                 <form
                   onSubmit={event => {
                     event.preventDefault();
@@ -2070,11 +2102,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         <p className="font-medium text-amber-700 dark:text-amber-400">
                           {uiT("Confirmation required before switching", "切换前需要您明确确认")}
                         </p>
+                        {rotateJob.candidate_last4 && <p className="text-sm">{uiT('New key','新密钥')} · ••••{rotateJob.candidate_last4}</p>}
                         <p className="text-xs text-muted-foreground">{uiT('The current key stays active until you confirm.', '确认切换前，原密钥继续提供服务。')}</p>
                         {lostModels.length > 0 && (
                           <div className="space-y-1 text-xs">
                             <p className="font-medium">{uiT("Models not verified on the new key:", "新密钥未能覆盖的模型：")}</p>
-                            <ul className="list-disc pl-4 font-mono">
+                            <ul className="list-disc break-all pl-4 font-mono">
                               {lostModels.map(m => <li key={m}>{m}</li>)}
                             </ul>
                           </div>
