@@ -1306,6 +1306,28 @@ async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoi
             .unwrap()
     );
 
+    // An imported model awaiting activation must not look like a key cooldown.
+    sqlx::query("UPDATE vendor_models SET enabled=false WHERE alias='openrouter/cn-fast'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pending = store
+        .vendor_models_with_availability(vendor.id)
+        .await
+        .unwrap();
+    assert_eq!(pending[0]["upstream_isolated"], false);
+    assert!(pending[0]["health_issue"].is_null());
+    let page = store
+        .provider_offer_page(supplier, None, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(page["data"][0]["health_issue"].is_null());
+    sqlx::query("UPDATE vendor_models SET enabled=true WHERE alias='openrouter/cn-fast'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // Seed an active per-model health exclusion on this key.
     store
         .record_vendor_model_unhealthy(vendor.id, "openrouter/cn-fast", "refused", Some(403), 900)

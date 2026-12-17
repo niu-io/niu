@@ -748,6 +748,9 @@ impl Store {
             .bind(supplier)
             .execute(&mut *tx)
             .await?;
+        Self::ensure_key_identity(&mut tx, vendor, None)
+            .await?
+            .ok_or(StoreError::Conflict)?;
         sqlx::query("UPDATE vendors SET revision=revision+1,updated_at=now() WHERE id=$1")
             .bind(vendor)
             .execute(&mut *tx)
@@ -903,6 +906,9 @@ impl Store {
             )
             .await?;
         }
+        Self::ensure_key_identity(&mut transaction, vendor.id, None)
+            .await?
+            .ok_or(StoreError::Conflict)?;
         self.commit_route_write(transaction).await?;
         Ok(vendor)
     }
@@ -1323,7 +1329,7 @@ impl Store {
                 'capabilities',m.capabilities,'pricing',m.pricing,'revision',m.revision,
                 'configured_enabled',m.enabled AND h.has_key,
                 'upstream_isolated',m.enabled AND h.has_key AND NOT h.healthy,
-                'health_issue',CASE WHEN h.has_key AND NOT h.healthy THEN h.isolation_reason END,
+                'health_issue',CASE WHEN m.enabled AND h.has_key AND NOT h.healthy THEN h.isolation_reason END,
                 'available',m.enabled AND h.healthy
                     AND (EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id)
                          OR niu_supplier_model_route_available(m.alias)))
@@ -2528,6 +2534,9 @@ impl Store {
         )
         .await?;
 
+        Self::ensure_key_identity(transaction, vendor.id, None)
+            .await?
+            .ok_or(StoreError::Conflict)?;
         let insert_model = format!(
             "INSERT INTO vendor_models(alias,vendor_id,upstream_model,public_catalog,enabled,capabilities,pricing) \
              VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING {MODEL_COLUMNS}"

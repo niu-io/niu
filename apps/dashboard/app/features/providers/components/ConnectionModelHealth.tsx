@@ -43,11 +43,32 @@ function formatDateTime(value: string | null | undefined): string {
   }).format(new Date(value));
 }
 
-function formatProbeSpendUsd(nanos: number): string {
-  const usd = nanos / 1_000_000_000;
-  if (usd === 0) return '$0';
-  if (usd < 0.0001) return `$${usd.toFixed(6)}`;
-  return `$${usd.toFixed(4)}`;
+type Translate = (en: string, zh: string) => string;
+
+function nextStep(entry: VendorModelHealthEntry, t: Translate) {
+  if (!entry.active_unhealthy) return t('Access verified.', '已验证可访问。');
+  switch (entry.status) {
+    case 'refused': return t('Check that this key can access the model in the provider console, then verify again.', '请在供应商控制台核对这把密钥是否有权调用此模型，调整后再验证。');
+    case 'not_found': return t('Check the model ID and availability. Edit the model if the ID changed.', '请核对上游模型 ID 和在售状态。若 ID 已变化，请返回编辑模型。');
+    case 'region_unavailable': return t('Check availability in your deployment region or choose another provider.', '请核对部署地区是否在服务范围内，或改用其他渠道。');
+    case 'rate_limited': return t('Check quota and request limits before retrying.', '请核对上游额度与请求频率限制，再重新验证。');
+    default: return t('Check access before retrying.', '请核对访问权限后再验证。');
+  }
+}
+
+function resultMessage(status: string | undefined, t: Translate) {
+  switch (status) {
+    case 'healthy': return t('Verification succeeded.', '验证通过。');
+    case 'skipped_unpriced': return t('No request sent. Confirm the purchase price first.', '未发起调用，请先确认采购价。');
+    case 'skipped_budget_exhausted': return t('No request sent. Estimated cost exceeds the limit.', '未发起调用，预计费用超过本次上限。');
+    case 'skipped_unbounded': return t('No request sent. Check the price currency and billing items.', '未发起调用，请核对采购币种和计费项，当前无法确定费用上限。');
+    case 'skipped_retry_after_active': return t('No request sent. Wait for the provider limit to expire.', '未发起调用，请等上游限流结束。');
+    case 'credentials_rejected': return t('Check or replace this API key.', '密钥未通过认证，请检查或更换密钥。');
+    case 'capability_unconfirmed':
+    case 'uncertain': return t('Result uncertain. Check usage before retrying.', '结果未确认，请先核对用量再决定是否重试。');
+    case undefined: return t('Model unavailable. Refresh the model list.', '找不到该模型，请刷新模型列表。');
+    default: return t('Verification failed. Check provider access.', '验证未通过，请核对上游访问权限。');
+  }
 }
 
 function generateIdempotencyKey(): string {
@@ -102,7 +123,7 @@ function healthBadge(
     }
     return (
       <Badge variant="destructive" className="font-normal">
-        {uiT('Refused (403) · awaiting verification', '上游拒绝 · 待验证恢复')}
+        {uiT('Refused (403) · awaiting verification', '上游拒绝 (403) · 待验证恢复')}
       </Badge>
     );
   }
@@ -178,12 +199,16 @@ export default function ConnectionModelHealth({
   token,
   vendorId,
   expectedRevision,
+  modelAlias,
+  quoteCurrency,
   onChanged,
 }: {
   token: string;
   vendorId: string;
   apiBase?: string;
   expectedRevision?: number;
+  modelAlias?: string;
+  quoteCurrency?: string;
   onChanged?: () => void;
 }) {
   const { t: uiT, format: uiF, locale } = useUILocale();
@@ -194,7 +219,7 @@ export default function ConnectionModelHealth({
   const [loading, setLoading] = useState(true);
   const [confirmingProbe, setConfirmingProbe] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [summary, setSummary] = useState<ProbeVendorModelHealthResult | null>(null);
+  const [summary, setSummary] = useState<(ProbeVendorModelHealthResult & { currency: string }) | null>(null);
   const [error, setError] = useState('');
 
   const loadHealth = useCallback(
@@ -210,7 +235,8 @@ export default function ConnectionModelHealth({
           signal,
         );
         if (!signal?.aborted) {
-          setEntries(Array.isArray(data) ? data : []);
+          const rows = Array.isArray(data) ? data : [];
+          setEntries(modelAlias === undefined ? rows : rows.filter((row) => row.model_alias === modelAlias));
         }
       } catch (cause) {
         if (!signal?.aborted) {
@@ -220,7 +246,7 @@ export default function ConnectionModelHealth({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [token, endpoint],
+    [token, endpoint, modelAlias],
   );
 
   useEffect(() => {
@@ -245,13 +271,19 @@ export default function ConnectionModelHealth({
   );
   const awaitingVerificationCount = isolatedEntries.filter(entry => entry.awaiting_verification).length;
 
+  const scoped = modelAlias !== undefined;
+  const entry = scoped ? entries[0] : undefined;
+  const canVerify = !loading && !probing && !allIsolatedBlockedByRetryAfter &&
+    (!scoped || (!!modelAlias && !!entry?.active_unhealthy && expectedRevision != null));
+
   async function runAuthorizedProbe() {
-    if (probing) return;
+    if (!canVerify || !confirmingProbe) return;
     setProbing(true);
     setError('');
     setSummary(null);
     try {
       const payload: ProbeVendorModelHealthInput = {
+        ...(modelAlias !== undefined ? { aliases: [modelAlias], limit: 1 } : {}),
         probe_budget_authorized: true,
         probe_budget_currency: probeCurrency,
         probe_budget_cap_nanos: capNanos,
@@ -264,7 +296,7 @@ export default function ConnectionModelHealth({
         'POST',
         payload,
       );
-      setSummary(data);
+      setSummary({ ...data, currency: probeCurrency });
       setConfirmingProbe(false);
       await loadHealth();
       onChanged?.();
@@ -279,6 +311,20 @@ export default function ConnectionModelHealth({
     <div className="mt-3 rounded-xl bg-muted/55 p-3.5" data-testid="connection-model-health">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
+          {scoped ? (
+            loading ? <p>{uiT('Loading…')}</p> : entry ? (
+              <div className="space-y-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  {healthBadge(entry, uiT)}
+                  <span className="text-xs text-muted-foreground">{formatDateTime(entry.last_checked_at)}</span>
+                </div>
+                <p>{nextStep(entry, uiT)}</p>
+                {allIsolatedBlockedByRetryAfter && (
+                  <p>{uiT('Refresh after the wait ends', '等待结束后请刷新')} · {formatDurationCompact(entry.retry_after_remaining_seconds ?? 0, isZh)}</p>
+                )}
+              </div>
+            ) : !error && <p>{uiT('Refresh the model list to check current access.', '请刷新模型列表，核对当前访问状态。')}</p>
+          ) : (<>
           <h3 className="flex items-center gap-1.5 text-sm font-medium">
             <IconHeartbeat size={15} aria-hidden="true" className="text-muted-foreground" />
             <span>{uiT('Per-model upstream health', '模型级上游健康状态')}</span>
@@ -308,23 +354,24 @@ export default function ConnectionModelHealth({
                       '暂无单模型异常记录。如需确认实时上游可用性，可发起带预算的单次验证。',
                     )}
           </p>
+          </>)}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={loading || probing || allIsolatedBlockedByRetryAfter}
+            disabled={!canVerify || confirmingProbe}
             onClick={() => {
               setError('');
-              resetBudget(); setConfirmingProbe(prev => !prev);
+              resetBudget(quoteCurrency); setConfirmingProbe(true);
             }}
           >
             <IconRefresh size={14} className={probing ? 'animate-spin' : undefined} aria-hidden="true" />
             <span>
               {probing
                 ? uiT('Verifying…', '验证中…')
-                : uiT('Verify with budget', '带预算验证')}
+                : scoped ? uiT('Verify this model', '仅验证此模型') : uiT('Verify up to 50 models', '验证最多 50 个模型')}
             </span>
           </Button>
           <Button
@@ -346,16 +393,15 @@ export default function ConnectionModelHealth({
         >
           {budgetFields(probing,'protocol')}
           <p className="text-foreground">
-            {uiT(
-              `Platform pays for this single verification run (up to ${capLabel} for this credential version only). Models still inside an upstream Retry-After window are skipped automatically. Manual clearing without execution evidence is not allowed.`,
-              `由平台支付本次单次验证费用（本次上限 ${capLabel}，仅限当前密钥版本，不授予后续自动付费探测）。仍在上游 Retry-After 等待期内的模型会自动跳过；禁止无执行证据手动解除隔离。`,
-            )}
+            {scoped
+              ? uiT('The platform pays for one check of this model only. No automatic retries.', '平台只支付此模型本次验证费用，不会自动付费重试。')
+              : uiT('The platform pays for one run across up to 50 enabled models on this key. The limit covers the entire run.', '本次由平台支付，最多验证这把密钥下 50 个已启用模型，所有模型共用本次上限。')}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="xs"
-              disabled={probing}
+              disabled={!canVerify}
               onClick={() => void runAuthorizedProbe()}
             >
               {probing
@@ -377,27 +423,12 @@ export default function ConnectionModelHealth({
 
       {summary && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
-          {summary.replayed
-            ? uiF(
-                'Verified {0} model(s): {1} healthy, {2} unhealthy, {3} skipped · spend {4} (replayed).',
-                [
-                  summary.probed,
-                  summary.healthy,
-                  summary.unhealthy,
-                  summary.skipped,
-                  formatProbeSpendUsd(summary.probe_spent_nanos),
-                ],
-              )
-            : uiF(
-                'Verified {0} model(s): {1} healthy, {2} unhealthy, {3} skipped · spend {4}.',
-                [
-                  summary.probed,
-                  summary.healthy,
-                  summary.unhealthy,
-                  summary.skipped,
-                  formatProbeSpendUsd(summary.probe_spent_nanos),
-                ],
-              )}
+          {scoped ? resultMessage(summary.results?.[0]?.status, uiT) : uiT(
+            `Checked ${summary.probed}, healthy ${summary.healthy}, unhealthy ${summary.unhealthy}, skipped ${summary.skipped}`,
+            `已验证 ${summary.probed} 个，可用 ${summary.healthy} 个，异常 ${summary.unhealthy} 个，跳过 ${summary.skipped} 个`,
+          )}
+          {' · '}{uiT('Spend', '本次费用')} {summary.currency} {(summary.probe_spent_nanos / 1e9).toFixed(9).replace(/\.?0+$/, '')}
+          {summary.replayed && uiT(' (previous result)', '（上次结果）')}
         </p>
       )}
       {error && (
@@ -406,7 +437,7 @@ export default function ConnectionModelHealth({
         </p>
       )}
 
-      {!loading && entries.length > 0 && (
+      {!scoped && !loading && entries.length > 0 && (
         <div className="mt-3 max-h-56 overflow-y-auto rounded-md border bg-background/70">
           <Table aria-label={uiT('Per-model health status', '单模型健康状态')}>
             <TableHeader>

@@ -2260,6 +2260,22 @@ async fn imported_key_has_identity_before_probe_and_keeps_its_generation(pool: P
         )
         .await
         .unwrap();
+    let created: (Uuid, String, i64) = sqlx::query_as(
+        "SELECT provider_id, short_label, active_vendor_revision
+         FROM vendor_credential_metadata WHERE vendor_id=$1",
+    )
+    .bind(key.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(created, (provider, "K-01".to_owned(), key.revision));
+
+    // Simulate a legacy key with no metadata to exercise the lazy repair path.
+    sqlx::query("DELETE FROM vendor_credential_metadata WHERE vendor_id=$1")
+        .bind(key.id)
+        .execute(&pool)
+        .await
+        .unwrap();
     store
         .start_credential_verification_job(StartCredentialVerificationInput {
             vendor_id: key.id,

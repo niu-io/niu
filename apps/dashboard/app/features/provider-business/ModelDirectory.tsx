@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale } from '@/shell/ui-locale';
 import type { ProviderModel } from '@/features/providers/api';
-import { inventory, publishedRoute, type Inventory } from '@/features/providers/model-inventory';
+import { isolationReason, inventory, publishedRoute, type Inventory } from '@/features/providers/model-inventory';
 
 export default function ModelDirectory() {
   const {
@@ -323,7 +323,7 @@ export default function ModelDirectory() {
                         ? t('Verified routes', '已验证渠道')
                         : t('Callable model', '模型可调用')
                       : model.upstream_isolated || record?.health_isolated
-                        ? t('Upstream unavailable', '上游暂不可用')
+                        ? isolationReason(record?.health_issue ?? model.health_issue, t)
                         : record?.pricing_status === 'missing_agreement'
                           ? t('Needs a cost', '待填写成本')
                           : record
@@ -333,7 +333,7 @@ export default function ModelDirectory() {
                               : t('Configured', '已添加')}
               </Badge>
               {path && (
-                <Button asChild size="sm" variant={model ? 'outline' : 'default'}>
+                <Button asChild size="sm" variant="outline">
                   <Link to={`${path}?${search}`}>
                     {!model
                       ? t('Add model', '添加模型')
