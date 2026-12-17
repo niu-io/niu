@@ -388,3 +388,5 @@ Show the destination before accepting a key. Bind quick add to the displayed pre
 When multiple keys discover the same alias, a grouped overview may show one route owner. Opening another key must select its own readiness, agreement revision, cost and verification target. A sibling discovery alone never authorizes editing the owner's offer or implies verified access.
 
 Pool size describes endpoint membership. Never report it as the number of healthy alternatives. Use live, model-specific eligibility for pause impact. An inactive shared model links to the owning key, and a sibling cost confirmation must not publish or replace the shared price.
+
+A nonzero or unresolved per-request fee must be visible in the model picker even if both token rates are zero. Keep the entire selection in free review and exclude such prices from token-only retail defaults, including conditional fees.

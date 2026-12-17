@@ -24,7 +24,17 @@ type AdapterRate = {
 type AdapterModelPrice = {
   model?: string;
   rates?: AdapterRate[];
+  source_rules?: unknown;
+  unsupported_dimensions?: readonly string[] | null;
 };
+
+export function requiresRequestPricing(price?: AdapterModelPrice) {
+  const zero = (amount: unknown) => typeof amount === 'string' && /^0+(?:\.0+)?$/.test(amount);
+  return Boolean(price?.unsupported_dimensions?.includes('request') ||
+    price?.rates?.some(rate => rate.meter === 'requests' && !zero(rate.amount)) ||
+    (Array.isArray(price?.source_rules) && price.source_rules.some(rule =>
+      rule && Object.hasOwn(rule, 'request') && !zero(rule.request))));
+}
 
 type AdapterNativeRatio = {
   model?: string;
@@ -113,7 +123,7 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
   const verifiedOfficialBasis = body.basis === 'official_list';
 
   for (const item of body.prices ?? []) {
-    if (!item.model || !Array.isArray(item.rates)) continue;
+    if (!item.model || !Array.isArray(item.rates) || requiresRequestPricing(item)) continue;
     // Exclude asynchronous batch rates from synchronous standard pricing extraction.
     const syncRates = item.rates.filter(r => !r.condition || !r.condition.includes('batch'));
     const unconditional = syncRates.filter(r => !r.condition);
