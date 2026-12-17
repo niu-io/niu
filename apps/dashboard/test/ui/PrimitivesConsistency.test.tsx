@@ -1192,3 +1192,11 @@ it('retains upstream comparison and separates selection from quote approval', ()
   expect(read('ModelCosts')).toContain('Higher than current cost');
   expect(read('ModelCosts')).not.toContain('Additional discount on current cost');
 });
+
+it('offers catalog retry without treating a previous selection as a verified quote', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  expect(read('AddChannelModels')).toContain("t('Retry catalog', '重试读取目录')");
+  expect(read('AddChannelModels')).toContain('if (changed && catalog && !catalogFailed) setSelected([])');
+  expect(read('ModelCosts')).toContain('replace:true, state: { comparison }');
+  expect(read('ModelDirectory')).toContain('Last reviewed · availability unconfirmed');
+});

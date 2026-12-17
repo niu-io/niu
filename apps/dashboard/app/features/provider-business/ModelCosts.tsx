@@ -16,7 +16,7 @@ import { useCallback, useEffect, useState, useRef } from 'react';
 import { extractUpstreamStandardPrices, requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
 import { AddChannelModels, ExtraMeterNotice, PublicQuote, RequestQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
-import { Link, useSearchParams, useNavigate } from 'react-router';
+import { Link, useSearchParams, useNavigate, useLocation } from 'react-router';
 import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
 import type { ProviderOffer, ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import {
@@ -937,6 +937,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const comparison = useLocation().state?.comparison;
   const { currency: platform } = usePlatformCurrency();
   const focusKey = params.get('key');
   const scopedKey = params.has('scope') ? focusKey : null;
@@ -1227,7 +1228,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   function cancelAdd() {
     if (params.has('compare')) {
       const back = new URLSearchParams({source:'upstream', q: params.get('compare') ?? ''});
-      navigate(`/admin/routing?${back}`, { replace:true });
+      navigate(`/admin/routing?${back}`, { replace:true, state: { comparison } });
     } else closeAdd();
   }
   function closeAdd() {

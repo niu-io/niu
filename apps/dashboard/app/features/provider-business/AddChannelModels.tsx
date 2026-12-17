@@ -141,12 +141,14 @@ export function AddChannelModels({
   const [confirming, setConfirming] = useState(false);
   const [exact, setExact] = useState(requestedModel);
   const [error, setError] = useState('');
+  const [catalogFailed, setCatalogFailed] = useState(false);
   const [publish, setPublish] = useState(true);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     setCatalog(null);
+    setCatalogFailed(false);
     setPrices(new Map());
     setError('');
     request<{ data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence | null }>(
@@ -166,11 +168,12 @@ export function AddChannelModels({
       })
       .catch(() => {
         if (!controller.signal.aborted) {
+          setCatalogFailed(true);
           setCatalog([]);
           setError(
             t(
-              'Cannot read the model list. Refresh or enter an ID manually.',
-              '上游目录读取失败，请刷新或手动填写模型 ID。',
+              'Cannot read this catalog. Retry without losing your selection.',
+              '暂时无法读取上游目录。已保留当前选择，请重试。',
             ),
           );
         }
@@ -263,8 +266,8 @@ export function AddChannelModels({
               disabled={busy}
               onClick={() => {
                 setExact(undefined);
-                setQuery('');
-                if (changed) setSelected([]);
+                setQuery(catalogFailed ? exact : '');
+                if (changed && catalog && !catalogFailed) setSelected([]);
               }}
             >
               {t('Choose other models', '重新选择模型')}
@@ -309,7 +312,7 @@ export function AddChannelModels({
               ) : (
                 <span className="text-sm">{connection && label(connection)}</span>
               )}
-              <Button
+              {!catalogFailed && <Button
                 size="sm"
                 variant="ghost"
                 disabled={busy || !catalog}
@@ -317,7 +320,7 @@ export function AddChannelModels({
               >
                 <IconRefresh size={15} />
                 {t('Refresh catalog', '刷新目录')}
-              </Button>
+              </Button>}
             </div>
             <div className="space-y-2">
               <Input
@@ -483,7 +486,12 @@ export function AddChannelModels({
           <Button variant="outline" disabled={busy} onClick={onClose}>
             {requestedModel ? t('Back to results','返回结果') : t('Cancel', '取消')}
           </Button>
-          {picking ? <Button disabled={!catalog || !selected.length || busy} onClick={()=>setConfirming(true)}>
+          {catalogFailed ? (
+            <Button disabled={busy || !connection} onClick={() => setRequestKey({ id: key })}>
+              <IconRefresh size={15} />
+              {t('Retry catalog', '重试读取目录')}
+            </Button>
+          ) : picking ? <Button disabled={!catalog || !selected.length || busy} onClick={()=>setConfirming(true)}>
             {selected.length ? t(`Review prices (${selected.length})`, `核对报价（${selected.length}）`) : t('Review prices','核对报价')}
           </Button> : <Button
             disabled={changed || !connection || busy || !catalog || !selected.length || (!lookup && wrongBudget)}
