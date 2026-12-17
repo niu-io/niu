@@ -183,10 +183,13 @@ function EditCost({
     (currency === 'USD' || currency === 'CNY') && (inputCurrency === 'USD' || inputCurrency === 'CNY');
   const [mode, setMode] = useState<'discount' | 'detail'>(editing ? 'discount' : 'detail');
   const [percent, setPercent] = useState('');
-  const [draft, setDraft] = useState<Rates[]>(() =>
+  const [draft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
     editing || fixedSource || missing.length > 0
-      ? current.map((r) => Object.fromEntries(fields.map((k) => [k, r[k] != null ? decimal(r[k]) : null])))
-      : [{ prompt_rate: '', completion_rate: '' }],
+      ? current.map((r) => ({
+          rowKey: r.minimum_input_tokens ?? 'base',
+          ...Object.fromEntries(fields.map((k) => [k, r[k] != null ? decimal(r[k]) : null])),
+        }))
+      : [{ rowKey: 'base', prompt_rate: '', completion_rate: '' }],
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -400,6 +403,7 @@ function EditCost({
                           setFactor('');
                           setDraft(
                             draft.map((band) => ({
+                              rowKey: band.rowKey,
                               minimum_input_tokens: band.minimum_input_tokens,
                               ...Object.fromEntries(fields.map((k) => [k, band[k] == null ? null : ''])),
                             })),
@@ -516,7 +520,7 @@ function EditCost({
         )}
         <div className="space-y-4">
           {draft.map((r, i) => (
-            <div key={i} className="space-y-2">
+            <div key={r.rowKey} className="space-y-2">
               {converting && (
                 <p className="text-xs">
                   {t('Meter · settlement cost · quote', '计费项 · 结算成本 · 渠道报价')}
@@ -525,10 +529,10 @@ function EditCost({
               <div className="text-xs font-medium text-muted-foreground">
                 {i && !editing && !fixedSource ? (
                   <div className="flex items-center gap-2 mb-2">
-                    <Label htmlFor={'band-' + i}>{t('Input tokens from', '输入 Token 达到')}</Label>
+                    <Label htmlFor={`band-${i}`}>{t('Input tokens from', '输入 Token 达到')}</Label>
                     <Input
                       className="w-28"
-                      id={'band-' + i}
+                      id={`band-${i}`}
                       disabled={busy}
                       inputMode="numeric"
                       value={r.minimum_input_tokens ?? ''}
@@ -636,7 +640,7 @@ function EditCost({
             disabled={busy}
             onClick={() => {
               setConfirmed(false);
-              setDraft([...draft, { minimum_input_tokens: '', prompt_rate: '', completion_rate: '' }]);
+              setDraft([...draft, { rowKey: crypto.randomUUID(), minimum_input_tokens: '', prompt_rate: '', completion_rate: '' }]);
             }}
           >
             {t('Add a context tier', '添加长上下文阶梯')}
