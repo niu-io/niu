@@ -1469,11 +1469,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   // Select the actual row before deriving status, rates or mutation targets.
   const scope = focusKey && (params.has('q') || params.has('scope')) ? focusKey : null;
+  const exactAlias = !recent && scopedKey && !autoAdd ? params.get('model') : null;
   const inventoryRows = rows?.flatMap(row => {
     if (!recent && !scope) return [row];
     return [row, ...(row.alsoDiscovered ?? [])].filter(({ model }) =>
       recent ? model.vendor_id === recent.key && recent.models.includes(model.upstream_model)
-        : (model.short_label ?? keys.find(c => c.id === model.vendor_id)?.identity?.short_label) === scope,
+        : (!exactAlias || model.model_alias === exactAlias) && (model.short_label ?? keys.find(c => c.id === model.vendor_id)?.identity?.short_label) === scope,
     ).map((item): Row => ({ ...item, alsoDiscovered: undefined }));
   }).sort((a,b) =>
     Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
@@ -1562,9 +1563,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       )}
       {!platform && !edit && !adding && !autoAdd && !verify && <PricingCurrencyNotice />}
       {focusKey && params.has('scope') && !recent && (
-        <div className="flex items-center gap-2 text-sm">
-          {t('Discovered with', '仅显示此密钥发现的模型')}{' '}
-          {keys.find((c) => c.identity?.short_label === focusKey)?.identity?.short_label}
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>{exactAlias ? t('Selected model only', '仅显示选中的型号') : t('Discovered with', '仅显示此密钥发现的模型')} {keys.find(c => c.identity?.short_label === focusKey)?.identity?.short_label}</span>
+          {exactAlias && <Button size="sm" variant="outline" onClick={() => { setQuery(''); setView('all'); setExpanded(false); }}>
+            {t('Other models on this key', '查看此密钥的所有模型')}
+          </Button>}
           <Button size="sm" variant="outline" onClick={() => { setQuery('', true); setView('all'); setExpanded(false); }}>
             {t('View all models', '查看全部模型')}
           </Button>
@@ -1616,7 +1619,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 '每百万 Token 的输入价 / 输出价。调整采购成本不会更改客户售价。',
               )}
             </p>
-            {(rows.length > 1 || query) && (
+            {!exactAlias && (rows.length > 1 || query) && (
               <Input
                 type="search"
                 className="sm:max-w-64"
@@ -1631,7 +1634,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               />
             )}
           </div>
-          {(!recent || (inventoryRows?.length ?? 0) > 1 || view !== 'all') && (
+          {!exactAlias && (!recent || (inventoryRows?.length ?? 0) > 1 || view !== 'all') && (
             <div className="flex flex-wrap items-center gap-1">
               {(['all', 'quoted', 'review', 'ready'] as const).filter(v => v !== 'quoted' || quoted || view === v).map((v) => (
                 <Button
@@ -2007,7 +2010,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <p>
                 {!query && view === 'review'
                   ? t('No models need attention.', '没有待处理的模型。')
-                  : t('No matching models', '未找到匹配的模型')}
+                  : exactAlias ? t('The selected model was not found on this key.', '此密钥下未找到刚才选择的型号。') : t('No matching models', '未找到匹配的模型')}
               </p>
               {query && eligible.length > 0 && (
                 <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
