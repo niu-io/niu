@@ -14,11 +14,12 @@ import { normalizeApiBase } from '@/features/provider-business/provider-model-ac
 export type ProviderConnectionCreate = { name: string; adapter: ProviderAdapter; api_base: string; api_key: string; enabled: true; create_supplier?: true; supplier_id?: string; access_scope?: 'internal' | 'personal'; personal_organization_id?: string };
 export type VendorCreate = ProviderConnectionCreate;
 
-export default function ProviderEditor({ token, initialProviderId, initialSupplierId, providerSlug, connection, vendor, existingConnections = [], operatingMode, organizationId, disabled, onCreate, onSave }: {
+export default function ProviderEditor({ token, initialProviderId, initialSupplierId, providerSlug, explicitEndpoint = false, connection, vendor, existingConnections = [], operatingMode, organizationId, disabled, onCreate, onSave }: {
   token: string;
   initialProviderId?: string | null;
   initialSupplierId?: string | null;
   providerSlug?: string | null;
+  explicitEndpoint?: boolean;
   connection?: ProviderConnection | null;
   vendor?: ProviderConnection | null;
   existingConnections?: ProviderConnection[];
@@ -28,7 +29,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
   onCreate: (input: ProviderConnectionCreate) => Promise<void>;
   onSave: (input: ProviderConnectionWrite) => Promise<void>;
 }) {
-  const { t: uiT, format: uiF } = useUILocale();
+  const { t: uiT } = useUILocale();
   const activeConnection = connection ?? vendor ?? null;
   const defaultProviderId = initialProviderId ?? initialSupplierId ?? '';
   const isScopedToProvider = Boolean(defaultProviderId);
@@ -72,8 +73,10 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
   const resolvedSlug = resolvedBrand ?? rawSlug;
   const compatibleConnections = scopedConnections.filter(candidate =>
     !resolvedBrand || resolvedBrand === 'openrouter' || candidate.adapter !== 'openrouter');
-  const inheritedConnection = compatibleConnections.find(candidate => candidate.enabled && candidate.has_credential)
-    ?? compatibleConnections[0] ?? null;
+  const first = compatibleConnections[0];
+  const inheritedConnection = first && compatibleConnections.every(c =>
+    c.adapter === first.adapter && normalizeApiBase(c.api_base) === normalizeApiBase(first.api_base))
+    ? first : null;
   const cachedPresets =
     isScopedToProvider && !activeConnection && token
       ? peekCachedGet<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets')?.data ?? null
@@ -85,7 +88,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
     inheritedConnection?.adapter ??
     initialPreset?.protocol ??
     (resolvedSlug === 'openrouter' ? 'openrouter' : 'openai');
-  const defaultScopedApiBase =
+  const defaultScopedApiBase = explicitEndpoint ? '' :
     inheritedConnection?.api_base ??
     initialPreset?.api_base ??
     (isScopedToProvider
@@ -120,13 +123,13 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
   const hasInitialPreset = Boolean(initialPreset);
 
   useEffect(() => {
-    if (activeConnection || userEditedEndpointRef.current || !inheritedAdapter || inheritedApiBase === undefined) return;
+    if (explicitEndpoint || activeConnection || userEditedEndpointRef.current || !inheritedAdapter || inheritedApiBase === undefined) return;
     setAdapter(inheritedAdapter);
     setApiBase(inheritedApiBase);
   }, [activeConnection, inheritedAdapter, inheritedApiBase]);
 
   useEffect(() => {
-    if (activeConnection || !isScopedToProvider || hasInheritedConnection || !resolvedSlug || hasInitialPreset || !token) return;
+    if (explicitEndpoint || activeConnection || !isScopedToProvider || hasInheritedConnection || !resolvedSlug || hasInitialPreset || !token) return;
     const controller = new AbortController();
     void cachedGet<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', { signal: controller.signal })
       .then(result => {
@@ -147,7 +150,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
     userEditedEndpointRef.current = true;
     setApiBase(current => {
       if (!current || current === defaultApiBase(adapter)) {
-        return isScopedToProvider && next !== 'openrouter' ? '' : defaultApiBase(next);
+        return explicitEndpoint ? '' : isScopedToProvider && next !== 'openrouter' ? '' : defaultApiBase(next);
       }
       return current;
     });
@@ -247,7 +250,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         {!compactLayout && endpointFields}
         <div className="space-y-2">
           <Label htmlFor="vendor-api-key">{activeConnection ? uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
-          <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
+          <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => { userEditedEndpointRef.current = true; setApiKey(event.target.value); }} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
           <QwenTokenPlanKeyHint apiKey={apiKey} apiBase={apiBase} integrationOrPresetId={resolvedBrand} />
           {activeConnection && apiKey.trim().length > 0 && (
             <p className="text-xs text-muted-foreground">
@@ -277,13 +280,13 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
       )}
 
       {matchingActivePoolCount > 0 && <p className="text-sm text-muted-foreground">
-        {uiF("Joins this endpoint’s key pool ({0} active).", [matchingActivePoolCount])}
+        {uiT(`This endpoint has ${matchingActivePoolCount} active keys. Verify models before sharing traffic.`, `该地址已有 ${matchingActivePoolCount} 把启用的密钥。请先验证模型，再分担流量。`)}
       </p>}
 
       <DialogFooter>
         <DialogClose asChild><Button type="button" variant="outline" disabled={disabled}>{uiT("Cancel")}</Button></DialogClose>
         <Button type="submit" disabled={disabled || ownershipUnavailable || !name.trim() || !apiBase.trim() || (!activeConnection && !apiKey.trim())}>
-          {!activeConnection ? <Plus /> : null}{disabled ? uiT("Saving…") : !activeConnection ? providerId ? uiT("Add API key") : uiT("Create provider") : uiT("Save changes")}
+          {!activeConnection ? <Plus /> : null}{disabled ? uiT("Saving…") : !activeConnection ? providerId ? uiT("Save and review prices", "保存并核价") : uiT("Create provider") : uiT("Save changes")}
         </Button>
       </DialogFooter>
     </form>;

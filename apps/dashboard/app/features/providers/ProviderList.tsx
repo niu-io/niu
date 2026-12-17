@@ -72,7 +72,7 @@ export default function ProviderList() {
   const [name, setName] = useState('');
   const [customAdapter, setCustomAdapter] = useState<ProviderAdapter>('openai');
   const [customApiBase, setCustomApiBase] = useState('');
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(customApiBase);
+  const { probeCurrency, capLabel, capNanos, resetBudget, connectionBudget, reviewFirst, reviewNotice } = useProbeBudget(customApiBase);
   const [customApiKey, setCustomApiKey] = useState('');
   const [customProbeAuthorized, setCustomProbeAuthorized] = useState(true);
   const [customPublishAtCost, setCustomPublishAtCost] = useState(true);
@@ -153,7 +153,8 @@ export default function ProviderList() {
     setBusy(true); setError('');
     try {
       if (dialog === 'add' && customApiBase.trim() && customApiKey.trim()) {
-        const autoPublish = customProbeAuthorized && customPublishAtCost;
+        const authorized = !reviewFirst && customProbeAuthorized;
+        const autoPublish = authorized && customPublishAtCost;
         const onboarded = await request<{ data: OnboardProviderCredentialResult }>(
           token,
           '/api/v1/admin/providers/connections/onboard',
@@ -163,9 +164,9 @@ export default function ProviderList() {
             adapter: customAdapter,
             api_base: customApiBase.trim(),
             api_key: customApiKey.trim(),
-            probe_budget_authorized: customProbeAuthorized,
+            probe_budget_authorized: authorized,
             probe_budget_currency: probeCurrency,
-            probe_budget_cap_nanos: customProbeAuthorized ? capNanos : 0,
+            probe_budget_cap_nanos: authorized ? capNanos : 0,
             auto_publish_standard_price: autoPublish,
             retail_publication_consent: autoPublish,
           },
@@ -522,7 +523,7 @@ export default function ProviderList() {
                     type="url"
                     maxLength={2048}
                     value={customApiBase}
-                    onChange={event => setCustomApiBase(event.target.value)}
+                    onChange={event => { setCustomApiBase(event.target.value); resetBudget(); }}
                     placeholder="https://api.example.com/v1"
                   />
                 </div>
@@ -560,6 +561,10 @@ export default function ProviderList() {
                 {customApiKey.trim() && !customApiBase.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the API base URL to connect.', '请填写 API 接口地址。')}</p>}
                 {customApiBase.trim() && customApiKey.trim() && (
                   <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border/70 p-3 text-sm">
+                    {reviewFirst ? <>
+                      <p>{reviewNotice}</p>
+                      {connectionBudget(busy, false)}
+                    </> : <>
                     <div className="flex items-start gap-2.5">
                       <Checkbox
                         id="custom-probe-auth"
@@ -579,7 +584,7 @@ export default function ProviderList() {
                         )}
                       </Label>
                     </div>
-                    {customProbeAuthorized && budgetFields(busy)}
+                    {customProbeAuthorized && connectionBudget(busy)}
                     {customProbeAuthorized && (
                       <div className="flex items-start gap-2.5 border-t border-border/60 pt-2.5">
                         <Checkbox
@@ -597,6 +602,7 @@ export default function ProviderList() {
                         </Label>
                       </div>
                     )}
+                    </>}
                   </div>
                 )}
                 <details>
@@ -636,7 +642,7 @@ export default function ProviderList() {
                   : dialog === 'delete'
                     ? uiT('Delete Provider')
                     : customApiBase.trim() && customApiKey.trim()
-                      ? customProbeAuthorized && customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect Provider', '接入供应商')
+                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect and review prices','接入并核价') : customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect Provider', '接入供应商')
                       : uiT('Add Provider')}
               </Button>
             </DialogFooter>

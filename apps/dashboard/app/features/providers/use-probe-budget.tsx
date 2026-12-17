@@ -51,13 +51,24 @@ export function endpointCurrency(base?: string) {
 }
 
 export function useProbeBudget(base?: string) {
-  const { currency } = usePlatformCurrency();
+  const { currency, failed } = usePlatformCurrency();
   const { t } = useLocale();
   const [override, setOverride] = useState<ProbeLimit>();
   const { probeCurrency, capNanos } = override ?? {
     probeCurrency: endpointCurrency(base) ?? (currency === 'CNY' ? 'CNY' : 'USD'),
     capNanos: initial,
   };
+  // A budget selection cannot change the currency of a known channel.
+  const knownCurrency = endpointCurrency(base);
+  const channelCurrency = knownCurrency ?? probeCurrency;
+  const reviewFirst = !!failed || !currency || currency !== channelCurrency || probeCurrency !== channelCurrency;
+  const reviewNotice = !currency || failed
+    ? t('Check models and prices for free. Confirm the platform currency before verification.', '免费查询模型和报价。请在验证前确认平台结算币种。')
+    : currency !== channelCurrency
+      ? t(`Provider prices are in ${channelCurrency}. Review the ${currency} settlement cost before verification. No paid call or price publication now.`,
+          `渠道以 ${channelCurrency} 报价。先免费查价，再确认 ${currency} 结算成本。本次不发起付费调用，也不发布售价。`)
+      : t(`The verification budget must use ${channelCurrency}. This step only checks models and prices for free.`,
+          `验证预算需使用 ${channelCurrency}。本次只免费查询模型和报价。`);
   const currencyNotice = currency && currency !== probeCurrency
     ? t(
         `Verification uses ${probeCurrency}. New prices in ${probeCurrency} cannot be published automatically in ${currency}.`,
@@ -68,18 +79,18 @@ export function useProbeBudget(base?: string) {
   const resetBudget = useCallback((quote?: string) => {
     setOverride(quote === 'CNY' || quote === 'USD' ? { probeCurrency: quote, capNanos: initial } : undefined);
   }, []);
-  function budgetFields(disabled: boolean, mode: 'currency' | 'protocol' | 'run' | 'recovery' = 'run') {
+  function budgetFields(disabled: boolean, mode: 'currency' | 'protocol' | 'run' | 'recovery' | 'cap' = 'run') {
     return (
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {(['currency', 'cap'] as const).map((field) => {
           const money = field === 'currency';
-          if (!money && mode === 'currency') return null;
+          if ((!money && mode === 'currency') || (money && mode === 'cap')) return null;
           const label = money ? t('Verification currency', '验证币种') : mode === 'recovery' ? t('24-hour total', '24 小时总额') : t('Run limit', '本次上限');
           const current = money ? probeCurrency : capNanos;
           const format = (v: string | number) => (typeof v === 'string' ? v : String(v / 1e9));
           const options = money
             ? (['CNY', 'USD'] as const)
-            : [initial, 10_000_000, 50_000_000, ...(mode === 'run' ? [100_000_000] : [])];
+            : [initial, 10_000_000, 50_000_000, ...(mode === 'run' || mode === 'cap' ? [100_000_000] : [])];
           return (
             <DropdownMenu key={field}>
               <DropdownMenuTrigger asChild>
@@ -113,5 +124,10 @@ export function useProbeBudget(base?: string) {
       </div>
     );
   }
-  return { probeCurrency, currencyNotice, capLabel, capNanos, budgetFields, resetBudget };
+  function connectionBudget(disabled: boolean, cap = true) {
+    if (!knownCurrency) return budgetFields(disabled, reviewFirst || !cap ? 'currency' : 'run');
+    if (reviewFirst || !cap) return null;
+    return budgetFields(disabled, 'cap');
+  }
+  return { probeCurrency, reviewFirst, reviewNotice, connectionBudget, currencyNotice, capLabel, capNanos, budgetFields, resetBudget };
 }

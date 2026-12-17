@@ -3548,6 +3548,22 @@ pub(crate) async fn run_single_bounded_probe(
     )
 }
 
+fn agreement_target(
+    ids: &Value,
+    served: &[niu_storage::VendorModelView],
+) -> Option<niu_storage::VendorModelView> {
+    let [id] = ids.as_array()?.as_slice() else {
+        return None;
+    };
+    let id = id.as_str()?;
+    // A raw upstream ID can also be a different model's alias. Reject ambiguous input.
+    let mut matches = served
+        .iter()
+        .filter(|m| m.alias == id || m.upstream_model == id);
+    let target = matches.next()?;
+    matches.next().is_none().then(|| target.clone())
+}
+
 /// Strictly lease-fenced worker execution for both `connect` and `rotate_candidate`
 /// jobs. Every DB write passes `(lease_owner, claim_generation)` and aborts immediately
 /// if fenced/superseded; every paid probe reserves through `vendor_onboarding_job_probes`
@@ -3813,24 +3829,82 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
     let scoped_aliases = job.retail_publication_policy.get("model_aliases");
     let configured_only =
         scoped_aliases.is_some() || job.retail_publication_policy["configured_only"] == true;
-    if configured_only {
+    // A single-model agreement is scoped to the paying key, even when
+    // another key owns the shared mapping. Never import or mutate that
+    // mapping just to check this credential.
+    let mut priced_mapping = None;
+    let mut due_prices = BTreeMap::new();
+    if let Some(ids) = scoped_aliases {
+        let served = state
+            .store
+            .vendor_pool_models(vendor.id)
+            .await
+            .unwrap_or_default();
+        priced_mapping = agreement_target(ids, &served);
+        discovered.retain(|m| {
+            priced_mapping
+                .as_ref()
+                .is_some_and(|row| row.upstream_model == m.upstream_id)
+        });
+        if discovered.len() != 1 {
+            let _ = state.store.update_vendor_onboarding_job(
+                job.id, &lease_owner, claim_gen, "failed", "done", 0, 0, 0, 0, 0,
+                Some("catalog_changed"), Some("unknown"),
+                Some("The priced model is no longer uniquely mapped to this key. Refresh the catalog before verification."),
+                None, None,
+            ).await;
+            return;
+        }
+    } else if configured_only
+        && !job.probe_budget_authorized
+        && job.retail_publication_policy["refresh_due"] == true
+    {
+        due_prices = state
+            .store
+            .due_credential_prices(job.id, &lease_owner, claim_gen, vendor.id, vendor.revision)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        discovered.retain(|m| due_prices.contains_key(&m.upstream_id));
+        if discovered.is_empty() {
+            let _ = state
+                .store
+                .update_vendor_onboarding_job(
+                    job.id,
+                    &lease_owner,
+                    claim_gen,
+                    "failed",
+                    "done",
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some("catalog_changed"),
+                    Some("unknown"),
+                    Some("No due prices matched this key's current catalog."),
+                    None,
+                    None,
+                )
+                .await;
+            return;
+        }
+    } else if configured_only {
         let configured = state
             .store
-            .vendor_models(vendor.id)
+            .vendor_served_models(vendor.id)
             .await
             .unwrap_or_default();
         discovered.retain(|m| {
-            configured.iter().any(|row| {
-                row.upstream_model == m.upstream_id
-                    && scoped_aliases.is_none_or(|ids| {
-                        ids.as_array().is_some_and(|list| {
-                            list.iter()
-                                .any(|id| id == &row.alias || id == &row.upstream_model)
-                        })
-                    })
-            })
+            configured
+                .iter()
+                .any(|row| row.upstream_model == m.upstream_id)
         });
     }
+    let pooled_check = priced_mapping
+        .as_ref()
+        .is_some_and(|row| row.vendor_id != vendor.id);
     let discovered_count = i32::try_from(discovered.len()).unwrap_or(i32::MAX);
 
     // Phase 3: Live official pricing evidence (never static fake prices).
@@ -3985,15 +4059,18 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         && effective_adapter_id.is_some_and(|id| Some(id) == official_service(&upstream_host));
 
     let prefix = effective_adapter_id.unwrap_or(vendor.adapter.as_str());
-    let mut alias_by_upstream: BTreeMap<String, String> = BTreeMap::new();
+    let mut alias_by_upstream: BTreeMap<String, String> = due_prices;
     let mut canonical_by_upstream: BTreeMap<String, String> = BTreeMap::new();
     let existing_models = state
         .store
-        .vendor_models(vendor.id)
+        .vendor_served_models(vendor.id)
         .await
         .unwrap_or_default();
     for m in &existing_models {
         alias_by_upstream.insert(m.upstream_model.clone(), m.alias.clone());
+    }
+    if let Some(mapping) = &priced_mapping {
+        alias_by_upstream.insert(mapping.upstream_model.clone(), mapping.alias.clone());
     }
     for entry in &discovered {
         let canonical_alias = if entry.upstream_id.contains('/') {
@@ -4017,7 +4094,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         }
     }
 
-    if !is_rotation && !discovered.is_empty() {
+    if !is_rotation && !configured_only && !discovered.is_empty() {
         // Renew lease before importing discovered models.
         if !state
             .store
@@ -4180,7 +4257,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         .unwrap_or_default();
     let model_revisions: BTreeMap<String, i64> = state
         .store
-        .vendor_models(vendor.id)
+        .vendor_served_models(vendor.id)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -4752,6 +4829,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         // `vendors.enabled` NEVER flips and zero `vendor_resumed` audit row is written.
         let mut callable_ready = false;
         if !is_rotation
+            && !pooled_check
             && probe_status == "verified"
             && let Some(rates) = verified_rates.as_ref()
         {
@@ -4967,6 +5045,26 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 return;
             }
         }
+    }
+
+    // Shared routes are activated and priced by their owner only. Count this
+    // key as ready only after the live view confirms its own probe and route.
+    if pooled_check
+        && verified_count == 1
+        && let Some(mapping) = &priced_mapping
+    {
+        ready_count = i32::from(
+            state
+                .store
+                .credential_model_callable(
+                    vendor.id,
+                    target_revision,
+                    &mapping.alias,
+                    &mapping.upstream_model,
+                )
+                .await
+                .unwrap_or(false),
+        );
     }
 
     if is_paused_resume && !resumed_paused_vendor {
@@ -6372,6 +6470,7 @@ pub(crate) fn spawn_due_rechecks(
             }
             let retail_policy = json!({
                 "configured_only":true,
+                "refresh_due":true,
                 "mode": "manual_pending",
                 "consent_recorded": false,
             });
@@ -6410,6 +6509,30 @@ pub(crate) fn spawn_due_rechecks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agreement_verification_requires_one_unambiguous_served_model() {
+        let model = |alias: &str, upstream: &str| niu_storage::VendorModelView {
+            alias: alias.into(),
+            upstream_model: upstream.into(),
+            vendor_id: Uuid::new_v4(),
+            public_catalog: false,
+            enabled: true,
+            capabilities: json!({}),
+            pricing: None,
+            revision: 1,
+        };
+        let rows = [model("shared", "first"), model("second", "shared")];
+        assert!(agreement_target(&json!(["shared"]), &rows).is_none());
+        assert!(agreement_target(&json!(["second", "first"]), &rows).is_none());
+        assert!(agreement_target(&json!(["removed"]), &rows).is_none());
+        assert_eq!(
+            agreement_target(&json!(["second"]), &rows)
+                .unwrap()
+                .vendor_id,
+            rows[1].vendor_id
+        );
+    }
 
     #[test]
     fn verification_reserves_and_settles_the_applicable_context_band() {

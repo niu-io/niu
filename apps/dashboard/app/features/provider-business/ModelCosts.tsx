@@ -109,7 +109,8 @@ type Agreement = {
 };
 type Row = {
   model: Candidate;
-  alsoDiscovered?: Candidate[];
+  alsoDiscovered?: Row[];
+  sharedOwner?: { label: string; upstream: string; published: boolean };
   offer?: ProviderOffer;
   editableRevision?: number;
 };
@@ -126,6 +127,10 @@ function decimal(n: string) {
     (BigInt(n) / 1000000000n).toString() +
     `.${(BigInt(n) % 1000000000n).toString().padStart(9, '0')}`.replace(/0+$/, '').replace(/\.$/, '')
   );
+}
+function quotedForReview(row: Row) {
+  return (!row.sharedOwner || row.sharedOwner.published) && !row.model.callable_ready && !row.offer && row.model.vendor_enabled && !row.model.operator_disabled &&
+    !row.model.health_isolated && schedule(row).length > 0;
 }
 function schedule({ model, offer }: Row): Rates[] {
   if (offer && offer.rate_kind !== 'media')
@@ -301,7 +306,7 @@ function EditCost({
     (!converting || (fx > 0n && confirmed)) &&
     rates.every((r, i) => fields.every((k) => draft[i][k] == null || r[k] != null));
   async function save(publishAtCost = false) {
-    if (!valid || busy) return;
+    if (!valid || busy || (publishAtCost && row.sharedOwner)) return;
     const sale = m.selling_price;
     if (
       sale &&
@@ -736,7 +741,10 @@ function EditCost({
         )}
         {!editing && currency && supported && (
           <p className="text-sm text-muted-foreground">
-            {t(
+            {row.sharedOwner ? t(
+              `Verify this key for up to ${currency} 0.002. The shared price on ${row.sharedOwner.label} stays unchanged.`,
+              `平台最多支付 ${currency} 0.002，仅验证本密钥。不更改 ${row.sharedOwner.label} 管理的共享报价。`,
+            ) : t(
               `Verification costs the platform up to ${currency} 0.002. Publishing sets a missing selling price to the verified cost. Existing prices and customer access stay unchanged.`,
               `平台最多支付 ${currency} 0.002 验证此模型。选择发布后，验证通过即按采购成本补齐缺失的标准售价。已有售价和客户权限不变。`,
             )}
@@ -761,17 +769,17 @@ function EditCost({
           <Button variant="outline" onClick={onClose} disabled={busy}>
             {t('Cancel', '取消')}
           </Button>
-          {!editing && (
+          {!editing && !row.sharedOwner && (
             <Button variant="outline" disabled={!valid || busy} onClick={() => void save()}>
               {t('Verify only', '仅验证')}
             </Button>
           )}
-          <Button disabled={!valid || busy} onClick={() => void save(!editing)}>
+          <Button disabled={!valid || busy} onClick={() => void save(!editing && !row.sharedOwner)}>
             {busy
               ? t('Saving…', '保存中…')
               : editing
                 ? t('Save cost', '保存成本')
-                : t('Verify and publish at cost', '验证并按成本价发布')}
+                : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify and publish at cost', '验证并按成本价发布')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -839,10 +847,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [recent, setRecent] = useState<{ lookup?: boolean; key: string; models: string[] } | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [query, changeQuery] = useState(params.get('q') ?? '');
-  function setQuery(value: string) {
+  function setQuery(value: string, clearScope = false) {
     setRecent(null);
     changeQuery(value);
-    if (params.has('q') || params.has('key') || params.has('add')) setParams({}, { replace: true });
+    if (params.has('q') || params.has('key') || params.has('add')) {
+      setParams(scopedKey && !clearScope ? { key: scopedKey, scope: '1' } : {}, { replace: true });
+    }
   }
   const [edit, setEdit] = useState<Row | null>(null);
   const [resumeOffer, setResumeOffer] = useState<ProviderOffer | null>(null);
@@ -898,7 +908,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [notice, setNotice] = useState('');
   const checking = !!job;
   const [expanded, setExpanded] = useState(false);
-  const [view, setView] = useState<'all' | 'review' | 'ready'>('all');
+  const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready'>('all');
   useEffect(() => {
     if (!notice || recent) return;
     const timer = window.setTimeout(() => setNotice(''), 4500);
@@ -969,9 +979,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             return;
           }
         }
+        // Purchase offers belong to the mapped route. A second key can have
+        // its own discovery and agreement for the same alias.
+        const owner = new Map(inventory?.entries.map(({ c, m }) => [m.alias, c.id]));
         const next: Row[] = result.discovered_candidates.map((model) => ({
           model,
-          offer: offers.get(model.model_alias),
+          offer: owner.get(model.model_alias) === model.vendor_id ? offers.get(model.model_alias) : undefined,
           editableRevision: result.data.find(
             (a) =>
               a.id === model.pricing_details?.agreement_id &&
@@ -1034,7 +1047,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         if (controller.signal.aborted) return;
         // A mapped route has one purchase offer. Other keys may discover the
         // same alias without independently verifying or owning that price.
-        const owner = new Map(inventory?.entries.map(({ c, m }) => [m.alias, c.id]));
         const mapped = new Map(
           next
             .filter((r) => owner.get(r.model.model_alias) === r.model.vendor_id)
@@ -1043,16 +1055,17 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const routes = next.filter((row) => {
           const primary = mapped.get(row.model.model_alias);
           if (!primary || primary === row) return true;
+          if (primary.model.short_label) {
+            row.sharedOwner = {
+              label: primary.model.short_label,
+              upstream: primary.model.upstream_model,
+              published: !!primary.offer?.active,
+            };
+          }
           primary.alsoDiscovered ??= [];
-          primary.alsoDiscovered.push(row.model);
+          primary.alsoDiscovered.push(row);
           return false;
         });
-        routes.sort(
-          (a, b) =>
-            Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
-            Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
-            Number(!!b.offer) - Number(!!a.offer),
-        );
         setRows(routes);
         setError(
           !inventory
@@ -1181,7 +1194,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setVerify(null);
     setError('');
     setNotice('');
-    setQuery('');
+    setQuery('', scopedKey !== keys.find(c => c.id === key)?.identity?.short_label);
     setExpanded(true);
     setView('all');
     setJob({ key, id: data.id, models, lookup });
@@ -1231,29 +1244,34 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       setBusy(false);
     }
   }
-  const priced = rows?.filter((r) => r.offer).length ?? 0;
+  // Select the actual row before deriving status, rates or mutation targets.
+  const scope = focusKey && (params.has('q') || params.has('scope')) ? focusKey : null;
+  const inventoryRows = rows?.flatMap(row => {
+    if (!recent && !scope) return [row];
+    return [row, ...(row.alsoDiscovered ?? [])].filter(({ model }) =>
+      recent ? model.vendor_id === recent.key && recent.models.includes(model.upstream_model)
+        : (model.short_label ?? keys.find(c => c.id === model.vendor_id)?.identity?.short_label) === scope,
+    ).map((item): Row => ({ ...item, alsoDiscovered: undefined }));
+  }).sort((a,b) =>
+    Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
+    Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
+    Number(!!b.offer) - Number(!!a.offer) ||
+    Number(quotedForReview(b)) - Number(quotedForReview(a)));
+  const quoted = inventoryRows?.filter(quotedForReview).length ?? 0;
+  const priced = inventoryRows?.filter((r) => r.offer).length ?? 0;
   const verified =
-    rows?.filter(
+    inventoryRows?.filter(
       ({ model }) => (!model.configuredOnly && model.callable_ready) || model.probe_status === 'verified',
     ).length ?? 0;
-  const ready = rows?.filter((r) => r.model.callable_ready).length ?? 0;
-  const filtered = (rows || []).filter(
-    ({ model: m, alsoDiscovered = [] }) =>
-      (!recent ||
-        [m, ...alsoDiscovered].some(
-          (item) => item.vendor_id === recent.key && recent.models.includes(item.upstream_model),
-        )) &&
-      (view === 'all' || (view === 'ready') === m.callable_ready) &&
-      (!focusKey ||
-        (!params.has('q') && !params.has('scope')) ||
-        alsoDiscovered.some((other) => other.short_label === focusKey) ||
-        m.short_label === focusKey ||
-        keys.some((c) => c.id === m.vendor_id && c.identity?.short_label === focusKey)) &&
+  const ready = inventoryRows?.filter((r) => r.model.callable_ready).length ?? 0;
+  const filtered = (inventoryRows || []).filter(
+    ({ model: m, offer }) =>
+      (view === 'all' || (view === 'quoted' ? quotedForReview({model:m,offer}) : (view === 'ready') === m.callable_ready)) &&
       [
         m.model_alias,
         m.upstream_model,
         m.short_label,
-        ...alsoDiscovered.map((item) => item.short_label),
+
       ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
 
@@ -1263,15 +1281,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         <div className="space-y-1">
           <h2 className="text-lg font-semibold">{t('Models and costs', '模型与成本')}</h2>
           <p className="text-sm text-muted-foreground" role="status">
-            {rows?.length
-              ? rows.every((row) => row.model.configuredOnly)
+            {inventoryRows?.length
+              ? inventoryRows.every((row) => row.model.configuredOnly)
                 ? t(
-                    `${rows.length} configured · ${priced} priced`,
-                    `已配置 ${rows.length} 个模型，${priced} 个有报价`,
+                    `${inventoryRows.length} configured · ${priced} priced`,
+                    `已配置 ${inventoryRows.length} 个模型，${priced} 个有报价`,
                   )
                 : t(
-                    `${rows.length} models · ${verified} verified · ${ready} available`,
-                    `共 ${rows.length} 个模型 · 验证通过 ${verified} 个 · 可调用 ${ready} 个`,
+                    `${inventoryRows.length} models · ${verified} verified · ${ready} available`,
+                    `共 ${inventoryRows.length} 个模型 · 验证通过 ${verified} 个 · 可调用 ${ready} 个`,
                   )
               : error
                 ? t('Model inventory unavailable', '暂时无法读取模型')
@@ -1309,7 +1327,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         <div className="flex items-center gap-2 text-sm">
           {t('Discovered with', '仅显示此密钥发现的模型')}{' '}
           {keys.find((c) => c.identity?.short_label === focusKey)?.identity?.short_label}
-          <Button size="sm" variant="outline" onClick={() => setQuery('')}>
+          <Button size="sm" variant="outline" onClick={() => { setQuery('', true); setView('all'); setExpanded(false); }}>
             {t('View all models', '查看全部模型')}
           </Button>
         </div>
@@ -1325,7 +1343,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             variant="outline"
             size="sm"
             onClick={() => {
-              setRecent(null);
+              setQuery('', true);
+              setView('all');
               setNotice('');
             }}
           >
@@ -1376,7 +1395,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           </div>
           {!recent && (
             <div className="flex flex-wrap items-center gap-1">
-              {(['all', 'review', 'ready'] as const).map((v) => (
+              {(['all', 'quoted', 'review', 'ready'] as const).filter(v => v !== 'quoted' || quoted || view === v).map((v) => (
                 <Button
                   key={v}
                   size="sm"
@@ -1389,9 +1408,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   }}
                 >
                   {v === 'all'
-                    ? t(`All (${rows.length})`, `全部 (${rows.length})`)
+                    ? t(`All (${inventoryRows?.length ?? 0})`, `全部 (${inventoryRows?.length ?? 0})`)
+                    : v === 'quoted'
+                      ? t(`Review quotes (${quoted})`, `可核价 (${quoted})`)
                     : v === 'review'
-                      ? t(`Needs attention (${rows.length - ready})`, `待处理 (${rows.length - ready})`)
+                      ? t(`Needs attention (${(inventoryRows?.length ?? 0) - ready})`, `待处理 (${(inventoryRows?.length ?? 0) - ready})`)
                       : t(`Available (${ready})`, `可调用 (${ready})`)}
                 </Button>
               ))}
@@ -1434,11 +1455,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 (!q?.agreement_id || row.editableRevision != null);
               const evidence = q?.settlement_quote ?? q?.agreement_reference?.settlement_quote;
               const needsReview = !!blocked && !manual && blocked !== 'vendor_paused_or_retired';
-              const canEdit = !!cost && (offer
+              const canEdit = !!cost && (!row.sharedOwner || row.sharedOwner.published) && (offer
                 ? offer.rate_kind !== 'media' && offer.active
-                : !!baseline && !q?.agreement_id && !settle && !missing.length && !paused);
+                : (row.sharedOwner && row.editableRevision != null || !!baseline && !q?.agreement_id) && !settle && !missing.length && !paused);
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
-              const state = m.callable_ready
+              const state = row.sharedOwner && !row.sharedOwner.published
+                ? t('Shared model not active', '共享模型未启用')
+                : m.callable_ready
                 ? m.configuredOnly
                   ? t('Callable model', '模型可调用')
                   : t('Ready', '可用')
@@ -1513,13 +1536,26 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {state}
                       </span>
                     </div>
+                    {row.sharedOwner && (
+                      <p className="text-xs text-muted-foreground">
+                        {row.sharedOwner.published ? t('Shared price managed by ', '共享报价由以下密钥管理：') : t('Enable the shared model first on ', '请先在以下密钥启用共享模型：')}
+                        <Link className="underline"
+                          to={`?scope=1&key=${encodeURIComponent(row.sharedOwner.label)}&q=${encodeURIComponent(row.sharedOwner.upstream)}`}
+                          onClick={() => { changeQuery(row.sharedOwner?.upstream ?? ''); setRecent(null); setView('all'); }}>
+                          {row.sharedOwner.label}
+                        </Link>
+                      </p>
+                    )}
                     {!!row.alsoDiscovered?.length && (
                       <p className="text-xs text-muted-foreground break-words">
                         {t('Also discovered by', '同样发现此模型的密钥')}{' '}
-                        {row.alsoDiscovered
-                          .map((other) => other.short_label)
-                          .filter(Boolean)
-                          .join(' · ')}
+                        {row.alsoDiscovered.map(({ model: other }) => other.short_label && (
+                          <Link key={other.vendor_id} className="mr-2 underline"
+                            onClick={() => { changeQuery(other.upstream_model); setView('all'); setExpanded(false); }}
+                            to={`?scope=1&key=${encodeURIComponent(other.short_label)}&q=${encodeURIComponent(other.upstream_model)}`}>
+                            {other.short_label}
+                          </Link>
+                        ))}
                       </p>
                     )}
                   </div>
@@ -1542,7 +1578,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </>
                     ) : (
                       <p className="text-xs text-muted-foreground">
-                        {m.unpricedImport
+                        {row.sharedOwner && !row.sharedOwner.published
+                          ? t('Confirm this key’s cost after activation.', '共享模型启用后，可为此密钥确认成本。')
+                          : m.unpricedImport
                           ? t(
                               'Check the upstream price or enter your contracted rates.',
                               '可查找上游报价，也可填写协议成本。',
@@ -1634,7 +1672,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {t('Adjust cost', '调整成本')}
                       </Button>
                     )}
-                    {!m.callable_ready &&
+                    {!m.callable_ready && (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
                       (!m.operator_disabled || (offer && !offer.active)) &&
                       (offer && !offer.active ? (
                         <Button
@@ -1738,7 +1776,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           initialQuery={query}
           requestedModel={autoAdd && focusKey ? (params.get('q') ?? undefined) : undefined}
           connections={eligible}
-          existing={(rows ?? []).flatMap((r) => [r.model, ...(r.alsoDiscovered ?? [])])}
+          existing={(rows ?? []).flatMap((r) => [r.model, ...(r.alsoDiscovered ?? []).map(other => other.model)])}
           onClose={closeAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
           onAdd={(c, models, publish, limit, lookup) => start(c.id, c.revision, models, publish, limit, lookup)}

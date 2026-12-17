@@ -73,7 +73,7 @@ export function AddChannelModels({
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
-  const { capLabel, budgetFields, probeCurrency, capNanos, resetBudget } = useProbeBudget(connection?.api_base);
+  const { capLabel, budgetFields, probeCurrency, capNanos, resetBudget, reviewFirst } = useProbeBudget(connection?.api_base);
   const [prices, setPrices] = useState<Map<string, Price>>(new Map());
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
@@ -191,13 +191,13 @@ export function AddChannelModels({
   }
   const { currency: platform } = usePlatformCurrency();
   const selectedRows = available.filter(m => selected.includes(m.id));
-  const mismatch = selectedRows.some(m => (m.public_text_price?.currency ?? probeCurrency) !== platform);
+  const mismatch = selectedRows.some(m => m.public_text_price ? m.public_text_price.currency !== platform : reviewFirst);
   const wrongBudget = selectedRows.some(m => m.public_text_price && m.public_text_price.currency !== probeCurrency);
   const incomplete = selectedRows.some(m => m.openrouter_text_price && !m.public_text_price);
   const [review, setReview] = useState(false);
   const lookup = review || mismatch || incomplete;
   async function save() {
-    if (changed || !connection || busy || !selected.length || !catalog) return;
+    if (changed || !connection || busy || !selected.length || !catalog || (!lookup && wrongBudget)) return;
     setBusy(true);
     setError('');
     try {

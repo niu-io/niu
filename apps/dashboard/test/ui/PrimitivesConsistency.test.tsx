@@ -995,8 +995,8 @@ describe('Model onboarding decisions', () => {
     expect(picker).toContain('list.effective_until_epoch');
     expect(picker).toContain('list.write_ceiling');
     expect(picker).toContain('selected.some((id) => !available.some');
-    expect(picker).toContain('disabled={changed || !connection || busy || !catalog || !selected.length}');
-    expect(picker).toContain('onAdd(connection, selected, publish, { probeCurrency, capNanos })');
+    expect(picker).toContain('disabled={changed || !connection || busy || !catalog || !selected.length || (!lookup && wrongBudget)}');
+    expect(picker).toContain('onAdd(connection, selected, !lookup && publish, { probeCurrency, capNanos: lookup ? 0 : capNanos }, lookup)');
     expect(feature('providers/ProviderList.tsx')).not.toContain('models active');
     expect(feature('customers/customer-pricing.tsx')).not.toMatch(/selectedIds\.size\s*>\s*0\s*\?\s*visibleRows/);
   });
@@ -1108,4 +1108,29 @@ it('keeps cross-currency model discovery separate from paid verification and pub
   expect(picker).toContain('capNanos: lookup ? 0 : capNanos');
   for (const page of [picker, costs]) expect(page).toContain('<PublicQuote ');
   expect(costs).toContain('<CostDifference ');
+});
+
+it('binds key submission to the displayed destination and keeps cross-currency discovery free', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/${name}.tsx`), 'utf8');
+  const keys = read('providers/components/ProvidersView');
+  expect(keys).toContain('api_base: keyTarget.api_base');
+  expect(keys).toContain('keyTarget.api_base}</p>');
+  expect(keys).not.toContain("defaultApiBase(referenceConn?.adapter ?? 'openai')");
+  expect(keys).toContain('probe_budget_cap_nanos: reviewFirst ? 0 : capNanos');
+  const connect = read('providers/components/ProviderConnectDialog');
+  expect(connect).toContain("reviewFirst ? 'discover_only' : 'verify_and_publish'");
+  expect(connect).toContain("const autoPublish = probeAuthorized && mode === 'verify_and_publish'");
+  expect(read('providers/ProviderList')).toContain('const authorized = !reviewFirst && customProbeAuthorized');
+  const costs = read('provider-business/ModelCosts');
+  expect(costs).toContain('scopedKey && !clearScope');
+  expect(costs).toContain('inventoryRows?.filter(quotedForReview)');
+});
+
+it('keeps sibling discoveries tied to their own cost, revision and verification target', () => {
+  const source = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(source).toContain('primary.alsoDiscovered.push(row)');
+  expect(source).toContain('owner.get(model.model_alias) === model.vendor_id');
+  expect(source).toContain('model.vendor_id === recent.key');
+  expect(source).toContain('vendor_revision: m.vendor_revision');
+  expect(source).not.toContain('alsoDiscovered.some((other) => other.short_label === focusKey)');
 });
