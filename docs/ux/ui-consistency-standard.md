@@ -366,3 +366,5 @@ Provider usage summaries and their CSV exports show one text row per model and c
 Usage and settlement reads must be independent of route qualification and offer inventory. Keep their caches separate by provider and period. A transient summary read may retry once while the same view remains active. Never retry payment submission automatically.
 
 Provider counts, offer pages and key inventories must agree on configured, isolated and healthy routes. Evaluate serving keys once per scoped inventory read, after applying any page cursor. A failed read must never clear an upstream refusal.
+
+An imported model with no readiness record or offer on an active commercial key needs a pricing action even when its route starts disabled. Preserve paused offers, disabled keys, owner-funded mappings and health isolation.

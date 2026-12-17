@@ -2238,3 +2238,53 @@ async fn provider_managed_pool_resolves_unified_public_model_id_with_strict_boun
         json!(false)
     );
 }
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn imported_key_has_identity_before_probe_and_keeps_its_generation(pool: PgPool) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    let provider = store.create_provider_business("Imported").await.unwrap();
+    let key = store
+        .create_vendor_for_supplier(
+            niu_storage::VendorInput {
+                id: Uuid::new_v4(),
+                name: "Imported".into(),
+                adapter: "openai".into(),
+                api_base: "https://api.openai.com/v1".into(),
+                enabled: true,
+                credential_ciphertext: vec![7; 48],
+            },
+            false,
+            Some(provider),
+        )
+        .await
+        .unwrap();
+    store
+        .start_credential_verification_job(StartCredentialVerificationInput {
+            vendor_id: key.id,
+            expected_vendor_revision: key.revision,
+            job_id: Uuid::new_v4(),
+            probe_budget_authorized: true,
+            probe_budget_currency: "USD",
+            probe_budget_cap_nanos: 2_000_000,
+            probe_payer: "platform",
+            auto_publish_standard_price: false,
+            retail_publication_consent: false,
+            auto_publish_retail_margin_bps: 0,
+            retail_publication_policy: &json!({"mode":"manual_pending"}),
+            idempotency_key: Uuid::new_v4(),
+            actor: OperatorAuditActor::Installation,
+        })
+        .await
+        .unwrap();
+    let identity: (Uuid, i64, bool) = sqlx::query_as(
+        "SELECT provider_id, active_vendor_revision, last_verified_at IS NULL
+         FROM vendor_credential_metadata WHERE vendor_id=$1",
+    )
+    .bind(key.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(identity, (provider, key.revision, true));
+}

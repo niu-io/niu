@@ -1012,6 +1012,9 @@ it('keeps model costs structured, percentage-paid and scoped to a single verific
   const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
   expect(costs).toContain('BigInt(n) * BigInt(bps)');
   expect(costs).not.toContain('/agreements/parse');
+  expect(costs).toContain('operator_disabled: !unpricedImport');
+  expect(costs).toContain('enabled && !isolated && !offer && !m.has_text_offer && !m.owner_funded');
+  expect(costs).toContain('verify.unpricedImport');
   expect(costs).toContain('verify_model: true');
   expect(costs).toContain('publish_at_cost_consent: publishAtCost');
   expect(costs).toContain('onClick={() => void save(!editing)}');
