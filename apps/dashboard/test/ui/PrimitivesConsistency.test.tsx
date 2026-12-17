@@ -1078,3 +1078,15 @@ it('uses the same legacy route evidence across model surfaces and separates quot
   expect(add).toContain('min_prompt_tokens');
   expect(add).toContain('perMillion');
 });
+
+it('keeps provider model recovery scoped to one alias and its original currency', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  const health = readFileSync(resolve('app/features/providers/components/ConnectionModelHealth.tsx'), 'utf8');
+  expect(costs).toContain('modelAlias={health.model.model_alias}');
+  expect(costs).toContain('expectedRevision={health.model.vendor_revision}');
+  expect(costs).toContain('Object.hasOwn(labels, k)');
+  expect(health).toContain('aliases: [modelAlias], limit: 1');
+  expect(health).toContain('!canVerify || !confirmingProbe');
+  expect(health).toContain('summary.currency');
+  expect(health).not.toContain('formatProbeSpendUsd');
+});

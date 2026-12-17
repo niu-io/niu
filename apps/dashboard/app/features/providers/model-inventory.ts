@@ -131,3 +131,14 @@ export function publishedRoute(
     publicIds?.includes(model.public_model_id || model.alias),
   );
 }
+
+export function isolationReason(issue: string | null | undefined, t: (en: string, zh: string) => string) {
+  switch (issue) {
+    case 'credential_cooling_down': return t('Key temporarily unavailable', '密钥暂不可用');
+    case 'upstream_refused': return t('Access refused by provider', '上游拒绝访问');
+    case 'upstream_model_not_found': return t('Model not found by provider', '上游找不到模型');
+    case 'upstream_rate_limited': return t('Provider rate limit', '上游限流');
+    case 'upstream_region_unavailable': return t('Region unavailable', '当前地区不可用');
+    default: return t('Upstream unavailable', '上游暂不可用');
+  }
+}

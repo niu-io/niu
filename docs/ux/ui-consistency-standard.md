@@ -370,3 +370,7 @@ Provider counts, offer pages and key inventories must agree on configured, isola
 An imported model with no readiness record or offer on an active commercial key needs a pricing action even when its route starts disabled. Preserve paused offers, disabled keys, owner-funded mappings and health isolation.
 
 For imported models, price lookup alone carries no spending authority. Show the source currency, settlement currency, full tier schedule and per-meter settlement amounts before verification. Cross-currency settlement requires a positive operator-supplied fixed rate and fresh confirmation after each change. Never silently reinterpret amounts on a currency switch.
+
+### Provider model recovery
+
+Keep the model and key in context when reviewing upstream access. Show the provider response category, the next action, and any mandatory wait before requesting consent. Opening or refreshing a status view is read-only. A model action must send exactly one alias and the displayed credential revision. Only a separate key action can request multiple models. Report the submitted run's currency even after the next limit changes. Use one page-level primary action, with secondary controls for repeated rows. Unknown meters must never inherit a known meter label.

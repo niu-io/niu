@@ -4099,7 +4099,7 @@ impl Store {
 
     // Keys created through the original import API may predate the identity row.
     // Preserve the existing credential generation and never lift an isolation here.
-    async fn ensure_key_identity(
+    pub(crate) async fn ensure_key_identity(
         tx: &mut Transaction<'_, Postgres>,
         vendor_id: Uuid,
         new_alias: Option<&str>,
@@ -4153,7 +4153,35 @@ impl Store {
                 .fetch_optional(&mut **tx)
                 .await?
         {
-            existing
+            if existing.provider_id != provider_id {
+                // A standalone key may acquire a business owner after import.
+                // Move its display identity without rotating the credential.
+                if existing.provider_id.is_some() || provider_id.is_none() {
+                    return Err(StoreError::Conflict);
+                }
+                let label = allocate_next_short_label(tx, provider_id).await?;
+                let suffix = compute_same_last4_disambiguator(
+                    tx,
+                    provider_id,
+                    vid,
+                    existing.key_last4.as_deref(),
+                )
+                .await?;
+                let query = format!(
+                    "UPDATE vendor_credential_metadata
+                     SET provider_id=$2, short_label=$3, same_last4_disambiguator=$4
+                     WHERE vendor_id=$1 AND provider_id IS NULL RETURNING {IDENTITY_COLS}"
+                );
+                sqlx::query_as::<_, VendorCredentialIdentity>(&query)
+                    .bind(vid)
+                    .bind(provider_id)
+                    .bind(label)
+                    .bind(suffix)
+                    .fetch_one(&mut **tx)
+                    .await?
+            } else {
+                existing
+            }
         } else {
             let domain = match personal_org {
                 Some(org) => format!("org:{org}"),

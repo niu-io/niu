@@ -6,7 +6,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { publishedRoute } from '@/features/providers/model-inventory';
+import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
+import { isolationReason, publishedRoute } from '@/features/providers/model-inventory';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
@@ -50,6 +51,16 @@ const fields = [
   'reasoning_completion_rate',
 ] as const;
 type Field = (typeof fields)[number];
+function meterLabel(k: Field, t: (en: string, zh: string) => string) {
+  const labels: Record<Field, string> = {
+    prompt_rate: t('Input', '输入'),
+    completion_rate: t('Output', '输出'),
+    cached_prompt_rate: t('Cache read', '缓存读取'),
+    cache_write_prompt_rate: t('Cache write', '缓存写入'),
+    reasoning_completion_rate: t('Reasoning', '推理输出'),
+  };
+  return Object.hasOwn(labels, k) ? labels[k] : t('Unknown billing item', '未识别的计费项');
+}
 type Rates = Partial<Record<Field, string | null>> & { minimum_input_tokens?: string };
 type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & {
   settlement_quote?: { currency: string; rate: string };
@@ -79,6 +90,7 @@ type Candidate = {
   callable_ready: boolean;
   pricing_details: Quote | null;
   health_isolated?: boolean;
+  health_issue?: string | null;
   operator_disabled?: boolean;
   vendor_enabled: boolean;
   paused_at?: string;
@@ -195,13 +207,6 @@ function EditCost({
   const [error, setError] = useState('');
   const [id] = useState(() => crypto.randomUUID());
   const [start] = useState(() => new Date().toISOString());
-  const labels: Record<Field, string> = {
-    prompt_rate: t('Input', '输入'),
-    completion_rate: t('Output', '输出'),
-    cached_prompt_rate: t('Cache read', '缓存读取'),
-    cache_write_prompt_rate: t('Cache write', '缓存写入'),
-    reasoning_completion_rate: t('Reasoning', '推理输出'),
-  };
   const bps = /^\d{1,3}(\.\d{1,2})?$/.test(percent) ? Math.round(Number(percent) * 100) : -1;
   const sourceRates = draft.map((r, i) => {
     const result: Rates = {};
@@ -578,7 +583,7 @@ function EditCost({
                       key={k}
                       className="grid grid-cols-[1fr_auto_minmax(6rem,1fr)] items-center gap-3 text-sm tabular-nums"
                     >
-                      <Label htmlFor={i + k}>{labels[k]}</Label>
+                      <Label htmlFor={i + k}>{meterLabel(k, t)}</Label>
                       <span className="text-muted-foreground">
                         {converting
                           ? fx > 0n && rates[i][k] != null
@@ -625,7 +630,7 @@ function EditCost({
                       }}
                     >
                       {r[k] == null ? '+ ' : '− '}
-                      {labels[k]}
+                      {meterLabel(k, t)}
                     </Button>
                   ))}
                 </div>
@@ -678,7 +683,7 @@ function EditCost({
         {missing.length > 0 && (
           <p role="status" className="text-sm">
             {t('Usage was missing for ', '上游未返回以下用量：')}
-            {missing.map((k) => labels[k]).join(' / ')}
+            {missing.map((k) => meterLabel(k, t)).join(' / ')}
             {t(
               '. Remove a separate rate only if standard input or output rates apply.',
               '。仅在确认按普通输入或输出计价时，才移除对应单价。',
@@ -800,6 +805,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       setBusy(false);
     }
   }
+  const [health, setHealth] = useState<Row | null>(null);
   const [verify, setVerify] = useState<Candidate | null>(null);
   const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(
     keys.find((k) => k.id === verify?.vendor_id)?.api_base,
@@ -1335,6 +1341,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const source = q?.public_reference?.source_rules;
               const router = source?.source?.startsWith('https://openrouter.ai/');
               const blocked = q?.activation_held_reason;
+              const issue = m.health_issue ?? mapping?.m.health_issue ?? offer?.health_issue;
               const paused = m.paused_at || !m.vendor_enabled || m.operator_disabled;
               const manual = blocked === 'manual_retail_pending';
               const missing = q?.missing_meters ?? [];
@@ -1363,7 +1370,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   : paused
                     ? t('Disabled', '已停用')
                     : m.health_isolated
-                      ? t('Upstream unavailable', '上游暂不可用')
+                      ? isolationReason(issue, t)
                       : m.configuredOnly && offer?.active
                         ? offer.route_ready
                           ? t('Route connected', '渠道已连通')
@@ -1376,17 +1383,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           : missing.length > 0
                             ? t('Missing usage for ', '未返回用量：') +
                               missing
-                                .map((k) =>
-                                  k === 'prompt_rate'
-                                    ? t('Input', '输入')
-                                    : k === 'completion_rate'
-                                      ? t('Output', '输出')
-                                      : k === 'cached_prompt_rate'
-                                        ? t('Cache read', '缓存读取')
-                                        : k === 'cache_write_prompt_rate'
-                                          ? t('Cache write', '缓存写入')
-                                          : t('Reasoning', '推理输出'),
-                                )
+                                .map((k) => meterLabel(k, t))
                                 .join(' / ')
                             : blocked === 'below_cost_retail_conflict'
                               ? t('Selling price below cost', '售价低于成本')
@@ -1536,7 +1533,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   </div>
                   <div className="flex flex-wrap items-center gap-2 md:justify-end">
                     {m.callable_ready && (
-                      <Button asChild size="sm">
+                      <Button asChild size="sm" variant="outline">
                         <Link
                           to={`${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(mapping?.m.public_model_id || m.upstream_model)}`}
                         >
@@ -1586,16 +1583,20 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         >
                           {t('Review paused offer', '核对已停用的报价')}
                         </Button>
-                      ) : paused || m.health_isolated ? (
+                      ) : paused || (m.health_isolated && issue === 'credential_cooling_down') ? (
                         <Button size="sm" variant="outline" asChild>
                           <Link to={`${path}/keys`}>{t('Check connection', '检查连接')}</Link>
                         </Button>
+                      ) : m.health_isolated ? (
+                        <Button size="sm" variant="outline" disabled={!!job} onClick={() => setHealth(row)}>
+                          {t('Check connection', '检查连接')}
+                        </Button>
                       ) : settle ? (
-                        <Button size="sm" disabled={!!job} onClick={() => setEdit(row)}>
+                        <Button size="sm" variant="outline" disabled={!!job} onClick={() => setEdit(row)}>
                           {t('Confirm settlement', '确认结算成本')}
                         </Button>
                       ) : canCorrect ? (
-                        <Button size="sm" disabled={!!job} onClick={() => setEdit(row)}>
+                        <Button size="sm" variant="outline" disabled={!!job} onClick={() => setEdit(row)}>
                           {t('Review meters', '核对计费项')}
                         </Button>
                       ) : offer?.rate_kind === 'media' || needsReview ? (
@@ -1607,12 +1608,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           </Link>
                         </Button>
                       ) : !cost ? (
-                        <Button size="sm" disabled={!!job} onClick={() => setEdit(row)}>
+                        <Button size="sm" variant="outline" disabled={!!job} onClick={() => setEdit(row)}>
                           {t('Enter cost', '填写成本')}
                         </Button>
                       ) : (
                         <Button
                           size="sm"
+                          variant="outline"
                           disabled={pending || !!job}
                           onClick={() => {
                             resetBudget(currency);
@@ -1691,6 +1693,27 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           onSave={saveMapping}
           onProtocolsQualified={reload}
         />
+      )}
+      {health && (
+        <Dialog open onOpenChange={(open) => { if (!open) setHealth(null); }}>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t('Check model access', '检查模型访问权限')}</DialogTitle>
+              <DialogDescription className="break-all">
+                {health.model.short_label} · {health.model.upstream_model}
+              </DialogDescription>
+            </DialogHeader>
+            <ConnectionModelHealth
+              token={token}
+              vendorId={health.model.vendor_id}
+              apiBase={keys.find((c) => c.id === health.model.vendor_id)?.api_base}
+              expectedRevision={health.model.vendor_revision}
+              modelAlias={health.model.model_alias}
+              quoteCurrency={health.offer?.currency ?? health.model.pricing_details?.currency}
+              onChanged={() => saved('')}
+            />
+          </DialogContent>
+        </Dialog>
       )}
       {resumeOffer && (
         <Dialog

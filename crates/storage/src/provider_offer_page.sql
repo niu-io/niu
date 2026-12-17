@@ -28,7 +28,7 @@ SELECT ($2::text IS NULL OR EXISTS(SELECT 1 FROM anchor)),
             'route_configured_enabled',m.enabled AND h.has_key AND m.vendor_id=o.vendor_id
                 AND o.qualified,
             'upstream_isolated',m.enabled AND h.has_key AND NOT h.healthy,
-            'health_issue',CASE WHEN h.has_key AND NOT h.healthy THEN h.isolation_reason END
+            'health_issue',CASE WHEN m.enabled AND h.has_key AND NOT h.healthy THEN h.isolation_reason END
         ) ORDER BY o.model_alias) FROM qualified_page o
         JOIN provider_offer_revisions r ON r.id=o.current_revision
         JOIN vendor_models m ON m.alias=o.model_alias
