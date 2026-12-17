@@ -36,7 +36,7 @@ export function providerAvailability(provider: ProviderSetup, _operatingMode?: s
   if (!provider.enabled_api_keys) return { label: 'API keys disabled', detail: 'All configured API keys are disabled.', usable: false, isolated: false, action: 'Enable API key', section: 'config' };
   if (!provider.models) return { label: 'Pending setup', detail: 'No models imported yet.', usable: false, isolated: false, action: 'Configure', section: 'config' };
   if (provider.offers !== undefined && provider.offers === 0) return { label: 'Pending setup', detail: 'Model pricing not configured.', usable: false, isolated: false, action: 'Configure', section: 'config' };
-  return { label: 'No models active', detail: 'Enable priced models or configure model access.', usable: false, isolated: false, action: 'Configure', section: 'config' };
+  return { label: 'No models active', detail: 'Review existing prices and model access before enabling service.', usable: false, isolated: false, action: 'Review models and costs', section: 'config' };
 }
 export const supplierAvailability = providerAvailability;
 
