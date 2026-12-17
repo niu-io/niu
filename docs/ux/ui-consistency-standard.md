@@ -380,3 +380,11 @@ Keep one-time verification and automatic rate-limit recovery separate. Show the 
 ### Provider cost review
 
 The picker and the existing model's price lookup share one schedule view. Keep the channel currency, source and each context boundary visible alongside the separately labelled OpenRouter comparison. A change of currency requires a zero-cap import before verification. Show positive differences per comparable meter after conversion, including longer contexts. Preserve edited rates across discount toggles and invalidate confirmation on price changes.
+
+### Connecting a provider and adding a key
+
+Show the destination before accepting a key. Bind quick add to the displayed preset or a single unambiguous endpoint and protocol. An explicit custom endpoint starts blank. Never fall back to a different service because the provider has no keys. The default action, including Enter, must match the disclosed verification and publication terms. Missing or incompatible settlement currency defaults to free discovery. Highlight actionable quotes before missing quotes. Keep the selected key in filters, counts and searches until the operator explicitly leaves that scope.
+
+When multiple keys discover the same alias, a grouped overview may show one route owner. Opening another key must select its own readiness, agreement revision, cost and verification target. A sibling discovery alone never authorizes editing the owner's offer or implies verified access.
+
+Pool size describes endpoint membership. Never report it as the number of healthy alternatives. Use live, model-specific eligibility for pause impact. An inactive shared model links to the owning key, and a sibling cost confirmation must not publish or replace the shared price.

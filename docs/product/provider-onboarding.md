@@ -95,3 +95,13 @@ Price-source evidence and unverified adapters are documented in [Provider price 
 Use **Import and review prices** to bring in a model without paying for a probe or publishing a sale price. This is the default for cross-currency quotes. Review the original schedule at 100%, apply a purchase discount or edit individual rates. Confirm the fixed settlement conversion before authorizing verification. Existing imports can look up prices from the model list.
 
 Qiniu's public model directory quotes CNY per thousand tokens. Niu uses complete continuous input bands and displays prices per million tokens. A band following (0, 32000] starts at 32001. Conditional, incomplete and ambiguous schedules require review. The OpenRouter comparison stays separate from the direct quote. A missing comparison does not establish that a model is profitable.
+
+### First connection and additional keys
+
+Check the destination shown next to the API key. Quick add uses the provider preset, or the shared endpoint and protocol of an unambiguous custom provider. Use **Custom endpoint** to specify another destination. This path saves the key and checks the catalog without paying for a probe.
+
+When the platform currency is missing or differs from the channel currency, **Connect and review prices** saves the key and runs discovery with no verification budget or publication consent. Open **Models & Costs** and select **Review quotes** to find models with rates. Search and status filters keep the key selected. Confirm the settlement terms for the models you want to verify. A saved key and a discovered model do not establish access to inference.
+
+### Shared model routes
+
+A matching provider, protocol, endpoint and funding scope can make another key a candidate for an existing model. The gateway checks the exact upstream model, alias, credential revision, verified pricing and successful probe before sending requests to a sibling key. Pause impact counts eligible alternatives only. The route owner manages the shared offer. Open another key to confirm its own purchase terms and run a bounded verification without changing the owner's price. If the shared route is inactive, follow the owner link to activate it first.

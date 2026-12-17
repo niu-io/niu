@@ -1,5 +1,6 @@
+import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import ProviderConnectDialog from './ProviderConnectDialog';
-import { useProbeBudget } from '@/features/providers/use-probe-budget';
+import { endpointCurrency, useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
 import { Link, useSearchParams } from 'react-router';
@@ -284,7 +285,28 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [error, setError] = useState('');
   const authController = useRef<AbortController | null>(null);
   const activeConnection = connections.find(connection => connection.id === activeConnectionId) ?? connections[0] ?? null;
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget((resumeTarget ?? reconnectingConnection ?? (addingConnection ? connections[0] : activeConnection))?.api_base);
+  const [presetTarget, setPresetTarget] = useState<ProviderServiceDescriptor>();
+  // Pin the displayed destination when opening the form. Reordering keys or
+  // receiving a background refresh must never redirect an entered secret.
+  const [keyTarget, setKeyTarget] = useState<{api_base: string; adapter: ProviderConnection['adapter']; preset?: string}>();
+  function openKeyForm() {
+    const preset = presetTarget?.id === resolvedBrand ? presetTarget : undefined;
+    const first = connections[0];
+    const sameEndpoint = first?.api_base && connections.every(c => c.api_base === first.api_base && c.adapter === first.adapter);
+    setKeyTarget(resolvedBrand
+      ? preset && { api_base: preset.api_base, adapter: preset.protocol, preset: preset.id }
+      : sameEndpoint ? { api_base: first.api_base, adapter: first.adapter } : undefined);
+    setQuickAddSecret('');
+    setQuickAddAlias('');
+    setQuickAddCustomMode(false);
+    quickAddIdemRef.current = crypto.randomUUID();
+    resetBudget();
+    setAddingConnection(true);
+  }
+  const quickMode = !!providerId && !quickAddCustomMode && !!keyTarget?.api_base;
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields, connectionBudget, reviewFirst, reviewNotice } = useProbeBudget(
+    addingConnection ? keyTarget?.api_base : (resumeTarget ?? reconnectingConnection ?? activeConnection)?.api_base,
+  );
   const authGeneration = useRef(0);
   useEffect(() => {
     if (!editMode && !addingConnection && !resumeTarget && !reconnectingConnection) resetBudget();
@@ -430,14 +452,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   }, [canManage, token, explainError, connectionsPath, fixedConnectionId]);
 
   useEffect(() => {
-    if (!canManage || !token || !providerId || !resolvedBrand || loadingConnections || connections.length > 0) return;
-    if (peekCachedGet(token, '/api/v1/admin/providers/presets')) return;
+    setPresetTarget(undefined);
+    if (!canManage || !token || !providerId || !resolvedBrand) return;
     const controller = new AbortController();
-    void cachedGet(token, '/api/v1/admin/providers/presets', { signal: controller.signal }).catch(() => {
-      // Preset prefetch is optional ergonomics; ProviderEditor falls back cleanly if unavailable.
-    });
+    void cachedGet<{data: ProviderServiceDescriptor[]}>(token, '/api/v1/admin/providers/presets', { signal: controller.signal })
+      .then(({data}) => {
+        if (!controller.signal.aborted) setPresetTarget(data.find(p => p.id === resolvedBrand && p.api_base));
+      })
+      .catch(() => { /* The explicit endpoint form remains available. */ });
     return () => controller.abort();
-  }, [canManage, token, providerId, resolvedBrand, loadingConnections, connections.length]);
+  }, [canManage, token, providerId, resolvedBrand]);
 
   const mutate = useCallback(async (action: (signal: AbortSignal, generation: number) => Promise<void>) => {
     const controller = authController.current;
@@ -467,7 +491,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         provider_id: providerId ?? input.supplier_id, name:input.name, key_alias:input.name,
         adapter:input.adapter, api_base:input.api_base, api_key:input.api_key,
         access_scope:input.access_scope,personal_organization_id:input.personal_organization_id,
-        probe_budget_authorized:true,probe_budget_currency:probeCurrency,probe_budget_cap_nanos:capNanos,
+        probe_budget_authorized:false,probe_budget_currency:endpointCurrency(input.api_base) ?? probeCurrency,probe_budget_cap_nanos:0,
         auto_publish_standard_price:false,retail_publication_consent:false,idempotency_key:quickAddIdemRef.current
       },signal);
       if(signal.aborted || generation!==authGeneration.current)return;
@@ -878,10 +902,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   async function submitQuickAddKey(event: FormEvent) {
     event.preventDefault();
     const secret = quickAddSecret.trim();
-    if (!secret || !providerId) return;
-    const referenceConn = connections[0];
-    const presetOrAdapter = resolvedBrand || referenceConn?.adapter || 'openai';
-    const apiBase = referenceConn?.api_base || defaultApiBase(referenceConn?.adapter ?? 'openai');
+    if (!secret || !providerId || !quickMode || !keyTarget?.api_base) return;
     await mutate(async (signal, generation) => {
       const res = await request<{ data: OnboardProviderCredentialResult }>(
         token,
@@ -889,14 +910,14 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         'POST',
         {
           provider_id: providerId,
-          preset_id: resolvedBrand || null,
-          adapter: referenceConn?.adapter ?? presetOrAdapter,
-          api_base: apiBase,
+          preset_id: keyTarget.preset ?? null,
+          adapter: keyTarget.adapter,
+          api_base: keyTarget.api_base,
           api_key: secret,
           key_alias: quickAddAlias.trim() || null,
-          probe_budget_authorized: true,
+          probe_budget_authorized: !reviewFirst,
           probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: capNanos,
+          probe_budget_cap_nanos: reviewFirst ? 0 : capNanos,
           auto_publish_standard_price: false,
           retail_publication_consent: false,
           idempotency_key: quickAddIdemRef.current,
@@ -1081,7 +1102,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             <Button type="button" size="icon-sm" variant="ghost" aria-label={uiT("Refresh API keys", "刷新 API 密钥")} title={uiT("Refresh API keys", "刷新 API 密钥")} disabled={busy || loadingConnections} onClick={() => void refreshConnections()}>
               <IconRefresh size={15} className={loadingConnections ? 'animate-spin' : undefined} aria-hidden="true" />
             </Button>
-            <Button type="button" size="sm" variant={connections.some(c => c.enabled && c.has_credential) ? 'outline' : 'default'} onClick={event => { credentialTrigger.current = event.currentTarget; quickAddIdemRef.current = crypto.randomUUID(); setError(''); setAddingConnection(true); }}>
+            <Button type="button" size="sm" variant={connections.some(c => c.enabled && c.has_credential) ? 'outline' : 'default'} onClick={event => { credentialTrigger.current = event.currentTarget; setError(''); openKeyForm(); }}>
               <IconPlus size={15} aria-hidden="true" />
               <span>{providerId ? uiT("Add API key") : uiT("Add provider")}</span>
             </Button>
@@ -1099,7 +1120,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 <IconRefresh size={15} aria-hidden="true" />
                 <span>{uiT("Refresh")}</span>
               </Button>
-              <Button type="button" size="sm" onClick={event => { credentialTrigger.current = event.currentTarget; setError(''); setAddingConnection(true); }}>
+              <Button type="button" size="sm" onClick={event => { credentialTrigger.current = event.currentTarget; setError(''); openKeyForm(); }}>
                 <IconPlus size={15} aria-hidden="true" />
                 <span>{providerId ? uiT("Add API key") : uiT("Add provider")}</span>
               </Button>
@@ -1108,8 +1129,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         />
         <p className="text-sm text-muted-foreground">
           {uiT(
-            "Step 1: connect or enable upstream API keys for this Provider. Multiple enabled keys with the same API format and base URL automatically share models, load-balance traffic, and fail over on cooldown, rate limits, or disable.",
-            "第一步：连接或启用此供应商的上游 API 密钥。相同 API 格式与接口地址的多个已启用密钥会自动共享模型列表、轮询负载均衡，并在冷却、限流或停用时自动故障切换。",
+            "Keys with the same API format and endpoint can share traffic. Each additional key must pass verification for the model before it can receive requests.",
+            "接口协议和地址相同的密钥可以分担流量。新增密钥需先通过对应模型的验证，才能承接请求。",
           )}
         </p>
       </>
@@ -1137,7 +1158,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             <EmptyDescription>{uiT("Saving the key starts model discovery.", "保存密钥后会尝试获取模型列表。")}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <Button type="button" onClick={event => { credentialTrigger.current = event.currentTarget; setAddingConnection(true); }}>{uiT("Configure API key", "配置 API 密钥")}</Button>
+            <Button type="button" onClick={event => { credentialTrigger.current = event.currentTarget; openKeyForm(); }}>{uiT("Configure API key", "配置 API 密钥")}</Button>
           </EmptyContent>
         </Empty>
       )
@@ -1192,11 +1213,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const isCooldownAwaitingVerification = Boolean(connection.cooldown_awaiting_verification);
           const isUpstreamIsolated =
             isReady && effectiveCallableCount === 0 && (isCoolingDown || effectiveIsolatedCount > 0);
+          const quotedCount = pendingModels.filter(m => ['verified_official', 'verified_contract', 'verified_free'].includes(m.pricing_status)).length;
           const isWaitingPricing =
             isReady &&
             !isUpstreamIsolated &&
-            (latestJob?.status === 'waiting_pricing' ||
-              (effectiveCallableCount === 0 && pendingModels.some(r => r.pricing_status === 'missing_agreement' || r.pricing_status === 'awaiting_official_reference')));
+            effectiveCallableCount === 0 && !quotedCount && (latestJob?.status === 'waiting_pricing' ||
+              pendingModels.some(r => r.pricing_status === 'missing_agreement' || r.pricing_status === 'awaiting_official_reference'));
           const isAwaitingRetail =
             isReady &&
             !isUpstreamIsolated &&
@@ -1223,6 +1245,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     ? uiT('Awaiting procurement terms', '待补充采购约定')
                     : isAwaitingRetail
                       ? uiT('Awaiting retail price', '待发布标准售价')
+                      : quotedCount > 0 && !effectiveCallableCount
+                        ? uiT('Review prices and verify', '待核价与验证')
                       : effectiveCallableCount > 0
                         ? uiF('{0} callable', [effectiveCallableCount])
                         : disabledModels.length > 0
@@ -1266,7 +1290,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       )}
                       {isReady && activePoolCount > 1 && (
                         <Badge variant="outline">
-                          {uiF("Pooled · {0} active keys", [activePoolCount])}
+                          {uiT(`${activePoolCount} keys on this endpoint · verified models only`, `同一地址有 ${activePoolCount} 把启用密钥，按模型分别验证`)}
                         </Badge>
                       )}
                     </div>
@@ -1298,7 +1322,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onClick={event => {
                         credentialTrigger.current = event.currentTarget;
                         setError('');
-                        if (legacyAdapter) { setAddingConnection(true); return; }
+                        if (legacyAdapter) { openKeyForm(); return; }
                         setReconnectApiKey('');
                         setReconnectingConnection(connection);
                       }}
@@ -1473,9 +1497,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       </Button>
                     )}
                   </div>
-                  <p className="font-mono text-muted-foreground break-all">
-                    {pendingModels.slice(0, 6).map(r => r.upstream_model || r.model_alias).join(' · ')}
-                    {pendingModels.length > 6 ? ` (+${pendingModels.length - 6})` : ''}
+                  <p className="text-muted-foreground">
+                    {quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
                   </p>
                 </div>
               )}
@@ -1661,20 +1684,21 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         setQuickAddCustomMode(false);
       }
     }}>
-      <DialogContent className={providerId && !quickAddCustomMode ? "sm:max-w-md" : "sm:max-w-2xl"} onCloseAutoFocus={restoreCredentialFocus}>
+      <DialogContent className={quickMode ? "sm:max-w-md" : "sm:max-w-2xl"} onCloseAutoFocus={restoreCredentialFocus}>
         <DialogHeader>
           <DialogTitle>{providerId ? uiT("Add API key", "添加密钥") : uiT("Add provider")}</DialogTitle>
           <DialogDescription>
-            {providerId && !quickAddCustomMode
-              ? uiT(`Duplicate keys automatically locate the existing record. Platform pays verification cost, up to ${capLabel} this run.`, `同一把密钥会自动定位到已有记录。由平台支付验证费用，本次最多 ${capLabel}。`)
-              : uiT(`Save and verify models for up to ${capLabel}. No prices will be published.`, `保存后验证模型，平台最多支付 ${capLabel}。不会发布售价。`)}
+            {quickMode
+              ? reviewFirst ? reviewNotice : uiT(`Save and verify for up to ${capLabel}. No prices will be published.`, `保存后验证模型，平台最多支付 ${capLabel}。不会发布售价。`)
+              : uiT('Confirm the endpoint before saving. Only models and prices are checked, without paid verification or publication.', '请确认密钥发送地址。保存后只免费查询模型和报价，不付费验证，也不发布售价。')}
           </DialogDescription>
         </DialogHeader>
         {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
         {addingConnection ? (
-          providerId && !quickAddCustomMode && (resolvedBrand || connections.length > 0) ? (
+          quickMode && keyTarget ? (
             <form onSubmit={event => void submitQuickAddKey(event)} className="space-y-4">
-              {budgetFields(busy)}
+              <p className="break-all text-sm">{uiT('Key destination', '密钥发送至')} · {keyTarget.api_base}</p>
+              {connectionBudget(busy)}
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-key">{uiT("API key", "密钥")}</Label>
                 <Input
@@ -1689,7 +1713,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   onChange={event => setQuickAddSecret(event.target.value)}
                   placeholder={uiT("Paste a provider key")}
                 />
-                <QwenTokenPlanKeyHint apiKey={quickAddSecret} apiBase={connections[0]?.api_base} integrationOrPresetId={resolvedBrand} />
+                <QwenTokenPlanKeyHint apiKey={quickAddSecret} apiBase={keyTarget.api_base} integrationOrPresetId={resolvedBrand} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-alias">{uiT("Display label (optional)", "显示名称（选填）")}</Label>
@@ -1704,13 +1728,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 />
               </div>
               <DialogFooter className="flex-wrap justify-between gap-2">
-                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setQuickAddCustomMode(true)}>
+                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setQuickAddSecret(''); setQuickAddCustomMode(true); }}>
                   {uiT("Custom endpoint…", "自定义地址…")}
                 </Button>
                 <div className="flex gap-2">
                   <Button type="button" variant="outline" disabled={busy} onClick={() => setAddingConnection(false)}>{uiT("Cancel")}</Button>
                   <Button type="submit" disabled={busy || !quickAddSecret.trim()}>
-                    {busy ? uiT("Saving…") : uiT("Confirm add", "确认添加")}
+                    {busy ? uiT("Saving…") : reviewFirst ? uiT("Save and review prices","保存并核价") : uiT("Add and verify","添加并验证")}
                   </Button>
                 </div>
               </DialogFooter>
@@ -1718,6 +1742,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           ) : (
             <ProviderEditor
               key="new-vendor"
+              explicitEndpoint
               token={token}
               initialProviderId={providerId}
               providerSlug={providerSlug}

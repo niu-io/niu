@@ -125,6 +125,7 @@ WITH live_vendor_model_readiness AS (
                            OR (
                                o.id IS NOT NULL
                                AND r.probe_status = 'verified'
+            AND r.pricing_status IN ('verified_official','verified_contract','verified_free')
                                AND r.pricing_status IN ('verified_official', 'verified_contract', 'verified_free')
                            )
                        )
@@ -136,7 +137,8 @@ WITH live_vendor_model_readiness AS (
     LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
     LEFT JOIN vendor_models vm
       ON vm.alias = r.model_alias
-     AND niu_vendor_serves_model(r.vendor_id, vm.alias)
+     AND niu_vendor_matches_model_pool(r.vendor_id, vm.alias)
+     AND vm.upstream_model = r.upstream_model
     LEFT JOIN provider_offers o
       ON o.vendor_id = vm.vendor_id
      AND o.model_alias = vm.alias
@@ -1922,6 +1924,37 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         assert_active_job_lease(&mut tx, job_id, lease_owner, claim_generation).await?;
+        // Reading prices or exhausting a batch budget is not a failed probe.
+        // Keep the last execution evidence only for an identical commercial
+        // schedule on the same credential revision and upstream model.
+        if input.probe_status == "skipped_no_budget" {
+            let refreshed = sqlx::query(
+                "UPDATE vendor_model_readiness r
+                    SET next_check_at=CASE WHEN $7::double precision IS NOT NULL
+                            THEN clock_timestamp()+make_interval(secs=>$7::double precision) END,
+                        updated_at=clock_timestamp()
+                  WHERE vendor_id=$1 AND model_alias=$2 AND vendor_revision=$3 AND upstream_model=$4
+                    AND probe_status='verified' AND discovery_status='discovered'
+                    AND pricing_status IN ('verified_official','verified_contract','verified_free')
+                    AND $5 IN ('verified_official','verified_contract','verified_free')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM unnest(ARRAY['currency','prompt_rate_per_1m_nanos',
+                            'completion_rate_per_1m_nanos','cached_prompt_rate_per_1m_nanos',
+                            'cache_write_prompt_rate_per_1m_nanos','reasoning_completion_rate_per_1m_nanos',
+                            'context_tiers','effective_until_epoch','agreement_id','agreement_revision',
+                            'settlement_quote','missing_meters']) AS f(k)
+                        WHERE NULLIF(r.pricing_details->k,'null'::jsonb)
+                           IS DISTINCT FROM NULLIF(($6::jsonb)->k,'null'::jsonb)
+                    )",
+            )
+            .bind(input.vendor_id).bind(input.model_alias).bind(input.vendor_revision)
+            .bind(input.upstream_model).bind(input.pricing_status).bind(input.pricing_details)
+            .bind(input.next_check_after_seconds.map(|s| s.max(1) as f64))
+            .execute(&mut *tx).await?;
+            if refreshed.rows_affected() == 1 {
+                return crate::commit_tx(tx).await;
+            }
+        }
         sqlx::query(
             "INSERT INTO vendor_model_readiness (
                 vendor_id, model_alias, upstream_model, vendor_revision,
@@ -2200,7 +2233,7 @@ impl Store {
 
         // 4. Compute LIVE active models & active commercial offers INSIDE the transaction.
         let live_active_models: Vec<String> = sqlx::query_scalar(
-            "SELECT alias FROM vendor_models WHERE vendor_id = $1 AND enabled ORDER BY alias ASC FOR UPDATE",
+            "SELECT alias FROM vendor_models WHERE niu_vendor_serves_model($1,alias) AND enabled ORDER BY alias ASC FOR UPDATE",
         )
         .bind(vendor_id)
         .fetch_all(&mut *tx)
@@ -2473,7 +2506,7 @@ impl Store {
                AND EXISTS (SELECT 1 FROM vendor_onboarding_job_probes p
                   WHERE p.job_id=$3 AND p.vendor_id=r.vendor_id AND p.model_alias=r.model_alias
                     AND p.vendor_revision=r.vendor_revision AND p.probe_state='confirmed_verified')
-               AND EXISTS (SELECT FROM vendor_models m WHERE m.vendor_id=r.vendor_id AND m.alias=r.model_alias AND m.enabled
+               AND EXISTS (SELECT FROM vendor_models m WHERE niu_vendor_serves_model(r.vendor_id,m.alias) AND m.alias=r.model_alias AND m.upstream_model=r.upstream_model AND m.enabled
                     AND niu_supplier_model_route_available(m.alias) AND niu_model_has_healthy_vendor(m.alias))")
              .bind(vendor_id).bind(vendor.revision).bind(job_id).execute(&mut *tx).await?.rows_affected();
         let live_diff = json!({
@@ -2896,6 +2929,60 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((model_currently_enabled, live_model_rev)) = model_row else {
+            // A verified standby key can be paused independently from the
+            // route owner. Rejoin the existing pool only after a fresh paid
+            // probe on this job and key; never rewrite the owner's offer.
+            if retail_publication_policy["resume"] == true
+                && let Some(revision) = input.expected_model_revision
+            {
+                let shared: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT o.id FROM vendor_models vm
+                       JOIN provider_offers o ON o.model_alias=vm.alias AND o.vendor_id=vm.vendor_id
+                       JOIN provider_offer_revisions r ON r.id=o.current_revision
+                       JOIN vendor_onboarding_job_probes p ON p.job_id=$1 AND p.vendor_id=$2
+                         AND p.vendor_revision=$3 AND p.model_alias=vm.alias AND p.upstream_model=vm.upstream_model
+                         AND p.probe_state='confirmed_verified'
+                     WHERE vm.alias=$4 AND vm.revision=$5 AND vm.vendor_id<>$2
+                       AND vm.enabled AND o.active AND o.provider_id=$6 AND r.currency=$7
+                       AND niu_vendor_serves_model($2,vm.alias)
+                       AND NOT EXISTS (SELECT FROM vendor_models owned WHERE owned.vendor_id=$2 AND owned.enabled)
+                     FOR SHARE OF vm,o",
+                ).bind(input.job_id).bind(input.vendor_id).bind(live_rev).bind(input.model_alias)
+                 .bind(revision).bind(provider_id).bind(input.currency).fetch_optional(&mut *tx).await?;
+                if let Some(offer_id) = shared {
+                    if will_resume_paused_vendor {
+                        sqlx::query("UPDATE vendors SET enabled=TRUE,updated_at=now() WHERE id=$1 AND revision=$2")
+                            .bind(input.vendor_id).bind(live_rev).execute(&mut *tx).await?;
+                        sqlx::query("UPDATE vendor_credential_metadata SET paused_at=NULL,active_vendor_revision=$2,
+                              last_verified_at=clock_timestamp(),last_verified_revision=$2,
+                              last_verification_status='verified',updated_at=clock_timestamp() WHERE vendor_id=$1")
+                            .bind(input.vendor_id).bind(live_rev).execute(&mut *tx).await?;
+                        sqlx::query(
+                            "INSERT INTO vendor_audit_events(vendor_id,model_alias,action,revision)
+                              VALUES($1,NULL,'vendor_resumed',$2)",
+                        )
+                        .bind(input.vendor_id)
+                        .bind(live_rev)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    let available: bool =
+                        sqlx::query_scalar("SELECT niu_supplier_model_route_available($1)")
+                            .bind(input.model_alias)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                    if !available {
+                        return Ok(OnboardingActivationOutcome::Held {
+                            reason: "existing_unpublished_or_private_offer",
+                        });
+                    }
+                    self.commit_route_write(tx).await?;
+                    return Ok(OnboardingActivationOutcome::Activated {
+                        offer_id: Some(offer_id),
+                        retail_status: "shared_route",
+                    });
+                }
+            }
             return Ok(OnboardingActivationOutcome::Held {
                 reason: "model_missing",
             });
@@ -4351,6 +4438,59 @@ impl Store {
         Ok((vendor, job))
     }
 
+    /// Lease the due price checks for this key only. A missing catalog entry
+    /// stays pending without scheduling another whole-catalog read every tick.
+    pub async fn due_credential_prices(
+        &self,
+        job_id: Uuid,
+        lease_owner: &str,
+        claim_generation: i64,
+        vendor_id: Uuid,
+        revision: i64,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        let rows = sqlx::query_as(
+            "WITH leased AS (
+                SELECT vendor_id FROM vendor_onboarding_jobs
+                WHERE id=$3 AND vendor_id=$1 AND expected_vendor_revision=$2
+                  AND lease_owner=$4 AND claim_generation=$5 AND status='running'
+                  AND lease_expires_at>clock_timestamp() AND NOT probe_budget_authorized
+                FOR SHARE
+             )
+             UPDATE vendor_model_readiness r SET next_check_at=clock_timestamp()+interval '15 minutes'
+             FROM leased
+             WHERE r.vendor_id=leased.vendor_id AND r.vendor_revision=$2 AND r.next_check_at <= clock_timestamp()
+               AND EXISTS (SELECT FROM vendors v WHERE v.id=$1 AND v.enabled AND v.revision=$2)
+             RETURNING r.upstream_model,r.model_alias",
+        )
+        .bind(vendor_id).bind(revision).bind(job_id).bind(lease_owner).bind(claim_generation)
+        .fetch_all(&mut *tx).await?;
+        crate::commit_tx(tx).await?;
+        Ok(rows)
+    }
+
+    /// Resolve the current readiness of one key on an already mapped route.
+    pub async fn credential_model_callable(
+        &self,
+        vendor_id: Uuid,
+        revision: i64,
+        alias: &str,
+        upstream: &str,
+    ) -> Result<bool, StoreError> {
+        let sql = format!("{LIVE_VENDOR_MODEL_READINESS_CTE}
+            SELECT EXISTS (SELECT 1 FROM live_vendor_model_readiness r
+              JOIN vendor_models vm ON vm.alias = r.model_alias AND vm.upstream_model = r.upstream_model
+              WHERE r.vendor_id=$1 AND r.vendor_revision=$2 AND r.model_alias=$3
+                AND r.upstream_model=$4 AND r.callable_ready)");
+        Ok(sqlx::query_scalar(&sql)
+            .bind(vendor_id)
+            .bind(revision)
+            .bind(alias)
+            .bind(upstream)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// Return all discovered model readiness candidates across non-retired credentials
     /// of a Provider at their current `vendors.revision`, clearly distinguishing
     /// discovered candidates awaiting pricing/verification from callable models.
@@ -4632,7 +4772,7 @@ impl Store {
                 SELECT 1 FROM vendor_models m
                 WHERE m.alias = $1
                   AND m.vendor_id <> $2
-                  AND NOT niu_vendor_serves_model($2, m.alias)
+                  AND NOT niu_vendor_matches_model_pool($2, m.alias)
              )",
         )
         .bind(canonical_alias)
@@ -4676,7 +4816,7 @@ impl Store {
                 SELECT 1 FROM vendor_models m
                 WHERE m.alias = $1
                   AND m.vendor_id <> $2
-                  AND NOT niu_vendor_serves_model($2, m.alias)
+                  AND NOT niu_vendor_matches_model_pool($2, m.alias)
              )",
         )
         .bind(&candidate)

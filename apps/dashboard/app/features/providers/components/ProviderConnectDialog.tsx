@@ -69,8 +69,8 @@ export default function ProviderConnectDialog({
   const { token, organization, refreshWorkspace, refreshModels } = useDashboardContext();
   const [name, setName] = useState(preset?.name ?? initialResult?.provider_name ?? '');
   const [keyAlias, setKeyAlias] = useState('');
-  const [base, setBase] = useState(preset?.apiBase ?? '');
-  const { probeCurrency, currencyNotice, capLabel, budgetFields } = useProbeBudget(base);
+  const [base, setBase] = useState(preset?.apiBase ?? initialResult?.vendor.api_base ?? '');
+  const { probeCurrency, reviewFirst, reviewNotice, capLabel, connectionBudget, resetBudget } = useProbeBudget(base);
   const [key, setKey] = useState('');
   const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
@@ -141,8 +141,8 @@ export default function ProviderConnectDialog({
     if (!preset || busy || result || !organization || uncertain) return;
     const trimmedKey = key.trim();
     if (!trimmedKey || !name.trim() || !base.trim()) return;
-    const probeAuthorized = mode !== 'discover_only';
-    const autoPublish = mode === 'verify_and_publish';
+    const probeAuthorized = !reviewFirst && mode !== 'discover_only';
+    const autoPublish = probeAuthorized && mode === 'verify_and_publish';
     if (probeAuthorized && resolvedCapNanos === null) {
       setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
       return;
@@ -195,11 +195,11 @@ export default function ProviderConnectDialog({
 
   function handleFormSubmit(event: FormEvent) {
     event.preventDefault();
-    void submitOnboarding('verify_and_publish');
+    void submitOnboarding(reviewFirst ? 'discover_only' : 'verify_and_publish');
   }
 
   async function continueVerification(publishAtCost: boolean) {
-    if (busy || !result?.vendor?.id || !token) return;
+    if (busy || reviewFirst || !result?.vendor?.id || !token) return;
     if (resolvedCapNanos === null) {
       setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
       return;
@@ -258,6 +258,8 @@ export default function ProviderConnectDialog({
     : result
       ? pollingActive
         ? t('Key saved. Checking models, official pricing, and availability…', '密钥已保存，正在后台检查模型、官方报价与可用性…')
+        : reviewFirst && (activeJob?.status === 'waiting_pricing' || activeJob?.status === 'waiting_verification')
+          ? t('Open Models & Costs, choose a model and confirm its settlement cost before verification.', '进入模型与成本，选择要启用的模型，确认结算成本后再验证。')
         : activeJob?.status === 'waiting_pricing'
           ? t('Review models and costs. Confirm missing purchase prices before enabling.', '已发现模型。请查看模型与成本，补充缺失的采购价后再启用。')
           : activeJob?.status === 'waiting_verification'
@@ -304,17 +306,12 @@ export default function ProviderConnectDialog({
                 <QwenTokenPlanKeyHint apiKey={key} apiBase={base} integrationOrPresetId={preset.id} />
               </div>
 
-              <div className="space-y-1.5 rounded-[var(--radius-panel)] border border-border/70 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-                <p>
-                  {format('Platform pays verification cost, up to {0} this run.', [capDisplay])}
-                </p>
-                {currencyNotice && <p>{currencyNotice}</p>}
-                <p>
-                  {t(
-                    'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Existing prices and access stay unchanged. Review models without a reliable quote separately.',
-                    '直连按厂商报价，其他渠道参考 OpenRouter。初始售价等于成本。已有售价和客户权限不变。没有可靠报价的模型等你确认。',
-                  )}
-                </p>
+              <div className="space-y-1.5 text-sm text-muted-foreground">
+                <p className="break-all">{t('Key destination', '密钥发送至')} · {base}</p>
+                {reviewFirst ? <p>{reviewNotice}</p> : <>
+                  <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
+                  <p>{t('New selling prices start at verified cost. Existing prices and customer access stay unchanged.', '通过验证后，按采购成本补齐缺失的售价。已有售价和客户权限不变。')}</p>
+                </>}
               </div>
 
               <details>
@@ -337,7 +334,8 @@ export default function ProviderConnectDialog({
                     </li>
                   </ul>
                   <div className="space-y-2">
-                    {budgetFields(busy,'currency')}
+                    {connectionBudget(busy, false)}
+                    {!reviewFirst && <>
                     <Label htmlFor="preset-probe-cap">{t(`Verification cost cap (${probeCurrency}, max 0.10)`, `本次验证上限（${probeCurrency}，最高 0.10）`)}</Label>
                     <Input
                       id="preset-probe-cap"
@@ -347,6 +345,7 @@ export default function ProviderConnectDialog({
                       disabled={busy}
                       placeholder="0.002"
                     />
+                    </>}
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="preset-alias">{t('Key label (optional)', '密钥别名（可选）')}</Label>
@@ -378,7 +377,7 @@ export default function ProviderConnectDialog({
                       required
                       maxLength={2048}
                       value={base}
-                      onChange={event => setBase(event.target.value)}
+                      onChange={event => { setBase(event.target.value); resetBudget(); }}
                       disabled={busy}
                     />
                   </div>
@@ -389,7 +388,7 @@ export default function ProviderConnectDialog({
                   </div>
                 </div>
               </details>
-          {!result && !uncertain && (
+          {!reviewFirst && !result && !uncertain && (
             <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
               <Button
                 type="button"
@@ -464,7 +463,7 @@ export default function ProviderConnectDialog({
                   )}
                   {(heldReasons.has('awaiting_platform_currency') || heldReasons.has('currency_mismatch')) && (
                     <p className="text-xs text-muted-foreground">
-                      {t('Configure a matching platform currency to publish customer selling prices for verified models.', '配置一致的平台结算币种后即可为已验证模型发布标准售价。')}
+                      {t('Review the settlement currency and cost in Models & Costs before publishing.', '发布前，请在模型与成本中确认结算币种和成本。')}
                     </p>
                   )}
                   {heldReasons.has('manual_retail_pending') && (
@@ -472,10 +471,11 @@ export default function ProviderConnectDialog({
                       {t('Select Publish price in Models and costs.', '请在模型与成本中选择“发布售价”。')}
                     </p>
                   )}
-                  {(activeJob.status === 'waiting_verification' || activeJob.status === 'failed') && (
+                  {reviewFirst && (activeJob.status === 'waiting_verification' || activeJob.status === 'failed') && connectionBudget(busy, false)}
+                  {!reviewFirst && (activeJob.status === 'waiting_verification' || activeJob.status === 'failed') && (
                     <div className="space-y-2.5 border-t border-border/60 pt-2.5">
                       <div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
-                        {budgetFields(busy,'currency')}
+                        {connectionBudget(busy, false)}
                         <Label htmlFor="retry-cap">{t('Verification limit (max 0.10)', '本次验证上限（最高 0.10）')}</Label>
                         <Input id="retry-cap" disabled={busy} inputMode="decimal" value={probeCapInput} onChange={event=>setProbeCapInput(event.target.value)}/>
                         <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
@@ -531,12 +531,13 @@ export default function ProviderConnectDialog({
             </Button>
             {!result ? (
               <Button type="submit" disabled={!canSubmitKey}>
-                {busy && pendingMode === 'verify_and_publish'
+                {busy
                   ? t('Connecting…')
+                  : reviewFirst ? t('Connect and review prices', '接入并核价')
                   : t('Connect & publish prices', '确认接入并发布售价')}
               </Button>
             ) : (
-              <Button asChild>
+              <Button variant={!reviewFirst && !result.deduplicated && (activeJob?.status === 'waiting_verification' || activeJob?.status === 'failed') ? 'outline' : 'default'} asChild>
                 <Link to={nextHref} onClick={onClose}>
                   {jobDone ? t('Review models and costs', '查看模型与成本') : t('Open Provider', '查看供应商')}
                 </Link>

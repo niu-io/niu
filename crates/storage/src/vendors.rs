@@ -969,7 +969,7 @@ impl Store {
                  WHERE NOT EXISTS( \
                      SELECT 1 FROM vendor_models existing \
                      WHERE existing.upstream_model=$3 \
-                       AND niu_vendor_serves_model($2, existing.alias) \
+                       AND niu_vendor_matches_model_pool($2, existing.alias) \
                  ) \
                  ON CONFLICT (alias) DO NOTHING",
             )
@@ -1281,6 +1281,18 @@ impl Store {
     pub async fn vendor_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
         let query =
             format!("SELECT {MODEL_COLUMNS} FROM vendor_models WHERE vendor_id=$1 ORDER BY alias");
+        Ok(sqlx::query_as::<_, VendorModelView>(&query)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Candidate mappings for an explicit verification. This lookup does not
+    /// authorize a key for inference.
+    pub async fn vendor_pool_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
+        let query = format!(
+            "SELECT {MODEL_COLUMNS} FROM vendor_models WHERE niu_vendor_matches_model_pool($1, alias) ORDER BY alias"
+        );
         Ok(sqlx::query_as::<_, VendorModelView>(&query)
             .bind(id)
             .fetch_all(&self.pool)
@@ -1696,6 +1708,7 @@ impl Store {
                       v.id = pr.vendor_id \
                       OR (\
                           pr.provider_id IS NOT NULL \
+                          AND niu_vendor_serves_model(v.id, pr.alias) \
                           AND v.adapter = pr.adapter \
                           AND rtrim(v.api_base, '/') = rtrim(pr.api_base, '/') \
                           AND EXISTS (\
