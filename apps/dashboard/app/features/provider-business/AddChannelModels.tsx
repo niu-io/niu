@@ -30,7 +30,7 @@ import {
   type ProviderConnection,
 } from '@/features/providers/api';
 
-import { requiresRequestPricing } from './upstream-pricing';
+import { requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
 
 type Price = ProviderPriceEvidence['prices'][number];
 
@@ -42,6 +42,42 @@ function perMillion(raw: unknown) {
   const units = BigInt(whole + part.slice(0, 6).padEnd(6, '0')).toString();
   const fraction = part.slice(6).replace(/0+$/, '');
   return fraction ? `${units}.${fraction}` : units;
+}
+
+function tokenPrices(p?: AdapterModelPrice) {
+  const priceFor = (meter: string) =>
+    perMillion(
+      p?.rates?.find(
+        r => r.meter === meter && r.currency === 'USD' && r.unit === 'token' &&
+          r.per_units === 1 && !r.condition,
+      )?.amount,
+    );
+  return { priceFor, input: priceFor('input_tokens'), output: priceFor('output_tokens') };
+}
+
+export function RequestQuote({price}: {price: AdapterModelPrice}) {
+  const {t} = useLocale();
+  const {input, output} = tokenPrices(price);
+  const fees = price.rates?.filter(rate =>
+    (rate.meter === 'requests' || rate.meter === 'request_fee') &&
+    (rate.unit === 'request' || rate.unit === 'song') &&
+    rate.per_units === 1 && (!rate.condition || rate.condition === 'paid_standard') &&
+    rate.currency === 'USD' && rate.amount && /^\d+(?:\.\d+)?$/.test(rate.amount) && /[1-9]/.test(rate.amount));
+  const fee = fees?.length === 1 ? fees[0] : undefined;
+  return (
+    <div className="space-y-1 text-sm">
+      <p className="font-medium">
+        {fee ? fee.unit === 'song'
+          ? t(`USD ${fee.amount} per song`, `每首歌曲 ${fee.amount} 美元`)
+          : t(`USD ${fee.amount} per request`, `每次请求 ${fee.amount} 美元`)
+          : t('Request fee requires review', '请求费待核实')}
+      </p>
+      {input && output && (input !== '0' || output !== '0') && (
+        <p>{t('USD per million tokens', '美元／百万 Token')} · {t('Input', '输入')} {input} · {t('Output', '输出')} {output}</p>
+      )}
+      <p className="text-xs text-muted-foreground">{t('Token pricing cannot settle this fee. Automatic publication is unavailable.', '仅按 Token 定价无法结算这笔费用，暂不支持自动发布。')}</p>
+    </div>
+  );
 }
 
 type Props = {
@@ -134,36 +170,8 @@ export function AddChannelModels({
     const model = available.find((m) => m.id === id);
     if (model && (model.public_text_price || model.openrouter_text_price)) return <PublicQuote model={model} />;
     const p = prices.get(id);
-    const priceFor = (meter: string) =>
-      perMillion(
-        p?.rates.find(
-          (r) =>
-            r.meter === meter &&
-            r.currency === 'USD' &&
-            r.unit === 'token' &&
-            r.per_units === 1 &&
-            !r.condition,
-        )?.amount,
-      );
-    const input = priceFor('input_tokens'),
-      output = priceFor('output_tokens');
-    if (p && requiresRequestPricing(p)) {
-      const fee = p.rates.find(rate => rate.meter === 'requests' && rate.unit === 'request' &&
-        rate.per_units === 1 && !rate.condition && rate.currency === 'USD')?.amount;
-      return (
-        <div className="space-y-1 text-sm">
-          <p className="font-medium">
-            {fee && /^\d+(?:\.\d+)?$/.test(fee) && /[1-9]/.test(fee)
-              ? t(`USD ${fee} per request`, `每次请求 ${fee} 美元`)
-              : t('Conditional request fee', '按条件收取请求费')}
-          </p>
-          {input && output && (input !== '0' || output !== '0') && (
-            <p>{t('USD per million tokens', '美元／百万 Token')} · {t('Input', '输入')} {input} · {t('Output', '输出')} {output}</p>
-          )}
-          <p>{t('Token rates alone cannot cover this fee. Automatic publication is unavailable.', '仅按 Token 定价无法结算请求费，暂不支持自动发布。')}</p>
-        </div>
-      );
-    }
+    if (p && requiresRequestPricing(p)) return <RequestQuote price={p} />;
+    const {priceFor, input, output} = tokenPrices(p);
     if (!p || !input || !output)
       return (
         <p className="text-xs text-muted-foreground">

@@ -341,6 +341,30 @@ pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
     Some(json!({"rates":rates,"source_rules":rules}))
 }
 
+// Only normalize the working copy. The source snapshot retains the exact
+// decimal. One nano per million tokens is 10^-15 currency units per token.
+fn ceil_router_token(value: &mut Value) -> Option<bool> {
+    let raw = value.as_str()?;
+    let Some((whole, fraction)) = raw.split_once('.') else {
+        return Some(false);
+    };
+    if fraction.len() <= 15 {
+        return Some(false);
+    }
+    if raw.len() > 64 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let extra = fraction.as_bytes()[15..].iter().any(|&b| b != b'0');
+    let n = decimal_amount_to_nanos_per_1m(&format!("{whole}.{}", &fraction[..15]), 1)?
+        .checked_add(i64::from(extra))?;
+    *value = json!(format!(
+        "{}.{:015}",
+        n / 1_000_000_000_000_000,
+        n % 1_000_000_000_000_000
+    ));
+    Some(extra)
+}
+
 pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
     let id = id.strip_prefix("models/").unwrap_or(id);
     let canonical = match id {
@@ -362,7 +386,7 @@ pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
     if matches.next().is_some() || canonical.ends_with(":batch") || canonical.ends_with(":free") {
         return None;
     }
-    let tiers = price["source_rules"]
+    let mut tiers = price["source_rules"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -382,8 +406,25 @@ pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
     {
         return None;
     }
+    let mut rounded = false;
+    for tier in &mut tiers {
+        for key in [
+            "prompt",
+            "completion",
+            "input_cache_read",
+            "input_cache_write",
+            "input_cache_write_1h",
+        ] {
+            if let Some(amount) = tier.get_mut(key).filter(|v| !v.is_null()) {
+                rounded |= ceil_router_token(amount)?;
+            }
+        }
+    }
     let mut hourly = None;
     for r in price["rates"].as_array_mut()? {
+        if r["unit"] == "token" && r["per_units"] == 1 {
+            rounded |= ceil_router_token(&mut r["amount"])?;
+        }
         if r["meter"] == "requests"
             && decimal_amount_to_nanos_per_1m(r["amount"].as_str()?, 1)? != 0
         {
@@ -399,7 +440,7 @@ pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
     if let Some(amount) = &hourly {
         price["rates"].as_array_mut()?.push(json!({"meter":"cache_write_input_tokens","currency":"USD","amount":amount,"per_units":1}));
     }
-    price["source_rules"] = json!({"source":doc["source"],"model":price["model"],"tiers":tiers,"write_ceiling":hourly.is_some(),"observed_at_ms":doc["observed_at_ms"]});
+    price["source_rules"] = json!({"source":doc["source"],"model":price["model"],"tiers":tiers,"nano_ceiling":rounded,"write_ceiling":hourly.is_some(),"observed_at_ms":doc["observed_at_ms"]});
     Some(price)
 }
 
@@ -490,6 +531,20 @@ mod tests {
         assert_eq!(price.prompt_rate_per_1m_nanos, 500_000_000);
         assert_eq!(price.context_tiers[0].minimum_input_tokens, "256001");
         assert_eq!(price.context_tiers[0].completion_rate, "6000000000");
+    }
+
+    #[test]
+    fn per_token_ceiling_is_less_than_one_nano_per_million() {
+        for (raw, result, changed) in [
+            ("0.0000000833333333333333", "0.000000083333334", true),
+            ("0.9999999999999999", "1.000000000000000", true),
+            ("0.012345678901234000", "0.012345678901234", false),
+        ] {
+            let mut amount = json!(raw);
+            assert_eq!(ceil_router_token(&mut amount), Some(changed));
+            assert_eq!(amount, result);
+        }
+        assert_eq!(ceil_router_token(&mut json!("0.000000000000000x")), None);
     }
 
     #[test]

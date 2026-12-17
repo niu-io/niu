@@ -105,3 +105,9 @@ When the platform currency is missing or differs from the channel currency, **Co
 ### Shared model routes
 
 A matching provider, protocol, endpoint and funding scope can make another key a candidate for an existing model. The gateway checks the exact upstream model, alias, credential revision, verified pricing and successful probe before sending requests to a sibling key. Pause impact counts eligible alternatives only. The route owner manages the shared offer. Open another key to confirm its own purchase terms and run a bounded verification without changing the owner's price. If the shared route is inactive, follow the owner link to activate it first.
+
+### Price precision and request charges
+
+OpenRouter token quotes retain the original decimal in the source snapshot. The working rate rounds up to the next billionth of a currency unit per million tokens when necessary. Models & Costs marks this rounding and shows the applicable cache and reasoning rates. A saved price still requires verification.
+
+A request or song charge remains visible after discovery. A zero token price does not cover this charge. The token editor cannot settle such purchases, so these entries stay in review without automatic publication.

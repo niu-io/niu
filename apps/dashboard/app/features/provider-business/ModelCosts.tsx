@@ -13,7 +13,8 @@ import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { AddChannelModels, PublicQuote } from './AddChannelModels';
+import { requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
+import { AddChannelModels, PublicQuote, RequestQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
 import { Link, useSearchParams } from 'react-router';
 import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
@@ -63,7 +64,7 @@ function meterLabel(k: Field, t: (en: string, zh: string) => string) {
   return Object.hasOwn(labels, k) ? labels[k] : t('Unknown billing item', '未识别的计费项');
 }
 type Rates = Partial<Record<Field, string | null>> & { minimum_input_tokens?: string };
-type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & {
+type Quote = Pick<AdapterModelPrice, 'rates' | 'unsupported_dimensions'> & Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & {
   settlement_quote?: { currency: string; rate: string };
   public_reference?: Quote;
   openrouter?: Quote;
@@ -74,7 +75,7 @@ type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & 
   context_tiers?: Rates[];
   activation_held_reason?: string;
   probe_skip_reason?: string;
-  source_rules?: { source?: string; snapshot_date?: string; model?: string; write_ceiling?: boolean };
+  source_rules?: { source?: string; snapshot_date?: string; model?: string; nano_ceiling?: boolean; write_ceiling?: boolean };
 };
 type Candidate = {
   configuredOnly?: boolean;
@@ -1425,6 +1426,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const rates = schedule(row);
               const cost = rates[0];
               const q = m.pricing_details;
+              const requestPrice = !cost && q && requiresRequestPricing(q) ? q : null;
               const currency = offer?.currency || q?.currency;
               const reference = q?.openrouter;
               const ref = schedule({
@@ -1465,6 +1467,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 ? m.configuredOnly
                   ? t('Callable model', '模型可调用')
                   : t('Ready', '可用')
+                : requestPrice
+                  ? t('Billed separately', '按次计费')
                 : m.unpricedImport
                   ? t('Imported · needs pricing', '已导入，待核价')
                   : paused
@@ -1493,7 +1497,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                                   ? ref
                                     ? t('Confirm the direct rate', '待确认直连报价')
                                     : t('No confirmed price', '缺少可靠报价')
-                                  : m.probe_status === 'skipped_no_budget' && recent?.lookup
+                                  : m.probe_status === 'skipped_no_budget' && cost && !q?.probe_skip_reason
                                     ? t('Price found · not verified', '已有报价，待验证')
                                     : m.probe_status === 'skipped_no_budget'
                                       ? t('Check verification limit or currency', '需核对验证限额或币种')
@@ -1560,7 +1564,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     )}
                   </div>
                   <div className="space-y-1 text-sm">
-                    {cost?.prompt_rate && cost.completion_rate && currency ? (
+                    {requestPrice ? <RequestQuote price={requestPrice} /> : cost?.prompt_rate && cost.completion_rate && currency ? (
                       <>
                         <p className="font-medium tabular-nums">
                           {money(cost.prompt_rate, currency)} / {money(cost.completion_rate, currency)}{' '}
@@ -1571,9 +1575,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                             ? t('Provider list price', '渠道公开报价')
                             : t('Purchase cost', '采购成本')}
                           {rates.length > 1 ? ` · ${rates.length}${t(' tiers', ' 档')}` : ''}
-                          {cost.cached_prompt_rate != null
-                            ? ` · ${t('Cache read ', '缓存读取 ')}${money(cost.cached_prompt_rate, currency)}`
-                            : ''}
+                          {fields.slice(2).map(k => cost[k] == null ? null : (
+                            <span key={k}> · {meterLabel(k, t)} {money(cost[k], currency)}</span>
+                          ))}
                         </p>
                       </>
                     ) : (
@@ -1626,6 +1630,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </p>
                     )}
                     <CostDifference costs={rates} model={m} currency={currency} />
+                    {source?.nano_ceiling && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('Rates rounded up to 9 decimal places per million tokens.', '每百万 Token 单价向上取整至小数点后 9 位。')}
+                      </p>
+                    )}
                     {source?.write_ceiling && (
                       <p className="text-xs text-muted-foreground">
                         {t('Cache writes use the 1-hour ceiling.', '缓存写入按 1 小时上限估算。')}
@@ -1672,7 +1681,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {t('Adjust cost', '调整成本')}
                       </Button>
                     )}
-                    {!m.callable_ready && (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
+                    {!requestPrice && !m.callable_ready && (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
                       (!m.operator_disabled || (offer && !offer.active)) &&
                       (offer && !offer.active ? (
                         <Button

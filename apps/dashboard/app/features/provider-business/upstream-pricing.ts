@@ -21,7 +21,7 @@ type AdapterRate = {
   unit?: string;
 };
 
-type AdapterModelPrice = {
+export type AdapterModelPrice = {
   model?: string;
   rates?: AdapterRate[];
   source_rules?: unknown;
@@ -30,8 +30,8 @@ type AdapterModelPrice = {
 
 export function requiresRequestPricing(price?: AdapterModelPrice) {
   const zero = (amount: unknown) => typeof amount === 'string' && /^0+(?:\.0+)?$/.test(amount);
-  return Boolean(price?.unsupported_dimensions?.includes('request') ||
-    price?.rates?.some(rate => rate.meter === 'requests' && !zero(rate.amount)) ||
+  return Boolean((Array.isArray(price?.unsupported_dimensions) && price.unsupported_dimensions.includes('request')) ||
+    (Array.isArray(price?.rates) && price.rates.some(rate => (rate?.meter === 'requests' || rate?.meter === 'request_fee') && !zero(rate.amount))) ||
     (Array.isArray(price?.source_rules) && price.source_rules.some(rule =>
       rule && Object.hasOwn(rule, 'request') && !zero(rule.request))));
 }
@@ -68,7 +68,7 @@ function parseDecimalParts(raw: string): { digits: bigint; scale: number } | nul
   }
 }
 
-/** Convert an upstream rate (amount per `perUnits` tokens) into exact nanounits per 1M tokens. */
+/** Convert an upstream rate (amount per `perUnits` tokens) into nanounits per 1M tokens, rounding fractional nanos up. */
 function rateToPer1MNanos(amount: string, perUnits: number): bigint | null {
   if (!Number.isSafeInteger(perUnits) || perUnits <= 0) return null;
   const parts = parseDecimalParts(amount);
@@ -77,7 +77,7 @@ function rateToPer1MNanos(amount: string, perUnits: number): bigint | null {
   const numerator = parts.digits * 1_000_000_000_000_000n;
   const denominator = BigInt(perUnits) * 10n ** BigInt(parts.scale);
   if (denominator <= 0n) return null;
-  const result = (numerator + denominator / 2n) / denominator;
+  const result = (numerator + denominator - 1n) / denominator;
   if (result < 0n || result > MAX_RATE_NANOS) return null;
   return result;
 }
