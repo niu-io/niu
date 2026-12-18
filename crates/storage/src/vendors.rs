@@ -2725,11 +2725,13 @@ fn apply_catalog_name(
         return Ok(false);
     }
     fn without_name(mut caps: Value) -> Value {
-        if let Some(catalog) = caps.get_mut("catalog").and_then(Value::as_object_mut) {
+        if let Some(fields) = caps.as_object_mut()
+            && let Some(catalog) = fields.get_mut("catalog").and_then(Value::as_object_mut)
+        {
             catalog.remove("name");
             catalog.remove("name_pinned");
             if catalog.is_empty() {
-                caps.as_object_mut().unwrap().remove("catalog");
+                fields.remove("catalog");
             }
         }
         caps
