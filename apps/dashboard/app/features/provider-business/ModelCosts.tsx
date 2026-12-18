@@ -1435,8 +1435,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       }
       setEditor(null);
       setView('all');
+      const label = keys.find(key => key.id === editor.connectionId)?.identity?.short_label;
       if (restored) changeQuery('');
-      else setQuery('');
+      else if (label) {
+        changeQuery('');
+        setRecent(null);
+        const next = new URLSearchParams({ scope: '1', key: label, model: input.alias });
+        if (params.get('from') === 'keys') next.set('from', 'keys');
+        setParams(next);
+      } else setQuery('');
       setExpanded(true);
       saved(editor.model && editor.model.upstream_model !== input.upstream_model
         ? t('Upstream model changed. Review the new price and verify availability.', '已更换实际型号。请核对新型号的报价并验证可用性。')
@@ -1943,7 +1950,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         variant="outline"
                         size="sm"
                         disabled={!!job}
-                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
+                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, callableId: row.callableId, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
                       >
                         {sourceOff ? t('Review disabled source', '查看停用来源') : t('Edit model', '编辑模型')}
                       </Button>

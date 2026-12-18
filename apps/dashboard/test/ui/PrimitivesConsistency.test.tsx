@@ -1257,7 +1257,11 @@ it('separates display names, upstream replacements and price review', () => {
   expect(form).toContain('The next upstream sync can replace this name.');
   expect(form).toContain('model.public_model_id || model.alias');
   expect(form).toContain('confirmedTarget !== upstreamModel.trim()');
-  expect(form).toContain('if (targetNeedsReview ||');
+  expect(form).toContain('if (unchanged || targetNeedsReview ||');
+  expect(form).toContain('disabled={disabled || unchanged || targetNeedsReview');
+  expect(form).toContain('chooseTarget(model.upstream_model)');
+  expect(form).toContain('originalCatalog.current = capabilities.catalog');
+  expect(form).toContain('callableId || model.public_model_id || model.alias');
   expect(form).toContain('priceAtRisk && <p role="alert"');
   const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
   expect(costs).toContain('input.upstream_model === editor.model.upstream_model');
