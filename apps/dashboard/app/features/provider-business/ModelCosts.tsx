@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
-import { isolationReason, publishedRoute, providerOffers, awaitingInitialPrice } from '@/features/providers/model-inventory';
+import { isolationReason, publishedModelId, publishedRoute, providerOffers, awaitingInitialPrice } from '@/features/providers/model-inventory';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
@@ -94,6 +94,7 @@ type Agreement = {
   terms_json: { term_kind: string }[];
 };
 type Row = {
+  callableId?: string;
   referenceOnly?: ProviderCatalogModel;
   model: Candidate;
   alsoDiscovered?: Row[];
@@ -1176,9 +1177,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         }
         // Purchase offers belong to the mapped route. A second key can have
         // its own discovery and agreement for the same alias.
+        const publishedIds = new Map(inventory?.entries.map(({ c, m }) => [
+          `${c.id}/${m.alias}`, publishedModelId(m, published),
+        ]));
         const owner = new Map(inventory?.entries.map(({ c, m }) => [m.alias, c.id]));
         const next: Row[] = result.discovered_candidates.map((model) => ({
           model,
+          callableId: publishedIds.get(`${model.vendor_id}/${model.model_alias}`),
           offer: owner.get(model.model_alias) === model.vendor_id ? offers.get(model.model_alias) : undefined,
           editableRevision: result.data.find(
             (a) =>
@@ -1207,6 +1212,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             const isolated = !!m.upstream_isolated || !!offer?.upstream_isolated;
             const unpricedImport = awaitingInitialPrice(c, m, !!offer);
             next.push({
+              callableId: publishedIds.get(`${c.id}/${m.alias}`),
               model: {
                 configuredOnly: true,
                 unpricedImport,
@@ -1926,7 +1932,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     {m.callable_ready && (
                       <Button asChild size="sm" variant="outline">
                         <Link
-                          to={`${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(mapping?.m.public_model_id || m.upstream_model)}`}
+                          to={`${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(row.callableId || mapping?.m.public_model_id || m.upstream_model)}`}
                         >
                           {t('Try in workspace', '在工作空间试用')}
                         </Link>

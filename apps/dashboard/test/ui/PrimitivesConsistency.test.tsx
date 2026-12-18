@@ -1077,7 +1077,10 @@ it('uses the same legacy route evidence across model surfaces and separates quot
   }
   const inventory = readFileSync(resolve('app/features/providers/model-inventory.ts'), 'utf8');
   expect(inventory).toContain('model.available === true');
-  expect(inventory).toContain('publicIds?.includes(model.public_model_id || model.alias)');
+  expect(inventory).toContain('publicIds?.includes(model.public_model_id)');
+  expect(inventory).toContain('publicIds?.includes(model.alias) ? model.alias : undefined');
+  expect(inventory).toContain('publishedModelId(model, publicIds)');
+  expect(readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8')).toContain('encodeURIComponent(row.callableId ||');
   const add = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
   expect(add).toContain('min_prompt_tokens');
   expect(add).toContain('perMillion');

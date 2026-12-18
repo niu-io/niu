@@ -14,7 +14,7 @@ import { fetchAllStandardTextPrices, type RetailLookup } from '@/features/retail
 import { decimal, fields, meterLabel, RateDifference, type Rates } from './RateDifference';
 import { ChannelQuote } from './AddChannelModels';
 import type { ProviderCatalogModel, ProviderModel } from '@/features/providers/api';
-import { awaitingInitialPrice, comparisonCatalog, isolationReason, inventory, publishedRoute, type Inventory } from '@/features/providers/model-inventory';
+import { awaitingInitialPrice, comparisonCatalog, isolationReason, inventory, publishedModelId, publishedRoute, type Inventory } from '@/features/providers/model-inventory';
 
 function ConfiguredPrice({ offer, sale, loading, failed }: {
   offer?: ProviderOffer; sale?: RetailPriceRecord; loading: boolean; failed: boolean;
@@ -165,7 +165,7 @@ export default function ModelDirectory() {
     const list: { id: string; name: string; model?: ProviderModel; candidate?: ProviderCatalogModel }[] = [];
     for (const model of models ?? []) {
       if (matches(model.alias, model.public_model_id, model.upstream_model, provider?.name, model.capabilities.catalog?.name, listed.get(model.upstream_model)?.name))
-        list.push({ id: model.upstream_model, name: model.public_model_id || model.alias, model });
+        list.push({ id: model.upstream_model, name: publishedModelId(model, publicIds) || model.public_model_id || model.alias, model });
     }
     for (const m of catalog ?? []) {
       if (!known.has(m.id) && matches(m.name, m.id, provider?.name)) {
