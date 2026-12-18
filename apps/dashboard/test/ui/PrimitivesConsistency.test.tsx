@@ -1254,7 +1254,8 @@ it('targets a unique pending provider replacement without granting authority fro
 it('separates display names, upstream replacements and price review', () => {
   const form = readFileSync(resolve('app/features/providers/components/ModelMappingForm.tsx'), 'utf8');
   expect(form).toContain('id="model-display-name"');
-  expect(form).toContain('The next upstream sync can replace this name.');
+  expect(form).toContain('withoutName(capabilities) === withoutName(model.capabilities)');
+  expect(form).toContain('!nameOnly && (changingTarget || capabilitiesChanged)');
   expect(form).toContain('model.public_model_id || model.alias');
   expect(form).toContain('confirmedTarget !== upstreamModel.trim()');
   expect(form).toContain('if (unchanged || targetNeedsReview ||');

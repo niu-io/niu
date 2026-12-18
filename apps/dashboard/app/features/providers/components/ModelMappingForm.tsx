@@ -73,9 +73,10 @@ export type NativeProtocolQualificationResponse = {
   capabilities: Partial<ModelCapabilities>;
 };
 
-export default function ModelMappingForm({ apiBase, callableId, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+export default function ModelMappingForm({ apiBase, callableId, renameDraft, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
   apiBase?: string;
   callableId?: string;
+  renameDraft?: string;
   impactToken?: string;
   activeOffer?: boolean;
   connectionField?: ReactNode;
@@ -93,7 +94,7 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
   onCancel: () => void;
   onRetryCatalog?: () => void;
   onQualifyProtocols?: (limit:ProbeLimit) => Promise<NativeProtocolQualificationResponse>;
-  onSave: (input: ModelWrite) => Promise<void>;
+  onSave: (input: ModelWrite, nameOnly?: boolean) => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const personal = accessScope === 'personal'
@@ -108,7 +109,7 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
   const [stopConfirmed,setStopConfirmed]=useState(false);
-  const [enabled, setEnabled] = useState(model?.configured_enabled ?? model?.enabled ?? true);
+  const [enabled, setEnabled] = useState(model?.enabled ?? true);
   const [capabilities, setCapabilities] = useState<ModelCapabilities>(() =>
     model?.capabilities ?? defaultCapabilitiesForAdapter(adapter),
   );
@@ -142,14 +143,17 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
     setConfirmedTarget('');
     setUpstreamModel(model?.upstream_model ?? '');
     setPublicCatalog(model?.public_catalog ?? internalShared);
-    setEnabled(model?.configured_enabled ?? model?.enabled ?? true);
+    setEnabled(model?.enabled ?? true);
     // Adding absent capability flags changes qualification even on a route-only edit.
-    setCapabilities(model?.capabilities ?? defaultCapabilitiesForAdapter(adapter));
+    const current = model?.capabilities ?? defaultCapabilitiesForAdapter(adapter);
+    setCapabilities(renameDraft === undefined ? current : {
+      ...current, catalog: { ...current.catalog, name: renameDraft || null },
+    });
     setCatalogQuery('');
     setCatalogOpen(false);
     setProtocolResult(null);
     setProtocolError('');
-  }, [model?.alias, model?.revision, internalShared, adapter]);
+  }, [model?.alias, model?.revision, internalShared, adapter, renameDraft]);
 
   async function runProtocolQualification() {
     if (!onQualifyProtocols || qualifyingProtocols) return;
@@ -246,10 +250,18 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
   const changingTarget = !!model && upstreamModel.trim() !== model.upstream_model;
   const capabilitiesChanged = !!model && JSON.stringify(capabilities) !== JSON.stringify(model.capabilities);
   const unchanged = !!model && !changingTarget && !capabilitiesChanged && alias.trim() === model.alias &&
-    publicCatalog === model.public_catalog && enabled === (model.configured_enabled ?? model.enabled);
-  const priceAtRisk = model && activeOffer && enabled && (changingTarget || capabilitiesChanged);
+    publicCatalog === model.public_catalog && enabled === model.enabled;
+  function withoutName(value: ModelCapabilities) {
+    const {catalog, ...rest} = value;
+    const {name: _name, name_pinned: _pin, ...metadata} = catalog ?? {};
+    return JSON.stringify([rest, metadata]);
+  }
+  const nameOnly = model && !changingTarget && enabled === model.enabled && publicCatalog === model.public_catalog &&
+    capabilities.catalog?.name !== model.capabilities.catalog?.name &&
+    withoutName(capabilities) === withoutName(model.capabilities);
+  const priceAtRisk = model && activeOffer && enabled && !nameOnly && (changingTarget || capabilitiesChanged);
   const targetNeedsReview = changingTarget && confirmedTarget !== upstreamModel.trim();
-  const stopping=Boolean(model && (model.configured_enabled??model.enabled) && !enabled);
+  const stopping = Boolean(model?.enabled && !enabled);
   const [impact,setImpact]=useState<ReturnType<typeof alternateSources>|null>(null);
   useEffect(()=>{
     setImpact(null);
@@ -277,7 +289,7 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
       capabilities: capabilities.video_schema ? { ...capabilities, video_schema: { ...capabilities.video_schema, ...(capabilities.video_schema.model_alias !== alias.trim() || capabilities.video_schema.upstream_model !== upstreamModel.trim() ? {revision:crypto.randomUUID()} : {}), model_alias: alias.trim(), upstream_model: upstreamModel.trim() } } : capabilities,
       ...(model ? {} : { pricing: null }),
       expected_revision: model?.revision ?? null,
-    });
+    }, !!nameOnly);
   }
 
   const outputs = capabilities.catalog?.output_modalities;
@@ -286,6 +298,13 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
   return <><form hidden={withinModal && videoEditing} className={withinModal && videoEditing ? "hidden" : "flex min-h-0 flex-col gap-4"} onSubmit={event => void submit(event).catch(reason => setSaveError(reason instanceof Error ? reason.message : 'Unable to save this model route.'))}>
     <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
     {saveError && <p role="alert" className="error-text">{uiT(saveError)}</p>}
+    {renameDraft !== undefined && model && (
+      <p className="break-all text-sm" role="status">
+        {uiT('This model changed. Your draft is here. Review the latest name before saving again.',
+          '模型资料已更新，已保留你输入的名称。请核对当前名称后再保存。')}
+        {' '}{uiT('Current name', '当前名称')} · {model.capabilities.catalog?.name || model.upstream_model}
+      </p>
+    )}
     {connectionField}
     <div className={model ? "grid" : "model-form-fields"}>
       <div className="min-w-0 space-y-2">
@@ -361,11 +380,11 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
             return { ...current, catalog: { ...current.catalog, name: name || null } };
           });
         }} />
-      <p className="break-all text-xs text-muted-foreground">{uiT('The next upstream sync can replace this name. The API model ID stays the same.', '上游目录同步时可能覆盖此名称。调用时仍使用原模型 ID。')}</p>
+      <p className="break-all text-xs text-muted-foreground">{uiT('Renaming keeps the model ID and price. Clear the name to follow the upstream catalog on the next sync.', '只改名称不影响调用和价格。清空后，下次同步将使用上游名称。')}</p>
       <p className="break-all font-mono text-xs">{callableId || model.public_model_id || model.alias}</p>
     </div>}
     {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
-      {uiT('Saving may pause this price, even for a name change. New calls through this source can stop until you confirm the price again.', '保存可能会暂停这项报价，改名也会触发。暂停后，此来源将停止接收新请求，直到你重新确认报价。')}
+      {uiT('Changing the upstream model or its capabilities can pause this price until you review it.', '更换实际型号或修改模型能力可能暂停报价。核对并重新启用前，此来源可能无法接收新请求。')}
     </p>}
     <div className="model-route-switches">
       <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => {setEnabled(value === true);setStopConfirmed(false)}} /><span><strong>{uiT("Use this source", "启用此来源")}</strong><small>{uiT("Turn off to stop new calls through this key for this model.", "关闭后，此模型不再通过这把密钥接收新请求。")}</small></span></Label>
@@ -472,7 +491,7 @@ export default function ModelMappingForm({ apiBase, callableId, impactToken, act
     </div>
     <DialogFooter className="shrink-0">
         <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{uiT("Cancel")}</Button>
-        <Button type="submit" disabled={disabled || unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
+        <Button type="submit" disabled={disabled || unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : nameOnly ? uiT("Save name", "保存名称") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
     </DialogFooter>
   </form>
   {videoEditing && <VideoSchemaEditor inline={withinModal} modelAlias={alias.trim()} upstreamModel={upstreamModel.trim()} schema={capabilities.video_schema} onClose={() => setVideoEditing(false)} onApply={schema => { setCapabilities(current => { const next = {...current}; if (schema) next.video_schema = schema; else delete next.video_schema; return next; }); setVideoEditing(false); }} />}

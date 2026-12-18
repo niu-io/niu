@@ -21,6 +21,7 @@ export type ModelEditorTarget = {
   initialAlias?: string;
   activeOfferId?: string;
   callableId?: string;
+  renameDraft?: string;
 };
 
 export function ProviderModelEditorDialog({
@@ -45,7 +46,7 @@ export function ProviderModelEditorDialog({
   inline?: boolean;
   onChangeConnection: (connectionId: string) => void;
   onClose: () => void;
-  onSave: (input: ModelWrite) => Promise<void>;
+  onSave: (input: ModelWrite, nameOnly?: boolean) => Promise<void>;
   onProtocolsQualified?: () => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
@@ -131,7 +132,7 @@ export function ProviderModelEditorDialog({
           <h3 className="text-base font-semibold">{editor.model ? uiF('Edit {0}', [editor.model.alias]) : uiT('Add model')}</h3>
           <p className="text-sm text-muted-foreground">{editor.model ? uiF('API key: {0}', [selectedConnection.name || uiT('Unnamed API key')]) : uiT('Choose a saved API key and upstream model.', '选择 API 密钥和上游模型。')}</p>
         </div>
-        <ModelMappingForm callableId={editor.callableId} apiBase={selectedConnection.api_base} impactToken={token} activeOffer={Boolean(editor.activeOfferId)}
+        <ModelMappingForm renameDraft={editor.renameDraft} callableId={editor.callableId} apiBase={selectedConnection.api_base} impactToken={token} activeOffer={Boolean(editor.activeOfferId)}
           key={`${selectedConnection.id}:${editor.model?.alias ?? 'new'}`}
           connectionField={!editor.model && <div className="grid gap-2"><Label htmlFor="mapping-connection">{uiT('Provider API key')}</Label>
               <DropdownMenu>
@@ -188,7 +189,7 @@ export function ProviderModelEditorDialog({
           <DialogDescription>{editor?.model ? uiF('API key: {0}', [selectedConnection?.name || uiT('Unnamed API key')]) : uiT('Choose a saved API key and upstream model.', '选择 API 密钥和上游模型。')}</DialogDescription>
         </DialogHeader>
         {editor && selectedConnection && (
-            <ModelMappingForm callableId={editor.callableId} apiBase={selectedConnection.api_base} impactToken={token} activeOffer={Boolean(editor.activeOfferId)}
+            <ModelMappingForm renameDraft={editor.renameDraft} callableId={editor.callableId} apiBase={selectedConnection.api_base} impactToken={token} activeOffer={Boolean(editor.activeOfferId)}
               key={`${selectedConnection.id}:${editor.model?.alias ?? 'new'}`}
               connectionField={!editor.model && <div className="grid gap-2"><Label htmlFor="mapping-connection">{uiT('Provider API key')}</Label>
                   <DropdownMenu>

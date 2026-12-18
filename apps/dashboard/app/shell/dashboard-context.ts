@@ -1,7 +1,7 @@
 import { useOutletContext } from 'react-router';
 import type { FormEvent } from 'react';
 
-export type CatalogMetadata = { name?: string | null; description?: string | null; context_length?: number | null; max_completion_tokens?: number | null; input_modalities?: string[]; output_modalities?: string[]; supported_parameters?: string[] };
+export type CatalogMetadata = { readonly name_pinned?: boolean; name?: string | null; description?: string | null; context_length?: number | null; max_completion_tokens?: number | null; input_modalities?: string[]; output_modalities?: string[]; supported_parameters?: string[] };
 export type CustomerTokenRates = {
   prompt_rate: string;
   completion_rate: string;

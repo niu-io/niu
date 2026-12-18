@@ -33259,7 +33259,7 @@ HTTP 401: Invalid or expired administrative credential.
 
 `POST /api/v1/admin/providers/connections/{id}/catalog`
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 Implementation: `implemented`. Operation: `refreshProviderCatalogMetadata`.
 
@@ -54804,6 +54804,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ],
       "maxLength": 300
+    },
+    "name_pinned": {
+      "type": "boolean",
+      "readOnly": true,
+      "description": "On administrator mappings, an edited name is retained across upstream catalog syncs. Clear the name to follow the upstream name again. The server derives this flag."
     },
     "description": {
       "type": [
