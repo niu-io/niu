@@ -434,3 +434,5 @@ For an imported model, a completed catalog lookup must lead directly to review o
 Before replacing a Provider key, show current model coverage and backup availability for the selected key revision. Identify the interruption risk again when rates would pause. After switching, separate prices paused by that replacement from unrelated discoveries and earlier pauses. A review link may open the matching paused offer, never authorize it. Recheck the credential, alias, offer and saved revision before resuming a corrected price.
 
 For a healthy legacy route, resolve its exact callable catalog ID consistently in Provider search, model status and workspace trial links. Prefer the configured public ID when listed, then the exact published channel alias. Do not infer availability from display names, upstream names or similar versions.
+
+Model editing must preserve the selected key and model through save and review. Show the exact published ID when available. Let administrators return to the original upstream model without replacing its draft name or metadata. Disable unchanged saves in the form and in its submit handler.

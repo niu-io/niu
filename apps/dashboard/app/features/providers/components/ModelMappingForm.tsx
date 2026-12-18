@@ -73,8 +73,9 @@ export type NativeProtocolQualificationResponse = {
   capabilities: Partial<ModelCapabilities>;
 };
 
-export default function ModelMappingForm({ apiBase, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+export default function ModelMappingForm({ apiBase, callableId, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
   apiBase?: string;
+  callableId?: string;
   impactToken?: string;
   activeOffer?: boolean;
   connectionField?: ReactNode;
@@ -111,6 +112,7 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
   const [capabilities, setCapabilities] = useState<ModelCapabilities>(() =>
     model?.capabilities ?? defaultCapabilitiesForAdapter(adapter),
   );
+  const originalCatalog = useRef(model?.capabilities.catalog);
   const [catalogQuery, setCatalogQuery] = useState('');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const catalogSearch = useRef<HTMLInputElement>(null);
@@ -135,6 +137,7 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
     .slice(0, 12);
 
   useEffect(() => {
+    originalCatalog.current = model?.capabilities.catalog;
     setAlias(model?.alias ?? initialAlias);
     setConfirmedTarget('');
     setUpstreamModel(model?.upstream_model ?? '');
@@ -169,16 +172,19 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
     }
   }
 
-  function chooseProviderModel(item: ProviderCatalogModel) {
+  function chooseTarget(id: string, item?: ProviderCatalogModel) {
+    if (model && upstreamModel === model.upstream_model) originalCatalog.current = capabilities.catalog;
+    const catalogEntry = model && id === model.upstream_model ? originalCatalog.current : item?.catalog;
     setConfirmedTarget('');
-    setUpstreamModel(item.id);
-    setCapabilities(current =>
-      model
-        ? { ...current, catalog: item.catalog }
-        : { ...defaultCapabilitiesForAdapter(adapter, item.id, item.catalog), catalog: item.catalog },
-    );
-    suggestAlias(item.id);
-    setCatalogQuery(item.name);
+    setUpstreamModel(id);
+    setCapabilities(current => {
+      const next = model ? { ...current } : defaultCapabilitiesForAdapter(adapter, id, catalogEntry);
+      if (catalogEntry !== undefined) next.catalog = catalogEntry;
+      else delete next.catalog;
+      return next;
+    });
+    suggestAlias(id);
+    setCatalogQuery(item?.name ?? id);
     setCatalogOpen(false);
   }
 
@@ -238,7 +244,10 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
   }
 
   const changingTarget = !!model && upstreamModel.trim() !== model.upstream_model;
-  const priceAtRisk = model && activeOffer && enabled && (changingTarget || JSON.stringify(capabilities) !== JSON.stringify(model.capabilities));
+  const capabilitiesChanged = !!model && JSON.stringify(capabilities) !== JSON.stringify(model.capabilities);
+  const unchanged = !!model && !changingTarget && !capabilitiesChanged && alias.trim() === model.alias &&
+    publicCatalog === model.public_catalog && enabled === (model.configured_enabled ?? model.enabled);
+  const priceAtRisk = model && activeOffer && enabled && (changingTarget || capabilitiesChanged);
   const targetNeedsReview = changingTarget && confirmedTarget !== upstreamModel.trim();
   const stopping=Boolean(model && (model.configured_enabled??model.enabled) && !enabled);
   const [impact,setImpact]=useState<ReturnType<typeof alternateSources>|null>(null);
@@ -254,7 +263,7 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
   },[stopping,model,personal,impactToken]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (targetNeedsReview || (stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
+    if (unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
     if (model && capabilities.catalog?.name && !capabilities.catalog.name.trim()) {
       setSaveError(uiT('Enter a name or clear the field to use the model ID.', '请输入显示名称，或清空后使用模型 ID。'));
       return;
@@ -303,7 +312,7 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
                 }
               }} placeholder={catalogLoading ? uiT("Loading provider models…") : uiT("Search models or enter an ID")} />
             </div>
-            <DropdownMenuRadioGroup className="max-h-64 overflow-y-auto" value={upstreamModel} onValueChange={id => { const item = catalog.find(item => item.id === id); if (item) chooseProviderModel(item); }}>
+            <DropdownMenuRadioGroup className="max-h-64 overflow-y-auto" value={upstreamModel} onValueChange={id => { const item = catalog.find(item => item.id === id); if (item) chooseTarget(id, item); }}>
               {visibleCatalog.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>
                 <ProviderLogo provider={modelIdentity({ id: item.id, catalog: item.catalog ?? { name: item.name } })} size="small" />
                 <span className="min-w-0"><strong className="block truncate">{item.name}</strong><small className="block truncate text-muted-foreground">{item.id}</small></span>
@@ -312,11 +321,7 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
             {catalogQuery.trim() && !catalog.some(item => item.id === catalogQuery.trim()) && <>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => {
-                setConfirmedTarget('');
-                setUpstreamModel(catalogQuery.trim());
-                suggestAlias(catalogQuery.trim());
-                setCapabilities(current => ({ ...current, catalog: undefined }));
-                setCatalogOpen(false);
+                chooseTarget(catalogQuery.trim());
               }}><span className="min-w-0 truncate">{uiT("Use model ID “")}{catalogQuery.trim()}”</span></DropdownMenuItem>
             </>}
             {visibleCatalog.length === 0 && <p role="status" className="p-2 text-sm text-muted-foreground">{catalogLoading ? uiT("Loading provider models…") : catalogError ? uiT("Catalog unavailable. Enter a model ID above.") : uiT("No matching models. You can enter a model ID above.")}</p>}
@@ -334,6 +339,9 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
       <p>{uiT('Current model', '当前型号')} · {model.upstream_model}</p>
       <p>{uiT('New model', '新型号')} · {upstreamModel}</p>
       <p>{uiT('Callers keep the same model ID. Check the new model’s cost and capabilities before using it. To keep both versions, add a separate model.', '调用方仍使用原模型 ID。请核对新型号的成本和能力。如需保留两个版本，请另行添加模型。')}</p>
+      <Button variant="outline" size="sm" type="button" disabled={disabled} onClick={() => chooseTarget(model.upstream_model)}>
+        {uiT('Keep original model', '保留原型号')}
+      </Button>
       <Label><Checkbox checked={!targetNeedsReview} disabled={disabled} onCheckedChange={v => setConfirmedTarget(v === true ? upstreamModel.trim() : '')} />
         {uiT('Replace the model for this source', '确认更换此来源的实际型号')}
       </Label>
@@ -343,10 +351,18 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
       <Input id="model-display-name" disabled={disabled} maxLength={120} value={capabilities.catalog?.name ?? ''}
         placeholder={upstreamModel} onChange={event => {
           const name = event.target.value;
-          setCapabilities(current => ({ ...current, catalog: { ...current.catalog, name: name || null } }));
+          setCapabilities(current => {
+            if (!name && !model.capabilities.catalog?.name && !changingTarget) {
+              const next = { ...current };
+              if (model.capabilities.catalog) next.catalog = model.capabilities.catalog;
+              else delete next.catalog;
+              return next;
+            }
+            return { ...current, catalog: { ...current.catalog, name: name || null } };
+          });
         }} />
       <p className="break-all text-xs text-muted-foreground">{uiT('The next upstream sync can replace this name. The API model ID stays the same.', '上游目录同步时可能覆盖此名称。调用时仍使用原模型 ID。')}</p>
-      <p className="break-all font-mono text-xs">{model.public_model_id || model.alias}</p>
+      <p className="break-all font-mono text-xs">{callableId || model.public_model_id || model.alias}</p>
     </div>}
     {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
       {uiT('Saving may pause this price, even for a name change. New calls through this source can stop until you confirm the price again.', '保存可能会暂停这项报价，改名也会触发。暂停后，此来源将停止接收新请求，直到你重新确认报价。')}
@@ -456,7 +472,7 @@ export default function ModelMappingForm({ apiBase, impactToken, activeOffer, co
     </div>
     <DialogFooter className="shrink-0">
         <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{uiT("Cancel")}</Button>
-        <Button type="submit" disabled={disabled || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
+        <Button type="submit" disabled={disabled || unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
     </DialogFooter>
   </form>
   {videoEditing && <VideoSchemaEditor inline={withinModal} modelAlias={alias.trim()} upstreamModel={upstreamModel.trim()} schema={capabilities.video_schema} onClose={() => setVideoEditing(false)} onApply={schema => { setCapabilities(current => { const next = {...current}; if (schema) next.video_schema = schema; else delete next.video_schema; return next; }); setVideoEditing(false); }} />}
