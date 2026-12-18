@@ -1356,8 +1356,16 @@ impl Store {
     pub async fn upsert_vendor_model(
         &self,
         vendor_id: Uuid,
-        input: VendorModelInput,
+        mut input: VendorModelInput,
     ) -> Result<VendorModelView, StoreError> {
+        // The marker is derived from the locked mapping, never from a client flag.
+        if let Some(catalog) = input
+            .capabilities
+            .get_mut("catalog")
+            .and_then(Value::as_object_mut)
+        {
+            catalog.remove("name_pinned");
+        }
         validate_model(&input)?;
         let mut transaction = self.begin_route_write().await?;
         // Serialize the ownership check with personal-owner assignment, including
@@ -1398,23 +1406,27 @@ impl Store {
                 (model, "vendor_model_created")
             }
             Some(expected_revision) => {
-                let previous: Option<(String, Value, Option<Value>)> = sqlx::query_as(
-                    "SELECT upstream_model, capabilities, pricing \
-                     FROM vendor_models \
-                     WHERE alias=$1 AND vendor_id=$2 AND revision=$3 FOR UPDATE",
-                )
+                let previous = sqlx::query_as::<_, VendorModelView>(&format!(
+                    "SELECT {MODEL_COLUMNS} FROM vendor_models WHERE alias=$1 AND vendor_id=$2 AND revision=$3 FOR UPDATE"
+                ))
                 .bind(&input.alias)
                 .bind(vendor_id)
                 .bind(expected_revision)
                 .fetch_optional(&mut *transaction)
-                .await?;
-                let Some((prev_upstream, prev_caps, prev_pricing)) = previous else {
-                    return Err(StoreError::Conflict);
-                };
-                if prev_upstream == input.upstream_model
-                    && prev_pricing == input.pricing
+                .await?
+                .ok_or(StoreError::Conflict)?;
+                let name_only = apply_catalog_name(&previous, &mut input)?;
+                if name_only {
+                    // Reuse the descriptive refresh guard only for an exact name edit.
+                    sqlx::query(
+                        "SELECT set_config('niu.capability_backfill', 'catalog_refresh', true)",
+                    )
+                    .execute(&mut *transaction)
+                    .await?;
+                } else if previous.upstream_model == input.upstream_model
+                    && previous.pricing == input.pricing
                     && only_native_text_protocol_capabilities_changed(
-                        &prev_caps,
+                        &previous.capabilities,
                         &input.capabilities,
                     )
                 {
@@ -2687,6 +2699,44 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
+// An explicit rename belongs to this mapping and upstream. Clearing the name
+// releases it to catalog sync. All other catalog fields continue to refresh.
+fn apply_catalog_name(
+    previous: &VendorModelView,
+    input: &mut VendorModelInput,
+) -> Result<bool, StoreError> {
+    if previous.upstream_model != input.upstream_model {
+        return Ok(false);
+    }
+    let old = &previous.capabilities;
+    let changed = old["catalog"]["name"] != input.capabilities["catalog"]["name"];
+    if (changed || old["catalog"]["name_pinned"] == true)
+        && let Some(name) = input.capabilities["catalog"]["name"].as_str()
+        && !name.is_empty()
+    {
+        input.capabilities["catalog"]["name_pinned"] = Value::Bool(true);
+        validate_model(input)?;
+    }
+    if !changed
+        || previous.enabled != input.enabled
+        || previous.public_catalog != input.public_catalog
+        || previous.pricing != input.pricing
+    {
+        return Ok(false);
+    }
+    fn without_name(mut caps: Value) -> Value {
+        if let Some(catalog) = caps.get_mut("catalog").and_then(Value::as_object_mut) {
+            catalog.remove("name");
+            catalog.remove("name_pinned");
+            if catalog.is_empty() {
+                caps.as_object_mut().unwrap().remove("catalog");
+            }
+        }
+        caps
+    }
+    Ok(without_name(old.clone()) == without_name(input.capabilities.clone()))
+}
+
 fn validate_model(input: &VendorModelInput) -> Result<(), StoreError> {
     validate_text(&input.alias, 200)?;
     validate_text(&input.upstream_model, 200)?;
@@ -2857,37 +2907,41 @@ impl Store {
             .execute(&mut *tx)
             .await?;
 
-        let updated = if entries.is_empty() {
-            0
-        } else if !has_duplicates {
-            let mut upstreams = Vec::with_capacity(entries.len());
-            let mut metadatas = Vec::with_capacity(entries.len());
-            for (upstream, metadata) in entries {
-                upstreams.push(upstream);
-                metadatas.push(metadata);
-            }
-            sqlx::query(
-                "UPDATE vendor_models m \
-                 SET capabilities=jsonb_set(m.capabilities, '{catalog}', u.metadata), \
-                     revision=m.revision+1 \
-                 FROM UNNEST($2::text[], $3::jsonb[]) AS u(upstream, metadata) \
-                 WHERE m.vendor_id=$1 AND m.upstream_model=u.upstream \
-                   AND m.capabilities->'catalog' IS DISTINCT FROM u.metadata",
+        // Apply the override per alias. Two aliases for one upstream may have
+        // different operator names. Compare the merged result for idempotence.
+        let batch_size = if has_duplicates {
+            1
+        } else {
+            entries.len().max(1)
+        };
+        let mut updated = 0;
+        for batch in entries.chunks(batch_size) {
+            let (upstreams, metadatas): (Vec<_>, Vec<_>) =
+                batch.iter().map(|(id, data)| (id, data)).unzip();
+            updated += sqlx::query(
+                "WITH incoming AS (
+                    SELECT vm.alias, CASE WHEN vm.capabilities->'catalog'->'name_pinned' = 'true'::jsonb
+                        THEN u.metadata || jsonb_build_object('name',vm.capabilities->'catalog'->'name','name_pinned',true)
+                        ELSE u.metadata - 'name_pinned' END AS metadata
+                    FROM vendor_models vm
+                    JOIN UNNEST($2::text[], $3::jsonb[]) AS u(upstream, metadata)
+                      ON vm.upstream_model=u.upstream
+                    WHERE vm.vendor_id=$1
+                )
+                UPDATE vendor_models m
+                SET capabilities=jsonb_set(m.capabilities, '{catalog}', i.metadata),
+                    revision=m.revision+1
+                FROM incoming i
+                WHERE m.vendor_id=$1 AND m.alias=i.alias
+                  AND m.capabilities->'catalog' IS DISTINCT FROM i.metadata",
             )
             .bind(vendor_id)
             .bind(upstreams)
             .bind(metadatas)
             .execute(&mut *tx)
             .await?
-            .rows_affected()
-        } else {
-            let mut count = 0;
-            for (upstream, metadata) in entries {
-                count += sqlx::query("UPDATE vendor_models SET capabilities=jsonb_set(capabilities, '{catalog}', $3), revision=revision+1 WHERE vendor_id=$1 AND upstream_model=$2 AND capabilities->'catalog' IS DISTINCT FROM $3")
-                    .bind(vendor_id).bind(upstream).bind(metadata).execute(&mut *tx).await?.rows_affected();
-            }
-            count
-        };
+            .rows_affected();
+        }
         self.commit_route_write(tx).await?;
         Ok(updated)
     }

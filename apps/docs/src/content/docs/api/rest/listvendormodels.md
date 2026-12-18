@@ -130,6 +130,11 @@ Content type: `application/json`.
                     ],
                     "maxLength": 300
                   },
+                  "name_pinned": {
+                    "type": "boolean",
+                    "readOnly": true,
+                    "description": "On administrator mappings, an edited name is retained across upstream catalog syncs. Clear the name to follow the upstream name again. The server derives this flag."
+                  },
                   "description": {
                     "type": [
                       "string",

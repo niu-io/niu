@@ -1425,11 +1425,26 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     closeAdd();
     setEditor(target);
   }
-  async function saveMapping(input: ModelWrite) {
+  async function saveMapping(input: ModelWrite, nameOnly = false) {
     if (!editor || busy) return;
     setBusy(true);
     try {
-      await request(token, `${api}/connections/${editor.connectionId}/models`, 'POST', input);
+      const endpoint = `${api}/connections/${editor.connectionId}/models`;
+      try {
+        await request(token, endpoint, 'POST', input);
+      } catch (error) {
+        if (!nameOnly || !editor.model || !(error instanceof VendorRequestError) || error.status !== 409) throw error;
+        // A refresh may have replaced the metadata while the dialog was open.
+        // Carry only the typed name forward, never replay the stale write.
+        const latest = await request<{data: ProviderModel[]}>(token, endpoint);
+        const match = latest.data.find(m => m.vendor_id === editor.connectionId && m.alias === input.alias &&
+          m.upstream_model === input.upstream_model && m.revision !== input.expected_revision);
+        if (!match) throw error;
+        setEditor(current => current === editor ? {
+          ...editor, model: match, renameDraft: input.capabilities.catalog?.name ?? '',
+        } : current);
+        return;
+      }
       if (editor.model && editor.activeOfferId && input.enabled && input.upstream_model === editor.model.upstream_model) {
         changedSource.current = { key: editor.connectionId, alias: editor.model.alias, upstream: input.upstream_model, offerId: editor.activeOfferId };
       }
