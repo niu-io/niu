@@ -1,5 +1,7 @@
 # Third-party notices
 
+Niu's own source code is licensed under **AGPL-3.0-only** with an alternative **Niu Commercial License**; see [`LICENSE`](LICENSE), [`LICENSING.md`](LICENSING.md) and [`NOTICE`](NOTICE). The notices below cover third-party material only, which retains its original copyright and license.
+
 ## LiteLLM native runtime modules
 
 Niu selectively imports the following Rust packages from the LiteLLM source tree. The source files and package manifests are preserved under `vendor/litellm-rust/crates/`; they are not a full repository mirror. Their exact per-package file counts and SHA-256 tree fingerprints are listed in [`vendor/litellm-rust/SOURCE-MANIFEST.json`](vendor/litellm-rust/SOURCE-MANIFEST.json).

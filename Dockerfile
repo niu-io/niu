@@ -66,6 +66,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=gateway-build /workspace/niu-gateway /usr/local/bin/niu-gateway
 COPY LICENSE /app/licenses/LICENSE
+COPY LICENSING.md /app/licenses/LICENSING.md
+COPY NOTICE /app/licenses/NOTICE
 COPY THIRD-PARTY-NOTICES.md /app/licenses/THIRD-PARTY-NOTICES.md
 COPY vendor/litellm-rust/LICENSE /app/licenses/litellm-MIT.txt
 COPY vendor/litellm-rust/SOURCE-MANIFEST.json /app/licenses/litellm-source-manifest.json
