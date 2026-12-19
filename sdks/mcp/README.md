@@ -114,6 +114,7 @@ A targeted test returns queued evidence; inspect delivery acknowledgement separa
 - `create_response` (`POST /v1/responses`): OpenAI Responses API text generation with `instructions`, `max_output_tokens`, `metadata`, `routing_context`, and extracted `output_text`.
 - `create_message` (`POST /v1/messages`): Native Anthropic Messages API with `system`, `max_tokens`, `stop_sequences`, `routing_context`, and client `tools`.
 - `generate_content` (`POST /v1beta/models/{model}:generateContent`): Native buffered Gemini `generateContent` with optional `routing_context`.
+- `create_systemone` (`POST /v1/systemone`): Native TypeSafe / Jev System One structured judgments (`noul`, `choice`, `score`, `box`, and future native question primitives) against a shared `state` billed once, with optional `danger_zone_images` / `danger_zone_long_context` headers (`native_protocols` toolset).
 - `create_embeddings` (`POST /v1/embeddings`): OpenAI-compatible text embeddings (`float` or `base64`, optional `dimensions`, optional `routing_context`).
 
 ### 3. Video generation, estimation, polling, diagnostics & result downloads

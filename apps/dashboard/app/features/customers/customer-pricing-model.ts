@@ -47,10 +47,14 @@ export type CustomerPricingUpdateItem = {
 export const PRESET_DISCOUNTS = [95, 90, 85, 80, 70] as const;
 
 export const VALIDITY_PRESETS = [
+  { id: '30d', seconds: 30 * 86400, labelEn: '30 days', labelZh: '30 天' },
+  { id: '90d', seconds: 90 * 86400, labelEn: '90 days', labelZh: '90 天' },
   { id: '1y', seconds: 365 * 86400, labelEn: '1 year', labelZh: '1 年' },
   { id: '3y', seconds: 3 * 365 * 86400, labelEn: '3 years', labelZh: '3 年' },
   { id: '5y', seconds: 5 * 365 * 86400, labelEn: '5 years', labelZh: '5 年' },
 ] as const;
+
+export const DEFAULT_VALIDITY_ID: ValidityId = '90d';
 
 export type ValidityId = (typeof VALIDITY_PRESETS)[number]['id'];
 

@@ -10,11 +10,13 @@ description: "Generated TypeScript declaration for WorkspaceSpendingLimitRevisio
 ```typescript
 export type WorkspaceSpendingLimitRevision = {
     currency: string;
-    limit_nanos: string;
+    limit_nanos: string | null;
+    monthly_limit_nanos: string | null;
+    monthly_timezone: string;
     revision: string;
     recorded_at: string | null;
     source: 'configuration' | 'migration_baseline';
-    actor_kind: 'unknown' | 'installation' | 'member';
+    actor_kind: 'unknown' | 'installation' | 'member' | 'platform_admin';
     actor_name: string | null;
 };
 ```

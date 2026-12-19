@@ -78,15 +78,26 @@ type ActionDialogState =
       target: PlatformAdministratorEntry;
     };
 
+function readAuditTimezone(): 'utc' | 'local' {
+  try {
+    return window.localStorage.getItem('niu.audit-timezone') === 'utc' ? 'utc' : 'local';
+  } catch {
+    return 'local';
+  }
+}
+
 function formatDateTime(value: string | null | undefined, locale: string): string {
   if (!value) return '—';
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return value;
+  const tzMode = readAuditTimezone();
   try {
-    return new Intl.DateTimeFormat(locale, {
+    const formatted = new Intl.DateTimeFormat(locale, {
       dateStyle: 'medium',
       timeStyle: 'short',
+      ...(tzMode === 'utc' ? { timeZone: 'UTC' } : {}),
     }).format(parsed);
+    return tzMode === 'utc' ? `${formatted} UTC` : formatted;
   } catch {
     return value;
   }

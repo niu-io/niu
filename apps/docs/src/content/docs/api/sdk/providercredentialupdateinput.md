@@ -13,7 +13,7 @@ export type ProviderCredentialUpdateInput = {
     api_base: string;
     enabled: boolean;
     expected_revision: number;
-    /** Omit to retain the existing secret; provide a value to replace it. */
+    /** Omit for metadata updates. Only allowed when attaching a key to a credential-less connection (`has_credential=false`); active connections MUST use `rotateProviderCredential` (`POST /rotate`). */
     api_key?: string;
 };
 ```

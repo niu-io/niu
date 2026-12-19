@@ -1133,6 +1133,7 @@ pub async fn set_member(
 ///                 "pattern": "^[0-9]+$",
 ///                 "description": "Currency nanounits per million tokens; maximum 1000000000000000."
 ///               },
+///               "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$","description":"Net fixed fee in currency nanounits per completed provider attempt. Include it when editing an existing fee. Zero removes the fee."},
 ///               "cache_write_prompt_rate": {
 ///                 "type": [
 ///                   "string",
@@ -1236,6 +1237,7 @@ pub async fn publish_offer(
         expected_revision: input.expected_revision,
     };
     let schedule = niu_storage::ProviderOfferSchedule {
+        purchase_request_fee_nanos: input.purchase_request_fee_nanos.as_deref(),
         cached_prompt_rate: cached,
         reasoning_completion_rate: input
             .reasoning_completion_rate
@@ -1414,6 +1416,7 @@ pub async fn publish_offer(
 ///               "pattern": "^[0-9]+$",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": [
 ///                 "string",
@@ -1525,6 +1528,7 @@ pub async fn publish_offer(
 ///               "type": "null",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": "null",
 ///               "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured Provider rate prices it separately; missing quantity remains unresolved."
@@ -1564,6 +1568,8 @@ pub struct Settlement {
     from_ms: Option<i64>,
     #[serde(default)]
     cutoff_ms: Option<i64>,
+    #[serde(default)]
+    amount_nanos: Option<String>,
 }
 /// ```openapi
 /// {
@@ -1665,6 +1671,11 @@ pub struct Settlement {
 ///                     "minimum": 0,
 ///                     "maximum": 253402300799999,
 ///                     "description": "Inclusive upper bound on earning creation time, Unix milliseconds."
+///                   },
+///                   "amount_nanos": {
+///                     "type": ["string", "null"],
+///                     "pattern": "^[1-9][0-9]*$",
+///                     "description": "Optional exact positive decimal integer nanos for a partial/split payment allocated FIFO through cutoff_ms without exceeding unpaid payables. Omit to settle the full unpaid amount through cutoff_ms."
 ///                   }
 ///                 }
 ///               }
@@ -1755,9 +1766,11 @@ pub async fn record_settlement(
         currency,
         from_ms,
         cutoff_ms,
+        amount_nanos,
     } = input;
     if let Some(attempts) = attempt_ids {
-        if currency.is_some() || from_ms.is_some() || cutoff_ms.is_some() {
+        if currency.is_some() || from_ms.is_some() || cutoff_ms.is_some() || amount_nanos.is_some()
+        {
             return Err(ApiError::invalid_request(
                 "Send either attempt_ids or currency and cutoff_ms, not both.",
             ));
@@ -1774,15 +1787,35 @@ pub async fn record_settlement(
             "Send either attempt_ids or currency and cutoff_ms.",
         ));
     };
+    let parsed_amount = match amount_nanos.as_deref() {
+        Some(raw) => {
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ApiError::invalid_request(
+                    "amount_nanos must be a positive decimal integer string.",
+                ));
+            }
+            let parsed = raw
+                .parse::<i64>()
+                .map_err(|_| ApiError::invalid_request("amount_nanos exceeds supported range."))?;
+            if parsed <= 0 {
+                return Err(ApiError::invalid_request(
+                    "amount_nanos must be greater than zero.",
+                ));
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
     let result = state
         .store
-        .record_provider_period_settlement(
+        .record_provider_period_settlement_with_amount(
             provider,
             idempotency_key,
             &payment_reference,
             &currency,
             from_ms,
             cutoff_ms,
+            parsed_amount,
         )
         .await
         .map_err(ApiError::from_store)?;
@@ -2210,16 +2243,32 @@ pub async fn members(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdministrationPeriod {
+    #[serde(default = "default_days")]
+    days: i32,
+    #[serde(default)]
+    usage_only: bool,
+}
+
 pub async fn administration_dashboard(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(provider): Path<Uuid>,
-    Query(period): Query<Period>,
+    Query(period): Query<AdministrationPeriod>,
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
-    Ok(Json(
-        json!({"data":state.store.provider_dashboard(provider,period.days).await.map_err(ApiError::from_store)?}),
-    ))
+    let data = if period.usage_only {
+        state
+            .store
+            .provider_usage_summary(provider, period.days)
+            .await
+    } else {
+        state.store.provider_dashboard(provider, period.days).await
+    }
+    .map_err(ApiError::from_store)?;
+    Ok(Json(json!({"data": data})))
 }
 
 /// Procurement configuration belongs to platform administration, never company members.
@@ -2678,6 +2727,7 @@ pub struct OfferHistoryQuery {
 ///               "pattern": "^[0-9]+$",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": [
 ///                 "string",
@@ -2793,6 +2843,7 @@ pub struct OfferHistoryQuery {
 ///               "type": "null",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": "null",
 ///               "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured Provider rate prices it separately; missing quantity remains unresolved."
@@ -3349,6 +3400,13 @@ pub struct CurrentOfferPage {
 ///                       "model_alias": {
 ///                         "type": "string"
 ///                       },
+///                       "public_model_id": {
+///                         "type": [
+///                           "string",
+///                           "null"
+///                         ],
+///                         "description": "Shared retail and inference identity for this offer's route when backed by a canonical or provider-managed multi-source pool. model_alias remains the Provider route key."
+///                       },
 ///                       "active": {
 ///                         "type": "boolean"
 ///                       },
@@ -3401,6 +3459,7 @@ pub struct CurrentOfferPage {
 ///                         ],
 ///                         "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///                       },
+///                       "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///                       "cache_write_prompt_rate": {
 ///                         "type": [
 ///                           "string",

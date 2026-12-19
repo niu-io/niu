@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, Navigate, useLocation, useParams, type LoaderFunctionArgs } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useParams, type LoaderFunctionArgs } from 'react-router';
 import {
   IconChevronDown,
   IconDeviceDesktop,
@@ -12,6 +12,13 @@ import { CardGridSkeleton } from '@/components/PageSkeletons';
 import RouterPending from '@/shell/RouterPending';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,7 +33,12 @@ import { legacyModelsRedirectLoader } from '@/shell/legacy-redirects';
 import type { RouteHandle } from '@/shell/router-context';
 import { readTheme, saveTheme, subscribeTheme, type Theme } from '@/shell/theme';
 import { useLocale, useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
-import { workspacePathSegment } from '@/shell/workspace-route';
+import { organizationDisplayName, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
+import {
+  readExplicitWorkspaceId,
+  resolveWorkspaceChoice,
+  writeExplicitWorkspaceId,
+} from '@/shell/workspace-selection';
 import ModelTable from './components/ModelTable';
 import { loadPublicCatalogModels } from './public-catalog';
 
@@ -44,7 +56,8 @@ export default function PublicModelsRoute() {
   const { t: uiT, format: uiF } = useUILocale();
   const { locale, setLocale, t } = useLocale();
   const { settings: branding, logo } = useBranding();
-  const { token, sessionChecked, workspaceLoading, workspaces } = useDashboardContext();
+  const { token, session, sessionChecked, workspace, workspaceLoading, workspaces } = useDashboardContext();
+  const navigate = useNavigate();
   const params = useParams();
   const location = useLocation();
   const [theme, setTheme] = useState<Theme>(readTheme);
@@ -68,19 +81,40 @@ export default function PublicModelsRoute() {
     [location.search],
   );
 
+  const workspaceResolution = useMemo(() => {
+    if (!token || workspaces.length === 0) return null;
+    return resolveWorkspaceChoice({
+      workspaces,
+      requestedSegment: explicitWorkspace || null,
+      activeWorkspace: workspace,
+      explicitStoredId: readExplicitWorkspaceId(),
+      operatorProjectId: session?.operator?.project_id ?? null,
+    });
+  }, [token, workspaces, explicitWorkspace, workspace, session?.operator?.project_id]);
+
+  const buildWorkspaceModelsUrl = (slug: string) => {
+    const rest = params['*'] ? `/${params['*'].replace(/^\/+/, '')}` : '';
+    const sp = new URLSearchParams(location.search);
+    sp.delete('workspace');
+    const qs = sp.toString();
+    return `/workspaces/${encodeURIComponent(slug)}/models${rest}${qs ? `?${qs}` : ''}${location.hash}`;
+  };
+
   const redirectTarget = useMemo(() => {
     if (explicitWorkspace) {
       return resolveModelsRedirectTarget(params['*'], location.search, location.hash);
     }
     if (token && workspaces.length > 0) {
-      const slug = workspacePathSegment(workspaces[0], workspaces);
-      const rest = params['*'] ? `/${params['*'].replace(/^\/+/, '')}` : '';
-      const sp = new URLSearchParams(location.search);
-      sp.delete('workspace');
-      const qs = sp.toString();
-      return `/workspaces/${encodeURIComponent(slug)}/models${rest}${qs ? `?${qs}` : ''}${location.hash}`;
+      if (workspaceResolution?.workspace) {
+        const slug = workspacePathSegment(workspaceResolution.workspace, workspaces);
+        return buildWorkspaceModelsUrl(slug);
+      }
+      if (workspaceResolution?.ambiguous) {
+        // Multiple workspaces without an explicit paying workspace choice: ask the user via dialog.
+        return null;
+      }
     }
-    if (token && !workspaceLoading) {
+    if (token && !workspaceLoading && workspaces.length === 0) {
       return resolveModelsRedirectTarget(params['*'], location.search, location.hash);
     }
     return null;
@@ -88,11 +122,16 @@ export default function PublicModelsRoute() {
     explicitWorkspace,
     token,
     workspaces,
+    workspaceResolution,
     workspaceLoading,
     params,
     location.search,
     location.hash,
   ]);
+
+  const needsWorkspaceChoice = Boolean(
+    token && !explicitWorkspace && workspaceResolution?.ambiguous && workspaces.length > 1,
+  );
 
   const shouldLoadPublicCatalog = !explicitWorkspace && sessionChecked && !token;
 
@@ -127,6 +166,57 @@ export default function PublicModelsRoute() {
 
   if (redirectTarget) {
     return <Navigate to={redirectTarget} replace />;
+  }
+
+  if (needsWorkspaceChoice) {
+    const distinctOrgCount = new Set(workspaces.map(item => item.organization_id)).size;
+    return (
+      <Dialog open>
+        <DialogContent className="w-[calc(100vw-2rem)] sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{uiT('Choose paying workspace', '选择扣费工作空间')}</DialogTitle>
+            <DialogDescription>
+              {uiT(
+                'Select which workspace should open the model catalog and pay for any models you try.',
+                '请选择要打开模型目录并承担试用费用的工作空间。',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60dvh] space-y-2 overflow-y-auto py-1">
+            {workspaces.map(item => {
+              const slug = workspacePathSegment(item, workspaces);
+              const orgLabel = organizationDisplayName(item.organization_name);
+              return (
+                <Button
+                  key={item.id}
+                  type="button"
+                  variant="outline"
+                  className="h-auto w-full justify-between px-3 py-2.5 text-left"
+                  onClick={() => {
+                    writeExplicitWorkspaceId(item.id);
+                    try {
+                      window.localStorage.setItem('niu.active-workspace', item.id);
+                    } catch {
+                      /* Optional storage. */
+                    }
+                    navigate(buildWorkspaceModelsUrl(slug), { replace: true });
+                  }}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium text-foreground">
+                      {workspaceDisplayName(item.name)}
+                    </span>
+                    {distinctOrgCount > 1 && orgLabel && (
+                      <span className="block truncate text-xs text-muted-foreground">{orgLabel}</span>
+                    )}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
   }
 
   if (!shouldLoadPublicCatalog || (models === null && error === null)) {

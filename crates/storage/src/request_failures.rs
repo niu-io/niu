@@ -74,9 +74,10 @@ impl Store {
     ) -> Result<(), StoreError> {
         use RequestFailureKind::*;
         let valid = match failure.kind {
-            UpstreamRegionUnavailable | UpstreamAccountRestricted => {
-                failure.upstream_http_status == Some(403)
+            UpstreamRegionUnavailable => {
+                matches!(failure.upstream_http_status, Some(403 | 451))
             }
+            UpstreamAccountRestricted => failure.upstream_http_status == Some(403),
             UpstreamHttpError => failure.upstream_http_status.is_some_and(|status| {
                 (100..=599).contains(&status) && !(200..=299).contains(&status)
             }),
@@ -120,7 +121,21 @@ impl Store {
         let safe_preexecution_failure = match failure.kind {
             UpstreamHttpError => matches!(
                 failure.upstream_http_status,
-                Some(400 | 401 | 402 | 403 | 404 | 405 | 413 | 422 | 429 | 502 | 503 | 504 | 529)
+                Some(
+                    400 | 401
+                        | 402
+                        | 403
+                        | 404
+                        | 405
+                        | 413
+                        | 422
+                        | 429
+                        | 451
+                        | 502
+                        | 503
+                        | 504
+                        | 529
+                )
             ),
             UpstreamRegionUnavailable | UpstreamAccountRestricted | UpstreamConnectionError => true,
             UpstreamTimeout => failure.transport_phase == Some(RequestTransportPhase::Connection),

@@ -1,9 +1,9 @@
 export type { GenerationsVideoIntentReference } from './generations-sessions.js';
-export type { ProviderServiceDescriptor, ProviderPriceEvidence, ProviderPriceVersion, ProviderCostEstimate, ProviderDiscovery, ProviderIntegration, ProviderIntegrationType } from './admin.js';
+export type { ProviderServiceDescriptor, ProviderPriceEvidence, ProviderPriceVersion, ProviderCostEstimate, ProviderDiscovery, ProviderIntegration, ProviderIntegrationType, VendorCredentialIdentity, VendorOnboardingJob, VendorModelReadinessRecord, PlatformProbeExpenseRecord, OnboardProviderCredentialInput, OnboardProviderCredentialResult, ProviderCredentialOnboardingState, VerifyProviderCredentialInput, RotateProviderCredentialCandidateInput, ConfirmRotateProviderCredentialInput, ProviderCredentialPauseImpact, StructuredProcurementTerm, ParsedProcurementExpression, ProcurementAgreementRecord, UpsertProcurementAgreementInput, ProviderEarningBreakdownRecord, PlatformPricingHealthPendingSource, NativeProtocolKind, QualifyProviderModelProtocolsInput, NativeProtocolQualificationOutcome, QualifyProviderModelProtocolsResult, PlatformBankPaymentDetails, PlatformBankPaymentDetailsState, PlatformBankPaymentDetailsInput, CustomerBankPaymentDetails } from './admin.js';
 export type { CustomerUnitDefinition, CustomerUnitPurchaseRule, CustomerUnitConfiguration, CustomerUnitDefinitionInput, CustomerUnitPurchaseRuleInput } from './admin.js';
 export type { CustomerUnitQuote, CustomerUnitQuoteInput } from './admin.js';
 export type { CustomerUnitGrant, CustomerUnitGrantInput } from './admin.js';
-export type { CustomerUnitRefund, CustomerUnitRefundInput, CustomerUnitPurchaseReversalRange, CustomerUnitPurchaseReversal, CustomerUnitPurchaseReversalPreview } from './admin.js';
+export type { CustomerUnitRefund, CustomerUnitRefundInput, CustomerUnitPurchaseReversalRange, CustomerUnitPurchaseReversal, CustomerUnitPurchaseReversalPreview, ExternalRefundStatus, CustomerUnitPurchaseRefundReceiptInput, UnfreezeFailedPurchaseRefundInput } from './admin.js';
 export type { CustomerUnitModePreview } from './admin.js';
 export type { CustomerUnitModePreviewInput, CustomerUnitSavedModePreview, CustomerUnitModePublication } from './admin.js';
 export type { CustomerUnitBalance } from './admin.js';
@@ -447,11 +447,21 @@ export type ModelCustomerPricing = {
   context_tiers?: ContextPriceTier[];
   prompt_rate?: string;
   completion_rate?: string;
+  prompt_per_million?: string;
+  completion_per_million?: string;
   cached_prompt_rate?: string | null;
+  cached_prompt_per_million?: string;
+  cached_prompt_rate_source?: 'explicit' | 'inherits_prompt';
   reasoning_completion_rate?: string | null;
+  reasoning_completion_per_million?: string;
+  reasoning_completion_rate_source?: 'explicit' | 'inherits_completion';
   cache_write_prompt_rate?: string | null;
+  cache_write_prompt_per_million?: string;
+  cache_write_prompt_rate_source?: 'explicit' | 'inherits_prompt';
   minimum_charge_nanos?: string;
+  minimum_charge?: string;
   request_fee_nanos?: string;
+  request_fee?: string;
   [key: string]: unknown;
 };
 
@@ -1182,6 +1192,127 @@ function evaluationRevision(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Use a positive evaluation revision');
   return value;
 }
+/** Official TypeSafe / Jev System One (`POST /v1/systemone`) typed question primitives. */
+export type SystemOneNoulQuestion = {
+  type: 'noul';
+  instructions?: string;
+  [key: string]: unknown;
+};
+export type SystemOneChoiceQuestion = {
+  type: 'choice';
+  criteria: Record<string, string>;
+  instructions?: string;
+  [key: string]: unknown;
+};
+export type SystemOneScoreQuestion = {
+  type: 'score';
+  criteria: string[];
+  instructions?: string;
+  [key: string]: unknown;
+};
+export type SystemOneBoxQuestion = {
+  type: 'box';
+  instructions?: string;
+  [key: string]: unknown;
+};
+export type SystemOneCustomQuestion = {
+  type: string;
+  [key: string]: unknown;
+};
+export type SystemOneQuestion =
+  | SystemOneNoulQuestion
+  | SystemOneChoiceQuestion
+  | SystemOneScoreQuestion
+  | SystemOneBoxQuestion
+  | SystemOneCustomQuestion;
+
+export type SystemOneRequest = {
+  /** Public model name or authorized `pool/<alias>` enabled for the `decisions` protocol. */
+  model: string;
+  /** Shared state evaluated across all questions so input tokens are billed once. */
+  state: string | Record<string, unknown> | unknown[];
+  /** Non-empty map of named typed question objects (never bare strings). */
+  questions: Record<string, SystemOneQuestion>;
+  /** Optional named asset map referenced by placeholder in `state`. */
+  assets?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+export type SystemOneAnswer = {
+  type?: string;
+  answer?: unknown;
+  confidence?: number;
+  reasoning?: string;
+  [key: string]: unknown;
+};
+
+export type SystemOneResponse = {
+  id?: string;
+  model?: string;
+  answers?: Record<string, SystemOneAnswer>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    cost?: number;
+    cost_currency?: string;
+    niu_cost?: NiuUsageCost;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+};
+
+function validateSystemOneRequest(request: SystemOneRequest): void {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    throw new TypeError('System One request must be an object');
+  }
+  if (typeof request.model !== 'string' || !request.model.trim()) {
+    throw new TypeError('System One requires a non-empty model name');
+  }
+  const state = request.state;
+  const validState =
+    typeof state === 'string' ||
+    Array.isArray(state) ||
+    (state !== null && typeof state === 'object');
+  if (!validState) {
+    throw new TypeError('System One requires state as a string, JSON object, or JSON array');
+  }
+  if (!request.questions || typeof request.questions !== 'object' || Array.isArray(request.questions)) {
+    throw new TypeError('System One requires a non-empty named questions object');
+  }
+  const entries = Object.entries(request.questions);
+  if (entries.length === 0) {
+    throw new TypeError('System One requires at least one named question');
+  }
+  for (const [name, question] of entries) {
+    if (!name.trim()) throw new TypeError('Question names must be non-empty');
+    if (!question || typeof question !== 'object' || Array.isArray(question)) {
+      throw new TypeError(`Question "${name}" must be an object with a non-empty type field`);
+    }
+    if (typeof question.type !== 'string' || !question.type.trim()) {
+      throw new TypeError(`Question "${name}" requires a non-empty string type`);
+    }
+    if (question.type === 'choice') {
+      const criteria = (question as { criteria?: unknown }).criteria;
+      if (!criteria || typeof criteria !== 'object' || Array.isArray(criteria) || Object.keys(criteria).length === 0 || Object.keys(criteria).length > 255) {
+        throw new TypeError(`Choice question "${name}" requires a non-empty criteria object (1-255 options)`);
+      }
+    } else if (question.type === 'score') {
+      const criteria = (question as { criteria?: unknown }).criteria;
+      if (!Array.isArray(criteria) || criteria.length === 0 || criteria.length > 10) {
+        throw new TypeError(`Score question "${name}" requires a non-empty criteria array (1-10 levels)`);
+      }
+    }
+  }
+  if (request.assets !== undefined) {
+    if (!request.assets || typeof request.assets !== 'object' || Array.isArray(request.assets) || Object.keys(request.assets).length === 0) {
+      throw new TypeError('When supplied, System One assets must be a non-empty object');
+    }
+  }
+}
+
 export class NiuClient {
   listEvaluations(after?: string, options?: RequestOptions): Promise<EvaluationPage<EvaluationDefinition>> {
     return this.request(`/evaluations${after === undefined ? '' : `?after=${evaluationSlug(after)}`}`, undefined, options);
@@ -1294,6 +1425,17 @@ export class NiuClient {
   createDecision(request: DecisionRequest, options?: RequestOptions): Promise<DecisionResult> {
     validateDecisionRequest(request);
     return this.request('/decisions', request, options);
+  }
+  /**
+   * Native TypeSafe / Jev System One (`POST /v1/systemone`) structured judgment.
+   * Evaluates one or more named typed questions (`noul`, `choice`, `score`, `box`)
+   * against a shared `state` payload in a single upstream call so shared input is
+   * billed once. Preserves faithful upstream pass-through including HTTP 451 and
+   * native extension fields.
+   */
+  createSystemOne(request: SystemOneRequest, options?: RequestOptions): Promise<SystemOneResponse> {
+    validateSystemOneRequest(request);
+    return this.request('/systemone', request, options);
   }
   /** Public branding projection; the regular client credential does not expand it. */
   async getPublicBranding(options?: RequestOptions): Promise<import('./admin.js').BrandingConfiguration> {
@@ -1684,6 +1826,14 @@ export class NiuClient {
         : options.anthropicBeta.trim();
       if (beta) headers.set('anthropic-beta', beta);
     }
+    if (options.dangerZoneImages !== undefined) {
+      const val = typeof options.dangerZoneImages === 'boolean' ? String(options.dangerZoneImages) : options.dangerZoneImages.trim();
+      if (val) headers.set('TypeSafe-Danger-Zone-Images', val);
+    }
+    if (options.dangerZoneLongContext !== undefined) {
+      const val = typeof options.dangerZoneLongContext === 'boolean' ? String(options.dangerZoneLongContext) : options.dangerZoneLongContext.trim();
+      if (val) headers.set('TypeSafe-Danger-Zone-Long-Context', val);
+    }
     if (this.keyId !== undefined) {
       headers.set('x-niu-key-id', this.keyId);
     }
@@ -1752,6 +1902,10 @@ export type RequestOptions = {
   logPayloads?: boolean;
   /** Optional safe capability beta flag(s) forwarded via anthropic-beta on /v1/messages. */
   anthropicBeta?: string | string[];
+  /** Optional native TypeSafe opt-in forwarded via TypeSafe-Danger-Zone-Images on /v1/systemone. */
+  dangerZoneImages?: boolean | string;
+  /** Optional native TypeSafe opt-in forwarded via TypeSafe-Danger-Zone-Long-Context on /v1/systemone. */
+  dangerZoneLongContext?: boolean | string;
 };
 
 const MAX_STREAM_EVENT_SIZE = 16 * 1024 * 1024;
@@ -2091,7 +2245,7 @@ export type { ContextPriceTier, CustomerInvoiceInput, CustomerInvoiceLine } from
 export type { WorkspaceSpendingAccount, WorkspaceSpendingLimit, WorkspaceSpendingLimitRevision } from './admin.js';
 export type { ProviderMediaOfferInput, ProviderMediaOfferModel, ProviderMediaRateModel, ProviderMediaRateRecord, ProviderMediaRateCard, SupplierMediaOfferInput, SupplierMediaOfferModel, SupplierMediaRateModel, SupplierMediaRateRecord, SupplierMediaRateCard, CustomerMediaRateCard, CustomerMediaRateRecord, CustomerMediaRateModel, VideoOutputSchema, ExactMediaQuantity, MediaBillingDimensions } from './admin.js';
 export type { GuardrailPreparationDenial } from './admin.js';
-export type { ProviderModelAccessMode, ProviderCatalogMetadata, ProviderCatalogModel, ProviderModelCheck, ProviderModelInput, ProviderModel, ProviderModelAvailability, ProviderCredentialCreateInput, ProviderCredentialUpdateInput, ProviderMember, ProviderMemberUpdate, ProviderBusiness, ProviderBusinessCreate, ProviderProfile, ProviderProfileUpdate, ProviderCredential, ProviderCooldown, ProviderRequestRateLimit, ProviderRequestRateLimitRevision, ProviderRateInput, ProviderOffer, ProviderOfferRevision, ProviderOfferHistory, ProviderSettlement, ProviderSettlementPage, ProviderSettlementInput, ProviderSettlementPreview, SupplierSettlementPreview, ProviderEarning, ProviderEarningPage, ProviderSettlementQuery, ProviderAccountInput, ProviderAccount, SupplierCatalogMetadata, SupplierCatalogModel, SupplierModelCheck, SupplierModelInput, SupplierModel, SupplierModelAvailability, SupplierCredentialCreateInput, SupplierCredentialUpdateInput, SupplierMember, SupplierMemberUpdate, SupplierBusiness, SupplierProfile, SupplierProfileUpdate, SupplierCredential, RequestUsageReconciliation, VendorCooldown, VendorRequestRateLimit, VendorRequestRateLimitRevision, WorkspaceKey, WorkspaceKeyPage, WorkspaceKeyDetail, WorkspaceKeyDetailPage, WorkspaceKeyUpdateInput, WorkspaceKeySpendingLimitPatch, WorkspaceKeyRequestRateLimitPatch, WorkspaceKeyTokenRateLimitPatch, WorkspaceKeyConcurrencyLimitPatch, WorkspaceKeyIpPolicyPatch, NiuAdminOptions, CustomerTariffInput, CustomerTariff, CustomerTariffHistory, CustomerTariffHistoryEntry, CustomerBalance, CustomerBalanceReservation, CustomerBalanceReservationQuery, CustomerChargeReconciliation, CustomerTopupInput, CustomerTopup, CustomerPaymentMethods, CustomerBalanceTransaction, CustomerBalanceReversalInput, RetailTextEnrollmentPublication, RetailTextEnrollment, RetailSchedule, RetailStandardPublication, RetailPromotionPublication, RetailPromotionRetirement, RetailPublicationResult, RetailPriceRecord, RetailSelection, RetailPriceHistory, RetailPromotionPage, CustomerFinancialSummary, PreparedCustomerBalanceGrant, CustomerBalanceGrantInput, CustomerBalanceConversionInput, CustomerBalanceConversionReceipt, CustomerBalanceGiftCorrectionInput, IssuedCustomerBalanceGrant, CustomerBalancePolicyInput, CustomerBalancePolicyHistory, CustomerBilling, CustomerInvoicePage, LedgerHistoryQuery, SupplierRateInput, SupplierOffer, SupplierOfferRevision, SupplierOfferHistory, SupplierSettlement, SupplierSettlementPage, SupplierSettlementInput, SupplierEarning, SupplierEarningPage, SupplierSettlementQuery, TenantScope, WorkspaceScope, MediaOperationHistoryContext, MediaOperationHistoryQuery, ChatResult, ChatTurn, ChatSession, ChatSessionPage, ChatSessionPageQuery, ChatExport, ChatAttachment, GuardrailAccessRule, KeyGuardrailMode, WorkspaceDetectorDescription, WorkspaceImageDetectorDescription, WorkspaceMediaDetectorDescription, ImageDetectorPreviewInput, ImageDetectorPreviewResult, GuardrailPolicy, GuardrailPreview, GuardrailInputTest, GuardrailInputTestResult, GuardrailOutputTest, GuardrailOutputTestResult, RequestGuardrailDecision, SupplierAccountInput, SupplierAccount, GatewayActivityOutcome, GatewayTaskEvidence, GatewayActivityEntry, GatewayAdmissionDenial, GatewayActivityPage, GatewayActivityQuery, GatewayActivityExportQuery, GatewayActivitySummary, GatewayChargeSummary, GatewayUsageSummary, RequestTiming, RequestFailure, RequestPayload } from './admin.js';
+export type { ProviderModelAccessMode, ProviderCatalogMetadata, ProviderCatalogModel, ProviderModelCheck, ProviderModelInput, ProviderModel, ProviderModelAvailability, ProviderCredentialCreateInput, ProviderCredentialUpdateInput, ProviderMember, ProviderMemberUpdate, ProviderBusiness, ProviderBusinessCreate, ProviderProfile, ProviderProfileUpdate, ProviderCredential, ProviderCooldown, VendorModelHealthEntry, ProbeVendorModelHealthInput, ProbeVendorModelHealthResult, ProviderRequestRateLimit, ProviderRequestRateLimitRevision, ProviderRateInput, ProviderOffer, ProviderOfferRevision, ProviderOfferHistory, ProviderSettlement, ProviderSettlementPage, ProviderSettlementInput, ProviderSettlementPreview, SupplierSettlementPreview, ProviderEarning, ProviderEarningPage, ProviderSettlementQuery, ProviderAccountInput, ProviderAccount, SupplierCatalogMetadata, SupplierCatalogModel, SupplierModelCheck, SupplierModelInput, SupplierModel, SupplierModelAvailability, SupplierCredentialCreateInput, SupplierCredentialUpdateInput, SupplierMember, SupplierMemberUpdate, SupplierBusiness, SupplierProfile, SupplierProfileUpdate, SupplierCredential, RequestUsageReconciliation, VendorCooldown, VendorRequestRateLimit, VendorRequestRateLimitRevision, WorkspaceKey, WorkspaceKeyPage, WorkspaceKeyDetail, WorkspaceKeyDetailPage, WorkspaceKeyUpdateInput, WorkspaceKeySpendingLimitPatch, WorkspaceKeyRequestRateLimitPatch, WorkspaceKeyTokenRateLimitPatch, WorkspaceKeyConcurrencyLimitPatch, WorkspaceKeyIpPolicyPatch, NiuAdminOptions, CustomerTariffInput, CustomerTariff, CustomerTariffHistory, CustomerTariffHistoryEntry, CustomerBalance, CustomerBalanceReservation, CustomerBalanceReservationQuery, CustomerChargeReconciliation, CustomerTopupInput, CustomerTopup, CustomerPaymentMethods, CustomerBalanceTransaction, CustomerBalanceReversalInput, RetailTextEnrollmentPublication, RetailTextEnrollment, RetailSchedule, RetailStandardPublication, RetailPromotionPublication, RetailPromotionRetirement, RetailPublicationResult, RetailPriceRecord, RetailSelection, RetailPriceHistory, RetailPromotionPage, CustomerFinancialSummary, PreparedCustomerBalanceGrant, CustomerBalanceGrantInput, CustomerBalanceConversionInput, CustomerBalanceConversionReceipt, CustomerBalanceGiftCorrectionInput, IssuedCustomerBalanceGrant, CustomerBalancePolicyInput, CustomerBalancePolicyHistory, CustomerBilling, CustomerInvoicePage, LedgerHistoryQuery, SupplierRateInput, SupplierOffer, SupplierOfferRevision, SupplierOfferHistory, SupplierSettlement, SupplierSettlementPage, SupplierSettlementInput, SupplierEarning, SupplierEarningPage, SupplierSettlementQuery, TenantScope, WorkspaceScope, MediaOperationHistoryContext, MediaOperationHistoryQuery, ChatResult, ChatTurn, ChatSession, ChatSessionPage, ChatSessionPageQuery, ChatExport, ChatAttachment, GuardrailAccessRule, KeyGuardrailMode, WorkspaceDetectorDescription, WorkspaceImageDetectorDescription, WorkspaceMediaDetectorDescription, ImageDetectorPreviewInput, ImageDetectorPreviewResult, GuardrailPolicy, GuardrailPreview, GuardrailInputTest, GuardrailInputTestResult, GuardrailOutputTest, GuardrailOutputTestResult, RequestGuardrailDecision, SupplierAccountInput, SupplierAccount, GatewayActivityOutcome, GatewayTaskEvidence, GatewayActivityEntry, GatewayAdmissionDenial, GatewayActivityPage, GatewayActivityQuery, GatewayActivityExportQuery, GatewayActivitySummary, GatewayChargeSummary, GatewayUsageSummary, RequestTiming, RequestFailure, RequestPayload } from './admin.js';
 
 export { NiuAuthClient } from './auth.js';
 export type {

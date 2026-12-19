@@ -84,31 +84,70 @@ function formatPriceTier(tier: unknown): unknown {
   const rec = tier as Record<string, unknown>;
   const promptPerMillion = formatNanosToDecimal(rec.prompt_rate);
   const completionPerMillion = formatNanosToDecimal(rec.completion_rate);
-  const cachedPromptPerMillion =
+  const explicitCached =
     rec.cached_prompt_rate === null || rec.cached_prompt_rate === undefined
       ? null
       : formatNanosToDecimal(rec.cached_prompt_rate);
-  const cacheWritePromptPerMillion =
+  const cachedPromptPerMillion =
+    explicitCached !== null ? explicitCached : promptPerMillion;
+  const cachedPromptRateSource =
+    explicitCached !== null
+      ? "explicit"
+      : promptPerMillion !== null
+        ? "inherits_prompt"
+        : undefined;
+  const explicitCacheWrite =
     rec.cache_write_prompt_rate === null || rec.cache_write_prompt_rate === undefined
       ? null
       : formatNanosToDecimal(rec.cache_write_prompt_rate);
-  const reasoningCompletionPerMillion =
+  const cacheWritePromptPerMillion =
+    explicitCacheWrite !== null ? explicitCacheWrite : promptPerMillion;
+  const cacheWritePromptRateSource =
+    explicitCacheWrite !== null
+      ? "explicit"
+      : promptPerMillion !== null
+        ? "inherits_prompt"
+        : undefined;
+  const explicitReasoning =
     rec.reasoning_completion_rate === null || rec.reasoning_completion_rate === undefined
       ? null
       : formatNanosToDecimal(rec.reasoning_completion_rate);
+  const reasoningCompletionPerMillion =
+    explicitReasoning !== null ? explicitReasoning : completionPerMillion;
+  const reasoningCompletionRateSource =
+    explicitReasoning !== null
+      ? "explicit"
+      : completionPerMillion !== null
+        ? "inherits_completion"
+        : undefined;
 
   return {
     ...rec,
     ...(promptPerMillion !== null ? { prompt_per_million: promptPerMillion } : {}),
     ...(completionPerMillion !== null ? { completion_per_million: completionPerMillion } : {}),
-    ...(rec.cached_prompt_rate !== undefined
+    ...(cachedPromptPerMillion !== null
       ? { cached_prompt_per_million: cachedPromptPerMillion }
+      : rec.cached_prompt_rate !== undefined
+        ? { cached_prompt_per_million: null }
+        : {}),
+    ...(cachedPromptRateSource !== undefined
+      ? { cached_prompt_rate_source: cachedPromptRateSource }
       : {}),
-    ...(rec.cache_write_prompt_rate !== undefined
+    ...(cacheWritePromptPerMillion !== null
       ? { cache_write_prompt_per_million: cacheWritePromptPerMillion }
+      : rec.cache_write_prompt_rate !== undefined
+        ? { cache_write_prompt_per_million: null }
+        : {}),
+    ...(cacheWritePromptRateSource !== undefined
+      ? { cache_write_prompt_rate_source: cacheWritePromptRateSource }
       : {}),
-    ...(rec.reasoning_completion_rate !== undefined
+    ...(reasoningCompletionPerMillion !== null
       ? { reasoning_completion_per_million: reasoningCompletionPerMillion }
+      : rec.reasoning_completion_rate !== undefined
+        ? { reasoning_completion_per_million: null }
+        : {}),
+    ...(reasoningCompletionRateSource !== undefined
+      ? { reasoning_completion_rate_source: reasoningCompletionRateSource }
       : {}),
   };
 }

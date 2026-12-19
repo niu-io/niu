@@ -464,7 +464,7 @@ pub(in crate::web) async fn images(
         let managed_health_target = resolved
             .managed_route
             .as_ref()
-            .map(|route| (route.vendor_id, route.model_alias.clone()));
+            .map(|route| (route.vendor_id, route.vendor_revision, route.model_alias.clone()));
         let execution = ImageExecution {
             public_model: &public_model,
             model,
@@ -485,19 +485,42 @@ pub(in crate::web) async fn images(
         } else {
             execute_direct_images(&state, execution).await
         };
+        let dispatch_scope = dispatch.scope;
+        let dispatch_attempt = dispatch.attempt;
         let response = finalize_response(&state, dispatch, result).await;
         let failure = response
             .extensions()
             .get::<niu_storage::RequestFailure>()
             .copied();
+        let retry_after = response
+            .extensions()
+            .get::<crate::error::UpstreamRetryAfterSeconds>()
+            .copied()
+            .map(|secs| secs.0);
+        let is_quota_exhausted = response.status() == axum::http::StatusCode::PAYMENT_REQUIRED
+            || response
+                .headers()
+                .get("x-niu-error-code")
+                .and_then(|v| v.to_str().ok())
+                == Some("insufficient_quota");
         record_per_model_health_outcome(
             &state,
-            managed_health_target.as_ref().map(|(vendor_id, _)| *vendor_id),
+            Some(dispatch_scope),
+            Some(dispatch_attempt),
             managed_health_target
                 .as_ref()
-                .map(|(_, alias)| alias.as_str()),
+                .map(|(vendor_id, _, _)| *vendor_id),
+            managed_health_target
+                .as_ref()
+                .map(|(_, vendor_revision, _)| *vendor_revision),
+            managed_health_target
+                .as_ref()
+                .map(|(_, _, alias)| alias.as_str()),
             response.status().is_success(),
+            Some(response.status().as_u16()),
             failure,
+            retry_after,
+            is_quota_exhausted,
         )
         .await;
         Ok(response)

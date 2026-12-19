@@ -2,7 +2,8 @@
 //! usage tracking, commercial metadata sanitization, and optional buffered
 //! output guardrail enforcement.
 use super::{
-    PendingStreamAttempt, StreamAttempt, StreamCompletion, output_policy, persist_stream_failure,
+    PendingStreamAttempt, StreamAttempt, StreamCompletion, observe_completion_id_slot,
+    output_policy, persist_stream_failure, sanitize_upstream_completion_id,
 };
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt};
@@ -47,6 +48,7 @@ struct Messages {
     collect_message: bool,
     buffered_wire_bytes: usize,
     message_id: Option<String>,
+    conflicting_message_id: bool,
     stop_sequence: Value,
     blocks: BTreeMap<u64, Value>,
     partial_tool_json: BTreeMap<u64, String>,
@@ -72,6 +74,7 @@ impl Messages {
             collect_message,
             buffered_wire_bytes: 0,
             message_id: None,
+            conflicting_message_id: false,
             stop_sequence: Value::Null,
             blocks: BTreeMap::new(),
             partial_tool_json: BTreeMap::new(),
@@ -126,12 +129,8 @@ impl Messages {
                     .get_mut("message")
                     .and_then(Value::as_object_mut)
                     .ok_or("Invalid Messages start")?;
-                let id = message
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
-                    .ok_or("Invalid Messages identity")?
-                    .to_owned();
+                let id = sanitize_upstream_completion_id(message.get("id").and_then(Value::as_str))
+                    .ok_or("Invalid Messages identity")?;
                 if let Some(model) = message
                     .get("model")
                     .and_then(Value::as_str)
@@ -149,7 +148,11 @@ impl Messages {
                 }
                 message.insert("model".into(), json!(self.public_model));
                 self.started = true;
-                self.message_id = Some(id);
+                observe_completion_id_slot(
+                    &mut self.message_id,
+                    &mut self.conflicting_message_id,
+                    Some(&id),
+                );
                 Ok(value)
             }
             "content_block_start" if self.started => {
@@ -304,8 +307,18 @@ impl Messages {
                 self.done = true;
                 Ok(value)
             }
-            // Pass through any newer non-error SSE event types faithfully.
-            _ if self.started => Ok(value),
+            // Pass through any newer non-error SSE event types faithfully, while
+            // guarding against any conflicting upstream message identity.
+            _ if self.started => {
+                if let Some(id) = value.pointer("/message/id").and_then(Value::as_str) {
+                    observe_completion_id_slot(
+                        &mut self.message_id,
+                        &mut self.conflicting_message_id,
+                        Some(id),
+                    );
+                }
+                Ok(value)
+            }
             _ => Err("Unsupported or out-of-order Messages event"),
         }
     }
@@ -401,6 +414,14 @@ impl Messages {
         })
     }
 
+    fn completion_id(&self) -> Option<&str> {
+        if self.conflicting_message_id {
+            None
+        } else {
+            self.message_id.as_deref()
+        }
+    }
+
     fn completion(&self) -> StreamCompletion {
         let usage = if self.invalid_usage {
             None
@@ -428,7 +449,9 @@ impl Messages {
         StreamCompletion {
             usage,
             token_categories,
+            modality_details: Vec::new(),
             provider_model: self.provider_model.clone(),
+            completion_id: self.completion_id().map(str::to_owned),
             invalid_output: false,
             finish_reasons: Some(vec![niu_storage::RequestChoiceFinish {
                 index: 0,
@@ -559,6 +582,15 @@ where
                 match upstream.next().await {
                     Some(Ok(bytes)) => match evidence.feed(&bytes) {
                         Ok(_) => {
+                            pending.sync_completion_id(
+                                evidence.completion_id(),
+                                evidence.conflicting_message_id,
+                            );
+                            if !evidence.done {
+                                let mut partial = evidence.completion();
+                                partial.finish_reasons = None;
+                                pending.record_partial_usage(partial);
+                            }
                             if evidence.has_output
                                 && let Some(timing) = &timing
                             {
@@ -578,10 +610,15 @@ where
                             }
                         }
                         Err(_) => {
-                            if let Some(context) = pending.take() {
+                            pending.sync_completion_id(
+                                evidence.completion_id(),
+                                evidence.conflicting_message_id,
+                            );
+                            if let Some((context, cid)) = pending.take_for_failure() {
                                 persist_stream_failure(
                                     context,
                                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                    cid,
                                 )
                                 .await;
                             }
@@ -596,18 +633,19 @@ where
                         } else {
                             niu_storage::RequestFailureKind::UpstreamTransportError
                         };
-                        if let Some(context) = pending.take() {
-                            persist_stream_failure(context, kind).await;
+                        if let Some((context, cid)) = pending.take_for_failure() {
+                            persist_stream_failure(context, kind, cid).await;
                         }
                         return Ok::<Bytes, std::io::Error>(Bytes::from_static(
                             b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Upstream Messages stream did not complete safely\"}}\n\n",
                         ));
                     }
                     None => {
-                        if let Some(context) = pending.take() {
+                        if let Some((context, cid)) = pending.take_for_failure() {
                             persist_stream_failure(
                                 context,
                                 niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                cid,
                             )
                             .await;
                         }
@@ -646,6 +684,10 @@ where
             };
             let (bytes, stopped) = match result {
                 Ok(bytes) => {
+                    attempt.sync_completion_id(
+                        evidence.completion_id(),
+                        evidence.conflicting_message_id,
+                    );
                     if !evidence.done {
                         let mut partial = evidence.completion();
                         partial.finish_reasons = None;
@@ -664,8 +706,12 @@ where
                     (bytes, evidence.done)
                 }
                 Err(kind) => {
-                    if let Some(context) = attempt.take() {
-                        persist_stream_failure(context, kind).await;
+                    attempt.sync_completion_id(
+                        evidence.completion_id(),
+                        evidence.conflicting_message_id,
+                    );
+                    if let Some((context, cid)) = attempt.take_for_failure() {
+                        persist_stream_failure(context, kind, cid).await;
                     }
                     (b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Upstream Messages stream did not complete safely\"}}\n\n".to_vec(),true)
                 }
@@ -767,6 +813,61 @@ mod tests {
             let out = m.feed(s.as_bytes()).expect(stop_reason);
             assert!(String::from_utf8(out).unwrap().contains(stop_reason));
             assert!(m.done);
+            assert_eq!(m.completion().completion_id.as_deref(), Some("msg_s"));
         }
+    }
+
+    #[test]
+    fn messages_stream_preserves_verified_message_id_and_guards_conflicts() {
+        let mut messages = Messages::new("openai/qwen2.5-0.5b-instruct".to_owned(), false);
+        let start = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_63682\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen2.5-0.5b-instruct\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":44,\"output_tokens\":1}}}\n\n"
+        );
+        messages.feed(start.as_bytes()).unwrap();
+        // Observed immediately after message_start so client disconnect preserves ID.
+        assert_eq!(messages.completion_id(), Some("msg_63682"));
+        assert_eq!(
+            messages.completion().completion_id.as_deref(),
+            Some("msg_63682")
+        );
+
+        let rest = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"63682\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":6}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        messages.feed(rest.as_bytes()).unwrap();
+        assert!(messages.done);
+        let completion = messages.completion();
+        assert_eq!(completion.usage, Some((44, 6)));
+        assert_eq!(completion.completion_id.as_deref(), Some("msg_63682"));
+
+        // Never fabricate `msg_stream` when message_start has not delivered an ID.
+        let fresh = Messages::new("openai/qwen2.5-0.5b-instruct".to_owned(), false);
+        assert_eq!(fresh.completion().completion_id, None);
+
+        // Conflicting ID on a subsequent event clears completion_id instead of overwriting.
+        let mut conflict = Messages::new("anthropic/claude-sonnet-4".to_owned(), false);
+        conflict
+            .feed(
+                concat!(
+                    "event: message_start\n",
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_first\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+                    "event: message_meta\n",
+                    "data: {\"type\":\"message_meta\",\"message\":{\"id\":\"msg_second\"}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert!(conflict.conflicting_message_id);
+        assert_eq!(conflict.completion().completion_id, None);
     }
 }

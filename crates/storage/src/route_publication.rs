@@ -16,6 +16,7 @@ pub trait RouteRegistryCompiler: Send + Sync {
 pub struct LiveRouteEligibility {
     pub unavailable: std::collections::BTreeSet<String>,
     pub cooling_down: std::collections::BTreeSet<uuid::Uuid>,
+    pub cooldown_retry_after: std::collections::BTreeMap<uuid::Uuid, i32>,
     pub unhealthy_models:
         std::collections::BTreeMap<(uuid::Uuid, String), crate::ModelHealthExclusion>,
 }
@@ -397,44 +398,113 @@ impl Store {
         let has_model_health = self.has_vendor_model_health_table().await?;
         let health_json_expr = if has_model_health {
             "COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                'vendor_id', vendor_id, \
-                'model_alias', model_alias, \
-                'status', status, \
-                'http_status', http_status, \
-                'unhealthy_until', to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\
-            )) FROM vendor_model_health WHERE unhealthy_until > statement_timestamp()), '[]'::jsonb)"
+                'vendor_id', mh.vendor_id, \
+                'model_alias', mh.model_alias, \
+                'status', mh.status, \
+                'http_status', mh.http_status, \
+                'unhealthy_until', CASE WHEN mh.unhealthy_until IS NOT NULL THEN to_char(mh.unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END, \
+                'cooling_down', COALESCE(mh.unhealthy_until > statement_timestamp(), FALSE), \
+                'awaiting_verification', NOT COALESCE(mh.unhealthy_until > statement_timestamp(), FALSE), \
+                'retry_after_seconds', CASE WHEN mh.unhealthy_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh.unhealthy_until - statement_timestamp())))::int) ELSE NULL END, \
+                'retry_after_until', CASE WHEN mh.retry_after_until IS NOT NULL THEN to_char(mh.retry_after_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END, \
+                'retry_after_remaining_seconds', CASE WHEN mh.retry_after_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh.retry_after_until - statement_timestamp())))::int) ELSE NULL END, \
+                'auto_recheck_state', mh.auto_recheck_state, \
+                'auto_recheck_blocked_reason', mh.auto_recheck_blocked_reason\
+            )) FROM vendor_model_health mh WHERE niu_vendor_model_health_isolated(mh.vendor_id, mh.model_alias)), '[]'::jsonb)"
         } else {
             "'[]'::jsonb"
         };
         let query = format!(
             "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), \
-                    ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until > statement_timestamp()), \
+                    ARRAY(SELECT v.id FROM vendors v WHERE niu_vendor_cooldown_isolated(v.id)), \
+                    COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                        'vendor_id', c.vendor_id, \
+                        'remaining', GREATEST(1, CEIL(EXTRACT(EPOCH FROM (GREATEST(COALESCE(c.retry_after_until, '-infinity'::timestamptz), COALESCE(c.cooldown_until, '-infinity'::timestamptz)) - statement_timestamp())))::int)\
+                    )) FROM vendor_cooldowns c \
+                       WHERE niu_vendor_cooldown_isolated(c.vendor_id) \
+                         AND GREATEST(COALESCE(c.retry_after_until, '-infinity'::timestamptz), COALESCE(c.cooldown_until, '-infinity'::timestamptz)) > statement_timestamp()), '[]'::jsonb), \
                     {health_json_expr}"
         );
-        let row: (Vec<String>, Vec<uuid::Uuid>, Value) =
+        let row: (Vec<String>, Vec<uuid::Uuid>, Value, Value) =
             sqlx::query_as(&query).fetch_one(&self.pool).await?;
-        let mut unhealthy_models = std::collections::BTreeMap::new();
+        let mut cooldown_retry_after = std::collections::BTreeMap::new();
         if let Some(entries) = row.2.as_array() {
             for entry in entries {
-                if let (Some(vendor_id), Some(model_alias), Some(status), Some(unhealthy_until)) = (
+                if let (Some(vendor_id), Some(rem)) = (
+                    entry
+                        .get("vendor_id")
+                        .and_then(Value::as_str)
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                    entry
+                        .get("remaining")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                ) {
+                    cooldown_retry_after.insert(vendor_id, rem);
+                }
+            }
+        }
+        let mut unhealthy_models = std::collections::BTreeMap::new();
+        if let Some(entries) = row.3.as_array() {
+            for entry in entries {
+                if let (Some(vendor_id), Some(model_alias), Some(status)) = (
                     entry
                         .get("vendor_id")
                         .and_then(Value::as_str)
                         .and_then(|s| uuid::Uuid::parse_str(s).ok()),
                     entry.get("model_alias").and_then(Value::as_str),
                     entry.get("status").and_then(Value::as_str),
-                    entry.get("unhealthy_until").and_then(Value::as_str),
                 ) {
                     let http_status = entry
                         .get("http_status")
                         .and_then(Value::as_i64)
                         .and_then(|v| i32::try_from(v).ok());
+                    let unhealthy_until = entry
+                        .get("unhealthy_until")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let cooling_down = entry
+                        .get("cooling_down")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let awaiting_verification = entry
+                        .get("awaiting_verification")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(!cooling_down);
+                    let retry_after_seconds = entry
+                        .get("retry_after_seconds")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok());
+                    let retry_after_until = entry
+                        .get("retry_after_until")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let retry_after_remaining_seconds = entry
+                        .get("retry_after_remaining_seconds")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok());
+                    let auto_recheck_state = entry
+                        .get("auto_recheck_state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("idle")
+                        .to_owned();
+                    let auto_recheck_blocked_reason = entry
+                        .get("auto_recheck_blocked_reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     unhealthy_models.insert(
                         (vendor_id, model_alias.to_owned()),
                         crate::ModelHealthExclusion {
                             status: status.to_owned(),
                             http_status,
-                            unhealthy_until: unhealthy_until.to_owned(),
+                            unhealthy_until,
+                            cooling_down,
+                            awaiting_verification,
+                            retry_after_seconds,
+                            retry_after_until,
+                            retry_after_remaining_seconds,
+                            auto_recheck_state,
+                            auto_recheck_blocked_reason,
                         },
                     );
                 }
@@ -443,6 +513,7 @@ impl Store {
         Ok(LiveRouteEligibility {
             unavailable: row.0.into_iter().collect(),
             cooling_down: row.1.into_iter().collect(),
+            cooldown_retry_after,
             unhealthy_models,
         })
     }

@@ -26,6 +26,15 @@ export type CustomerFinancialSummary = {
     external_invoice_receipts_nanos: string;
     cash_receipt_reference_conflicts: string;
     recorded_funding_reversals_nanos: string;
+    /** Verified confirmed external cash refunds in this interval. */
+    verified_external_cash_refunds_nanos?: string;
+    /** Purchased credit value frozen pending external refund verification; excluded from confirmed cash refunds. */
+    pending_external_refund_freezes_nanos?: string;
+    /** Failed refund requests unfrozen back to the customer account after confirmed non-execution. */
+    unfrozen_failed_refund_requests_nanos?: string;
+    unfrozen_failed_refund_count?: string;
+    /** Non-cash withdrawals of simulated or zero-cash-backed credits. */
+    simulated_credit_withdrawals_nanos?: string;
     issued_gifts_nanos: string;
     corrected_unused_gifts_nanos: string;
     recognized_revenue_nanos: string | null;

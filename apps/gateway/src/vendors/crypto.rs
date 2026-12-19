@@ -1,5 +1,5 @@
 use ring::{
-    aead,
+    aead, hmac as ring_hmac,
     rand::{SecureRandom, SystemRandom},
 };
 use sha2::{Digest, Sha256};
@@ -8,7 +8,10 @@ use uuid::Uuid;
 /// Encryption material is supplied by the deployment, never the database.
 /// Do not derive Debug or Serialize for this type.
 #[derive(Clone)]
-pub struct CredentialCipher(std::sync::Arc<aead::LessSafeKey>);
+pub struct CredentialCipher {
+    aead: std::sync::Arc<aead::LessSafeKey>,
+    dedup_hmac_key: std::sync::Arc<[u8; 32]>,
+}
 
 impl CredentialCipher {
     pub fn new(master_secret: &str) -> Result<Self, &'static str> {
@@ -24,7 +27,105 @@ impl CredentialCipher {
         let key = Sha256::digest(master_secret.as_bytes());
         let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
             .map_err(|_| "vendor encryption is unavailable")?;
-        Ok(Self(std::sync::Arc::new(aead::LessSafeKey::new(unbound))))
+        let mut mac_domain = Sha256::new();
+        mac_domain.update(b"niu.credential-dedup-hmac.v1\0");
+        mac_domain.update(master_secret.as_bytes());
+        let dedup_hmac_key: [u8; 32] = mac_domain.finalize().into();
+        Ok(Self {
+            aead: std::sync::Arc::new(aead::LessSafeKey::new(unbound)),
+            dedup_hmac_key: std::sync::Arc::new(dedup_hmac_key),
+        })
+    }
+
+    /// Normalize meaningless outer whitespace while preserving all interior bytes.
+    pub fn normalize_credential_secret(raw: &str) -> Result<&str, &'static str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
+            return Err("invalid provider credential");
+        }
+        Ok(trimmed)
+    }
+
+    /// Masked last 4 visible characters for human key disambiguation (never returns plaintext).
+    pub fn masked_last4(secret: &str) -> Option<String> {
+        let trimmed = secret.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = trimmed.chars().collect();
+        let take = chars.len().min(4);
+        Some(chars[chars.len() - take..].iter().collect())
+    }
+
+    /// Server-keyed HMAC-SHA256 fingerprint scoped to `(security_domain, adapter, api_base)`
+    /// for atomic tenant-scoped deduplication without ever storing plaintext or unsalted hashes.
+    pub fn fingerprint_credential(
+        &self,
+        security_domain: &str,
+        adapter: &str,
+        api_base: &str,
+        raw_secret: &str,
+    ) -> Result<[u8; 32], &'static str> {
+        let secret = Self::normalize_credential_secret(raw_secret)?;
+        let normalized_base = api_base.trim().to_ascii_lowercase();
+        let normalized_base = normalized_base.trim_end_matches('/');
+        let key = ring_hmac::Key::new(ring_hmac::HMAC_SHA256, &*self.dedup_hmac_key);
+        let mut ctx = ring_hmac::Context::with_key(&key);
+        ctx.update(b"niu.vendor-credential-fingerprint.v1\0");
+        ctx.update(security_domain.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(adapter.trim().to_ascii_lowercase().as_bytes());
+        ctx.update(b"\0");
+        ctx.update(normalized_base.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(secret.as_bytes());
+        let tag = ctx.sign();
+        let bytes: [u8; 32] = tag
+            .as_ref()
+            .try_into()
+            .map_err(|_| "credential fingerprinting unavailable")?;
+        Ok(bytes)
+    }
+
+    /// Seal a rotation candidate secret bound strictly to `(vendor_id, job_id, candidate_revision)`
+    /// so an older/cancelled candidate ciphertext can never be replayed onto another rotation job.
+    pub fn seal_rotation_candidate(
+        &self,
+        vendor: Uuid,
+        job_id: Uuid,
+        candidate_revision: i64,
+        raw_secret: &str,
+    ) -> Result<Vec<u8>, &'static str> {
+        let secret = Self::normalize_credential_secret(raw_secret)?;
+        let aad = Self::rotation_candidate_aad(vendor, job_id, candidate_revision)?;
+        self.seal_with_aad(&aad, secret)
+    }
+
+    pub fn open_rotation_candidate(
+        &self,
+        vendor: Uuid,
+        job_id: Uuid,
+        candidate_revision: i64,
+        ciphertext: &[u8],
+    ) -> Result<String, &'static str> {
+        let aad = Self::rotation_candidate_aad(vendor, job_id, candidate_revision)?;
+        self.open_with_aad(&aad, ciphertext)
+            .map_err(|_| "rotation candidate credential decoding failed")
+    }
+
+    fn rotation_candidate_aad(
+        vendor: Uuid,
+        job_id: Uuid,
+        candidate_revision: i64,
+    ) -> Result<Vec<u8>, &'static str> {
+        if candidate_revision < 2 {
+            return Err("invalid candidate revision");
+        }
+        let mut aad = b"niu.vendor-rotation-candidate.v1".to_vec();
+        aad.extend_from_slice(vendor.as_bytes());
+        aad.extend_from_slice(job_id.as_bytes());
+        aad.extend_from_slice(&candidate_revision.to_be_bytes());
+        Ok(aad)
     }
 
     /// Separate domain and exact revision/project binding from inference keys.
@@ -446,13 +547,13 @@ impl CredentialCipher {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| "credential encryption failed")?;
-        let tag_len = self.0.algorithm().tag_len();
+        let tag_len = self.aead.algorithm().tag_len();
         let mut result = Vec::with_capacity(13 + bytes.len() + tag_len);
         result.push(1);
         result.extend_from_slice(&nonce);
         result.extend_from_slice(bytes);
         let tag = self
-            .0
+            .aead
             .seal_in_place_separate_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::from(aad),
@@ -486,7 +587,7 @@ impl CredentialCipher {
             .map_err(|_| "vendor credential could not be decrypted")?;
         let mut encrypted = value[13..].to_vec();
         let plaintext_len = self
-            .0
+            .aead
             .open_in_place(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::from(aad),
@@ -748,5 +849,64 @@ mod tests {
         assert!(cipher.open(id, &[1, 2]).is_err());
         assert!(CredentialCipher::new("short").is_err());
         assert!(cipher.seal(id, "key\n").is_err());
+    }
+
+    #[test]
+    fn keyed_credential_fingerprints_isolate_domains_and_normalize_outer_whitespace() {
+        let cipher =
+            CredentialCipher::new("a-test-only-master-key-with-at-least-32-characters").unwrap();
+        let other =
+            CredentialCipher::new("another-test-master-key-of-32-or-more-characters").unwrap();
+        let base = "https://generativelanguage.googleapis.com/v1beta";
+        let fp1 = cipher
+            .fingerprint_credential("commercial", "gemini", base, "AIzaSyTestKey1234")
+            .unwrap();
+        let fp2 = cipher
+            .fingerprint_credential(
+                "commercial",
+                "gemini",
+                &format!("{base}/"),
+                "  AIzaSyTestKey1234  ",
+            )
+            .unwrap();
+        assert_eq!(fp1, fp2);
+        // Different security domain or master key MUST produce distinct digest.
+        let fp_other_tenant = cipher
+            .fingerprint_credential("org:1234", "gemini", base, "AIzaSyTestKey1234")
+            .unwrap();
+        assert_ne!(fp1, fp_other_tenant);
+        let fp_other_master = other
+            .fingerprint_credential("commercial", "gemini", base, "AIzaSyTestKey1234")
+            .unwrap();
+        assert_ne!(fp1, fp_other_master);
+        assert_eq!(
+            CredentialCipher::masked_last4("  AIzaSyTestKey1234  ").as_deref(),
+            Some("1234")
+        );
+
+        // Candidate AAD binding prevents cross-job / cross-revision replay.
+        let vendor = Uuid::new_v4();
+        let job_a = Uuid::new_v4();
+        let job_b = Uuid::new_v4();
+        let sealed = cipher
+            .seal_rotation_candidate(vendor, job_a, 2, "AIzaSyCandidateKey")
+            .unwrap();
+        assert_eq!(
+            cipher
+                .open_rotation_candidate(vendor, job_a, 2, &sealed)
+                .unwrap(),
+            "AIzaSyCandidateKey"
+        );
+        assert!(
+            cipher
+                .open_rotation_candidate(vendor, job_b, 2, &sealed)
+                .is_err()
+        );
+        assert!(
+            cipher
+                .open_rotation_candidate(vendor, job_a, 3, &sealed)
+                .is_err()
+        );
+        assert!(cipher.open(vendor, &sealed).is_err());
     }
 }

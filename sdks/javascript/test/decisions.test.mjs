@@ -118,3 +118,44 @@ test('SDK exposes gateway decision error evidence without retrying', async () =>
   );
   assert.equal(calls, 1);
 });
+
+test('createSystemOne posts typed questions to /v1/systemone, rejects bare strings, and forwards TypeSafe headers', async () => {
+  const seen = [];
+  const client = new NiuClient({
+    apiKey: 'fixture',
+    baseURL: 'https://niu.example/v1',
+    fetch: async (url, init) => {
+      seen.push({ url, headers: new Headers(init.headers), body: JSON.parse(init.body) });
+      return Response.json({
+        model: 'typesafe/jev-1.14',
+        answers: { is_ok: { type: 'noul', answer: true } },
+        usage: { prompt_tokens: 14, completion_tokens: 3 },
+      });
+    },
+  });
+
+  assert.throws(
+    () => client.createSystemOne({ model: 'typesafe/jev-1.14', state: 'ok', questions: { is_ok: 'bare string' } }),
+    TypeError,
+  );
+  assert.equal(seen.length, 0);
+
+  const response = await client.createSystemOne(
+    {
+      model: 'typesafe/jev-1.14',
+      state: { ticket: 'invoice check' },
+      questions: {
+        is_ok: { type: 'noul', instructions: 'Is the state non-empty?' },
+        bucket: { type: 'choice', criteria: { billing: 'Billing', other: 'Other' } },
+        severity: { type: 'score', criteria: ['low', 'high'] },
+      },
+    },
+    { dangerZoneImages: true, dangerZoneLongContext: 'true' },
+  );
+  assert.equal(response.answers.is_ok.answer, true);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, 'https://niu.example/v1/systemone');
+  assert.equal(seen[0].headers.get('typesafe-danger-zone-images'), 'true');
+  assert.equal(seen[0].headers.get('typesafe-danger-zone-long-context'), 'true');
+  assert.equal(seen[0].body.questions.is_ok.type, 'noul');
+});

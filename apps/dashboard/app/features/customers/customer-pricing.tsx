@@ -106,12 +106,12 @@ export function CustomerPricingPanel({
   }, [filter, rows]);
 
   const batchTargets = useMemo(
-    () => (selectedIds.size > 0 ? visibleRows.filter(row => selectedIds.has(row.price_id)) : visibleRows),
-    [selectedIds, visibleRows],
+    () => rows.filter(row => selectedIds.has(row.price_id)),
+    [selectedIds, rows],
   );
   const selectedDiscountedTargets = useMemo(
-    () => visibleRows.filter(row => selectedIds.has(row.price_id) && row.active_promotion !== null),
-    [selectedIds, visibleRows],
+    () => batchTargets.filter(row => row.active_promotion !== null),
+    [batchTargets],
   );
   const allVisibleSelected = visibleRows.length > 0 && visibleRows.every(row => selectedIds.has(row.price_id));
 
@@ -311,20 +311,7 @@ export function CustomerPricingPanel({
                   )}
                 </>
               ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !visibleRows.length}
-                  onClick={event => {
-                    openerRef.current = event.currentTarget;
-                    setDialogError('');
-                    setBatchOpen(true);
-                  }}
-                >
-                  <IconPercentage size={14} aria-hidden="true" />
-                  <span>{uiT('Batch pricing', '批量设价')}</span>
-                </Button>
+                <span className="text-xs text-muted-foreground">{uiT('Select models to set prices','勾选模型后可批量设价')}</span>
               )}
 
               {showRefresh && (
@@ -336,6 +323,7 @@ export function CustomerPricingPanel({
             </div>
           </div>
 
+          {!!batchTargets.length&&<p className="max-h-20 overflow-y-auto break-all text-sm">{uiT('Selected models','已选模型')} · {batchTargets.map(row=>row.model_alias).join('、')}</p>}
           <Table aria-label={uiT('Customer model pricing')}>
             <TableHeader>
               <TableRow>
@@ -437,6 +425,7 @@ export function CustomerPricingPanel({
 
       {batchOpen && (
         <CustomerBatchPriceDialog
+          targets={batchTargets.map(row=>row.model_alias)}
           targetCount={batchTargets.length}
           isSelection={selectedIds.size > 0}
           busy={busy}

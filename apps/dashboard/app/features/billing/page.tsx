@@ -12,6 +12,9 @@ import { IconReceipt, IconCurrencyDollar } from '@tabler/icons-react';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { IconRefresh as RefreshCw } from '@tabler/icons-react';
 import { useDashboardContext } from '@/shell/dashboard-context';
+import { usePaymentReadiness } from '@/shell/payment-readiness';
+import { usePlatformCurrency } from '@/shell/platform-currency';
+import { WorkspaceCreditsPanel, type CreditsLedgerAccount } from './CreditsAccountSummary';
 import { organizationDisplayName } from '@/shell/workspace-route';
 import ProviderLogo from '@/components/ProviderLogo';
 import { catalogTitle, modelIdentity } from '@/lib/providers';
@@ -22,7 +25,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { formatBalanceMoney, formatExactUnitAtoms, formatUnitAtoms, money } from '@/lib/money';
+import { formatExactUnitAtoms, formatUnitAtoms, money } from '@/lib/money';
 import { cachedGet, markCachedStale, peekCachedGet, request } from '@/features/providers/api';
 import { TableSkeleton, WorkspaceShellSkeleton } from '@/components/PageSkeletons';
 
@@ -139,21 +142,31 @@ export function clientLoader(args: LoaderFunctionArgs) {
 
 export const shouldRevalidate = routeShouldRevalidate;
 
-function OrgBalanceStrip({ token, organizationId, organizationName, canFund, workspaceSettingsHref }: {
+function OrgBalanceStrip({
+  token,
+  organizationId,
+  organizationName,
+  canFund,
+  isPlatformAdmin,
+  authorityKey,
+  workspaceSettingsHref,
+}: {
   token: string;
   organizationId: string;
   organizationName: string;
   canFund: boolean;
+  isPlatformAdmin: boolean;
+  authorityKey: string;
   workspaceSettingsHref: string;
 }) {
-  const { t } = useUILocale();
-  type OrgAccount = { currency: string; available_nanos: string; balance_nanos?: string; unlimited_credit?: boolean };
+  const { currency: platformCurrency } = usePlatformCurrency();
+  const readiness = usePaymentReadiness(token, organizationId, authorityKey);
   const path = `/api/v1/organizations/${encodeURIComponent(organizationId)}/billing/balance`;
-  const initial = peekCachedGet<{ data: OrgAccount[] }>(token, path)?.data ?? null;
-  const [accounts, setAccounts] = useState<OrgAccount[] | null>(initial);
+  const initial = peekCachedGet<{ data: CreditsLedgerAccount[] }>(token, path)?.data ?? null;
+  const [accounts, setAccounts] = useState<CreditsLedgerAccount[] | null>(initial);
   useEffect(() => {
     const controller = new AbortController();
-    void cachedGet<{ data: OrgAccount[] }>(token, path, { signal: controller.signal })
+    void cachedGet<{ data: CreditsLedgerAccount[] }>(token, path, { signal: controller.signal })
       .then(result => {
         if (!controller.signal.aborted && Array.isArray(result?.data)) setAccounts(result.data);
       })
@@ -162,34 +175,18 @@ function OrgBalanceStrip({ token, organizationId, organizationName, canFund, wor
       });
     return () => controller.abort();
   }, [token, path]);
-  const primary = accounts?.[0] ?? null;
-  const unlimited = Boolean(primary?.unlimited_credit);
   return (
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-panel)] bg-card px-5 py-4">
-      <div className="min-w-0 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs text-muted-foreground">
-            {organizationName
-              ? `${organizationName} · ${t('Shared workspace balance', '工作空间共享余额')}`
-              : t('Shared workspace balance', '工作空间共享余额')}
-          </p>
-          {unlimited && <Badge variant="secondary">{t('Unlimited credit', '无限授信')}</Badge>}
-        </div>
-        <p className="text-2xl font-semibold tabular-nums tracking-tight" title={primary ? money(unlimited ? (primary.balance_nanos ?? primary.available_nanos) : primary.available_nanos, primary.currency) : undefined}>
-          {primary ? formatBalanceMoney(unlimited ? (primary.balance_nanos ?? primary.available_nanos) : primary.available_nanos, primary.currency) : '—'}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button asChild variant="outline" size="sm">
-          <Link to={workspaceSettingsHref}>{t('Workspace limits', '工作空间限额')}</Link>
-        </Button>
-        {canFund && (
-          <Button asChild size="sm">
-            <Link to={settingsHref('billing')}>{t('Add credits', '充值')}</Link>
-          </Button>
-        )}
-      </div>
-    </div>
+    <WorkspaceCreditsPanel
+      accounts={accounts}
+      platformCurrency={platformCurrency}
+      organizationName={organizationName}
+      organizationId={organizationId}
+      canFund={canFund}
+      isPlatformAdmin={isPlatformAdmin}
+      workspaceSettingsHref={workspaceSettingsHref}
+      creditsSettingsHref={settingsHref('billing')}
+      readinessStatus={readiness.status}
+    />
   );
 }
 
@@ -197,6 +194,13 @@ export default function BillingRoute() {
   const { t: uiT } = useUILocale();
   useOptionalRouteLoaderData();
   const { token, workspace, session, organization } = useDashboardContext();
+  const isPlatformAdmin = Boolean(
+    session?.permissions?.platform_admin ||
+      (session?.kind === 'installation' && session?.permissions?.manage_operators !== false),
+  );
+  const authorityKey = session
+    ? `${session.kind}:${isPlatformAdmin ? 'p' : 'c'}:${session.profile?.email ?? ''}`
+    : '';
   const canFund = session?.kind === 'installation' || (session?.operator?.organization_id === workspace?.organization_id && session?.operator?.project_id === null && ['owner','admin'].includes(session.operator.role));
   if (!token || !workspace) return <><PageHeader title={uiT("Usage statements")} /><p>{uiT("Select a workspace to review billing.")}</p></>;
   const organizationName = organizationDisplayName(workspace.organization_name) || organizationDisplayName(organization?.id === workspace.organization_id ? organization.name : '') || '';
@@ -208,6 +212,8 @@ export default function BillingRoute() {
         organizationId={workspace.organization_id}
         organizationName={organizationName}
         canFund={canFund}
+        isPlatformAdmin={isPlatformAdmin}
+        authorityKey={authorityKey}
         workspaceSettingsHref="../settings"
       />
     )}

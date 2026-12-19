@@ -14,7 +14,9 @@ import {
   IconSparkles,
   IconTrash,
 } from '@tabler/icons-react';
-import type { LoaderFunctionArgs } from 'react-router';
+import ModelDirectory from '../provider-business/ModelDirectory';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Link, useSearchParams, type LoaderFunctionArgs } from 'react-router';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { canManagePlatform, useDashboardContext, type Organization } from '@/shell/dashboard-context';
 import PageHeader from '@/components/PageHeader';
@@ -80,7 +82,20 @@ export const shouldRevalidate = routeShouldRevalidate;
 export default function RoutePoolsPage() {
   useOptionalRouteLoaderData();
   const { token, organizations } = useDashboardContext();
-  return <RoutePoolsView key={token} token={token} organizations={organizations} />;
+  const [params,setParams]=useSearchParams();
+  const {t}=useLocale();
+  return <Tabs value={params.get('view')==='custom'?'custom':'models'} onValueChange={value=>{
+    const next=new URLSearchParams(params);
+    if(value==='custom') next.set('view','custom'); else next.delete('view');
+    setParams(next);
+  }}>
+    <TabsList variant="line" aria-label={t('Models','模型')}>
+      <TabsTrigger value="models">{t('Provider models','供应商模型')}</TabsTrigger>
+      <TabsTrigger value="custom">{t('Custom models','自定义模型')}</TabsTrigger>
+    </TabsList>
+    <TabsContent value="models"><ModelDirectory key={token}/></TabsContent>
+    <TabsContent value="custom"><RoutePoolsView key={token} token={token} organizations={organizations}/></TabsContent>
+  </Tabs>;
 }
 type PoolsIndexPage = { data: ModelRoutePool[]; has_more: boolean; next_after: string | null };
 
@@ -298,11 +313,23 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
               const enabledCandidates = pool.candidates.filter(candidate => candidate.enabled).length;
               const enabledRules = (pool.rules ?? []).filter(rule => rule.enabled).length;
               const scopeName = poolScopeLabel(pool.organization_id, organizations, t);
+              const missingSellingPrice =
+                pool.enabled &&
+                enabledCandidates > 0 &&
+                (pool.callable_status === 'missing_selling_price' || pool.selling_price_ready === false);
               const statusLabel = !pool.enabled
                 ? t('Disabled', '已停用')
-                : enabledCandidates > 0
-                  ? t('Enabled', '已启用')
-                  : t('No active candidates', '无启用候选');
+                : enabledCandidates === 0
+                  ? t('No active candidates', '无启用候选')
+                  : missingSellingPrice
+                    ? t('Missing selling price', '缺少统一售价')
+                    : t('Enabled', '已启用');
+              const statusVariant =
+                !pool.enabled || enabledCandidates === 0
+                  ? 'outline'
+                  : missingSellingPrice
+                    ? 'destructive'
+                    : 'secondary';
               const billingLabel =
                 pool.billing_mode === 'candidate_tariff'
                   ? t('Per-candidate billing', '按命中模型分别计费')
@@ -316,7 +343,7 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
                         <strong className="break-words font-medium">{pool.alias}</strong>
                       </div>
                       <Badge
-                        variant={pool.enabled && enabledCandidates > 0 ? 'secondary' : 'outline'}
+                        variant={statusVariant}
                         className="@[64rem]:hidden"
                       >
                         {statusLabel}
@@ -379,9 +406,18 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
                     </p>
                   </TableCell>
                   <TableCell className="hidden align-top whitespace-normal @[64rem]:table-cell">
-                    <Badge variant={pool.enabled && enabledCandidates > 0 ? 'secondary' : 'outline'}>
-                      {statusLabel}
-                    </Badge>
+                    <div className="space-y-1">
+                      <Badge variant={statusVariant}>
+                        {statusLabel}
+                      </Badge>
+                      {missingSellingPrice && (
+                        <p className="text-xs text-destructive">
+                          <Link className="underline" to="/admin/pricing">
+                            {t('Publish selling price', '去发布售价')}
+                          </Link>
+                        </p>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="align-top @max-[64rem]:block @max-[64rem]:p-0">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1858,6 +1894,21 @@ function RoutePoolPreviewDialog({
 
           {result && (
             <div className="space-y-3 rounded-lg border p-4">
+              {result.pricing_ready === false && (
+                <Alert variant="destructive">
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {t(
+                        'Live calls are currently blocked because this unified-price custom model does not have an active selling price yet.',
+                        '当前无法承接真实调用：该统一定价自定义模型尚未发布生效的标准售价。',
+                      )}
+                    </span>
+                    <Button asChild size="sm" variant="outline">
+                      <Link to="/admin/pricing">{t('Publish selling price', '去发布售价')}</Link>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <p className="text-sm font-medium">
@@ -1873,11 +1924,21 @@ function RoutePoolPreviewDialog({
                       : t('Billing mode: Unified custom model tariff', '计费模式：按自定义模型统一售价计费')}
                   </p>
                 </div>
-                <Badge variant={result.eligible_candidates.length > 0 ? 'secondary' : 'outline'}>
-                  {t(
-                    `${result.eligible_candidates.length} eligible candidate(s)`,
-                    `${result.eligible_candidates.length} 个可用候选模型`,
-                  )}
+                <Badge
+                  variant={
+                    result.pricing_ready === false
+                      ? 'destructive'
+                      : result.eligible_candidates.length > 0
+                        ? 'secondary'
+                        : 'outline'
+                  }
+                >
+                  {result.pricing_ready === false
+                    ? t('Blocked · Missing selling price', '不可调用 · 缺少统一售价')
+                    : t(
+                        `${result.eligible_candidates.length} eligible candidate(s)`,
+                        `${result.eligible_candidates.length} 个可用候选模型`,
+                      )}
                 </Badge>
               </div>
 

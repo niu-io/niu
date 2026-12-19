@@ -190,6 +190,7 @@ fn from_directories_with_public_overrides<S: Clone + Send + Sync + 'static>(
     for prefix in [
         "/admin/customers",
         "/admin/registrations",
+        "/admin/requests",
         "/admin/settings",
         "/admin/providers",
         "/admin/suppliers",

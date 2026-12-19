@@ -19,15 +19,12 @@ import PaymentsTab from '@/features/platform/page';
 type SettingsTab = 'general' | 'administrators' | 'registration' | 'branding' | 'payments' | 'units';
 
 function parseTab(value: string | null): SettingsTab {
-  if (
-    value === 'administrators' ||
-    value === 'registration' ||
-    value === 'branding' ||
-    value === 'payments' ||
-    value === 'units'
-  ) {
-    return value;
-  }
+  const normalized = value?.trim().toLowerCase() ?? '';
+  if (normalized === 'administrators' || normalized === 'admins') return 'administrators';
+  if (normalized === 'registration' || normalized === 'registrations') return 'registration';
+  if (normalized === 'payments' || normalized === 'payment') return 'payments';
+  if (normalized === 'units' || normalized === 'billing' || normalized === 'currency') return 'units';
+  if (normalized === 'branding' || normalized === 'brand') return 'branding';
   return 'general';
 }
 
@@ -60,9 +57,9 @@ export default function PlatformSettingsRoute() {
               <TabsTrigger value="general">{uiT('General', '基础设置')}</TabsTrigger>
               <TabsTrigger value="administrators">{uiT('Administrators', '管理员')}</TabsTrigger>
               <TabsTrigger value="registration">{uiT('Registration policy', '注册策略')}</TabsTrigger>
-              <TabsTrigger value="branding">{uiT('Branding', '品牌')}</TabsTrigger>
               <TabsTrigger value="payments">{uiT('Payments', '收款')}</TabsTrigger>
               <TabsTrigger value="units">{uiT('Billing mode', '计费模式')}</TabsTrigger>
+              <TabsTrigger value="branding">{uiT('Branding', '品牌')}</TabsTrigger>
             </TabsList>
           }
         />

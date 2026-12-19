@@ -16,7 +16,6 @@ SELECT EXISTS (
             (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 403, 404, 429, 502, 503, 504, 529))
             OR f.kind IN (
                 'upstream_connection_error',
-                'upstream_region_unavailable',
                 'upstream_account_restricted'
             )
             OR (f.kind='upstream_timeout' AND f.transport_phase='connection')

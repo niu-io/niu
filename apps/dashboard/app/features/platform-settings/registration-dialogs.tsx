@@ -213,6 +213,10 @@ export function RejectRegistrationDialog({
     event.preventDefault();
     if (submitting) return;
     const trimmedNote = note.trim();
+    if (!trimmedNote) {
+      setErrorMessage(t('Enter a reason for rejecting this request.', '请填写拒绝原因。'));
+      return;
+    }
     if ([...trimmedNote].length > 500) {
       setErrorMessage(t('Review note must be 500 characters or fewer.', '审批备注最多 500 个字符。'));
       return;
@@ -221,8 +225,7 @@ export function RejectRegistrationDialog({
     setSubmitting(true);
     setErrorMessage('');
     try {
-      const payload: Record<string, string> = { expected_revision: record.revision };
-      if (trimmedNote) payload.note = trimmedNote;
+      const payload: Record<string, string> = { expected_revision: record.revision, note: trimmedNote };
       const result = await request<{ data: RegistrationRequestRecord; notification_sent?: boolean }>(
         token,
         `${REGISTRATION_QUEUE_PATH}/${encodeURIComponent(record.id)}/reject`,
@@ -277,13 +280,14 @@ export function RejectRegistrationDialog({
           </p>
 
           <div className="space-y-2">
-            <Label htmlFor="reject-note">{t('Reason / note (optional)', '拒绝说明（选填）')}</Label>
+            <Label htmlFor="reject-note">{t('Rejection reason', '拒绝原因')}</Label>
             <Textarea
               id="reject-note"
               rows={2}
+              required
               maxLength={500}
               disabled={submitting}
-              placeholder={t('Optional reason recorded in review history…', '可选，记录于审批记录…')}
+              placeholder={t('Required reason recorded in review history…', '必填，记录于审批历史…')}
               value={note}
               onChange={event => {
                 setNote(event.target.value);
@@ -302,7 +306,7 @@ export function RejectRegistrationDialog({
             <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
               {t('Cancel', '取消')}
             </Button>
-            <Button type="submit" variant="destructive" disabled={submitting}>
+            <Button type="submit" variant="destructive" disabled={submitting || !note.trim()}>
               <IconX size={16} aria-hidden="true" />
               <span>{submitting ? t('Rejecting…', '正在拒绝…') : t('Reject request', '确认拒绝')}</span>
             </Button>

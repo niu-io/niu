@@ -3,15 +3,18 @@ mod babelark;
 mod deepseek;
 mod estimate;
 mod fastrouter;
+mod google;
 mod official;
 mod openrouter;
 mod qiniu;
 mod types;
+pub(crate) mod typesafe;
 use crate::catalog_metadata::CatalogMetadata;
 pub(crate) use estimate::{Quantity, estimate};
 pub(crate) use qiniu::model_square_metadata as qiniu_model_square_metadata;
+pub(crate) use qiniu::models as qiniu_models;
 use serde_json::Value;
-pub(crate) use types::{Descriptor, Pricing, now_ms};
+pub(crate) use types::{Descriptor, Pricing, decimal, now_ms};
 
 const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const PRICE_SOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -27,17 +30,19 @@ pub(crate) trait ProviderAdapter: Sync {
     }
     fn pricing(&self, document: &Value) -> Pricing;
 }
-pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 13] {
+pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 15] {
     [
         &openrouter::ADAPTER,
         &fastrouter::ADAPTER,
         &babelark::ADAPTER,
         &qiniu::ADAPTER,
         &deepseek::ADAPTER,
-        &official::GOOGLE,
+        &google::ADAPTER,
+        &typesafe::ADAPTER,
         &official::OPENAI,
         &official::ANTHROPIC,
         &official::QWEN,
+        &official::QWEN_INTL,
         &official::GLM,
         &official::VOLCENGINE,
         &official::MINIMAX,
@@ -268,6 +273,50 @@ pub(crate) async fn pricing(
     Ok(pricing)
 }
 
+/// Bounded public read of OpenRouter per-endpoint pricing for one model (`author/slug`).
+/// Never sends any saved credential and never follows redirects.
+pub(crate) async fn openrouter_endpoints(
+    state: &crate::state::AppState,
+    model_id: &str,
+) -> Result<Value, crate::error::ApiError> {
+    use crate::error::ApiError;
+    let trimmed = model_id.trim();
+    let Some((author, slug)) = trimmed.split_once('/') else {
+        return Err(ApiError::invalid_request(
+            "OpenRouter endpoint inspection requires a model ID in author/slug format",
+        ));
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    };
+    if !valid_part(author) || !valid_part(slug) {
+        return Err(ApiError::invalid_request("Invalid OpenRouter model ID"));
+    }
+    let url = format!("https://openrouter.ai/api/v1/models/{author}/{slug}/endpoints");
+    let client = crate::upstream::configured_client_for_endpoint(state, &url, PRICE_SOURCE_TIMEOUT)
+        .await
+        .map_err(|error| source_api_error(SourceFailure::from_endpoint(error)))?;
+    let body = read_source(&client, &url, types::PriceSupport::ModelCatalog)
+        .await
+        .map_err(source_api_error)?;
+    let document =
+        decode_document(&body, types::PriceSupport::ModelCatalog).map_err(source_api_error)?;
+    let mut parsed = openrouter::ADAPTER.parse_endpoints(trimmed, &document);
+    parsed["source_url"] = serde_json::json!(url);
+    parsed["source_digest"] = serde_json::json!(
+        ring::digest::digest(&ring::digest::SHA256, &body)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    parsed["observed_at_ms"] = serde_json::json!(now_ms());
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,7 +329,7 @@ mod tests {
             assert!(!descriptor.capabilities.is_empty(), "{}", descriptor.id);
             assert!(descriptor.capabilities.len() <= 8, "{}", descriptor.id);
             match descriptor.id {
-                "openrouter" | "deepseek" => {
+                "openrouter" | "deepseek" | "google" | "typesafe" => {
                     assert_eq!(descriptor.price_currency, Some("USD"), "{}", descriptor.id)
                 }
                 "qiniu" => assert_eq!(descriptor.price_currency, Some("CNY"), "{}", descriptor.id),
@@ -307,9 +356,11 @@ mod tests {
             "qiniu",
             "deepseek",
             "google",
+            "typesafe",
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",

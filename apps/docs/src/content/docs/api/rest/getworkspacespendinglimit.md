@@ -82,8 +82,13 @@ Content type: `application/json`.
           "required": [
             "currency",
             "limit_nanos",
+            "monthly_limit_nanos",
+            "monthly_timezone",
+            "monthly_period_start",
+            "monthly_resets_at",
             "revision",
-            "committed_nanos"
+            "committed_nanos",
+            "monthly_committed_nanos"
           ],
           "properties": {
             "currency": {
@@ -96,7 +101,27 @@ Content type: `application/json`.
                 "null"
               ],
               "pattern": "^[0-9]+$",
-              "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+              "description": "Cumulative spending cap as an exact nonnegative decimal integer, or null."
+            },
+            "monthly_limit_nanos": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9]+$",
+              "description": "Calendar-month spending cap as an exact nonnegative decimal integer, or null."
+            },
+            "monthly_timezone": {
+              "type": "string",
+              "description": "IANA timezone used for monthly reset boundaries (defaults to UTC)."
+            },
+            "monthly_period_start": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "monthly_resets_at": {
+              "type": "string",
+              "format": "date-time"
             },
             "revision": {
               "type": [
@@ -109,7 +134,12 @@ Content type: `application/json`.
             "committed_nanos": {
               "type": "string",
               "pattern": "^[0-9]+$",
-              "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+              "description": "Cumulative committed usage as an exact nonnegative decimal integer."
+            },
+            "monthly_committed_nanos": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "description": "Current calendar month committed usage as an exact nonnegative decimal integer."
             }
           }
         },

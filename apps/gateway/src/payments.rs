@@ -810,7 +810,7 @@ pub(crate) async fn create_topup(
     let auth = state
         .authorize_admin_headers(&headers, AdminPermission::Write)
         .await?;
-    if !auth.permits_billing_account(organization) {
+    if !auth.can_manage_platform() && !auth.permits_billing_account(organization) {
         return Err(ApiError::not_found());
     }
     let member = match auth {
@@ -1094,7 +1094,7 @@ pub(crate) async fn topup_history(
     let auth = state
         .authorize_admin_headers(&headers, AdminPermission::Read)
         .await?;
-    if !auth.permits_billing_account(organization) {
+    if !auth.can_manage_platform() && !auth.permits_billing_account(organization) {
         return Err(ApiError::not_found());
     }
     let (mut data, next_cursor) = state
@@ -1251,7 +1251,7 @@ pub(crate) async fn payment_methods(
     let auth = state
         .authorize_admin_headers(&headers, AdminPermission::Read)
         .await?;
-    if !auth.permits_billing_account(organization) {
+    if !auth.can_manage_platform() && !auth.permits_billing_account(organization) {
         return Err(ApiError::not_found());
     }
     if query.currency.as_ref().is_some_and(|currency| {
@@ -1472,7 +1472,7 @@ pub(crate) async fn topup_status(
     let auth = state
         .authorize_admin_headers(&headers, AdminPermission::Read)
         .await?;
-    if !auth.permits_billing_account(organization) {
+    if !auth.can_manage_platform() && !auth.permits_billing_account(organization) {
         return Err(ApiError::not_found());
     }
     topup_response(&state, organization, order).await
@@ -1656,7 +1656,7 @@ pub(crate) async fn reconcile(
     let auth = state
         .authorize_admin_headers(&headers, AdminPermission::Write)
         .await?;
-    if !auth.permits_billing_account(organization) {
+    if !auth.can_manage_platform() && !auth.permits_billing_account(organization) {
         return Err(ApiError::not_found());
     }
     let saved = state
@@ -2761,6 +2761,230 @@ pub(crate) async fn stripe_notify(
         .map_err(|_| ApiError::invalid_request("Invalid Stripe notification"))?;
     let event: Value = serde_json::from_slice(&body)
         .map_err(|_| ApiError::invalid_request("Invalid Stripe notification"))?;
+    // Handle signed Stripe refund events (`refund.created`, `refund.updated`,
+    // `refund.failed`) strictly by:
+    // 1. Checking ALREADY-VERIFIED refund proofs by `(gateway, merchant, event_id)` OR
+    //    `(gateway, merchant, external_refund_id)` FIRST (without excluding terminal or
+    //    unfrozen reversals), re-verifying against the bound real transaction and outcome:
+    //    consistent replay -> 2xx OK; any semantic or transaction divergence -> isolated
+    //    409 Conflict (NEVER falling through onto a sibling partial reversal!).
+    // 2. Only when neither `event_id` nor `external_refund_id` has been recorded, resolving
+    //    an unambiguous active non-terminal reversal via the independently persisted real
+    //    original `payment_intent` binding (never trusting caller-writable metadata).
+    if matches!(
+        event.get("type").and_then(Value::as_str),
+        Some("refund.created" | "refund.updated" | "refund.failed")
+    ) {
+        if mock_runtime::available() {
+            return Err(ApiError::invalid_request(
+                "Simulated payment runtime cannot verify external cash refunds",
+            ));
+        }
+        let webhook_event_id = event
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ApiError::invalid_request("Stripe refund missing event id"))?;
+        let webhook_refund_id = event
+            .pointer("/data/object/id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ApiError::invalid_request("Stripe refund missing refund id"))?;
+        let webhook_pi = event
+            .pointer("/data/object/payment_intent")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError::invalid_request("Stripe refund missing original payment_intent")
+            })?;
+        let webhook_currency = event
+            .pointer("/data/object/currency")
+            .and_then(Value::as_str)
+            .map(|s| s.to_ascii_uppercase())
+            .ok_or_else(|| ApiError::invalid_request("Stripe refund missing currency"))?;
+        let webhook_amount_nanos = event
+            .pointer("/data/object/amount")
+            .and_then(Value::as_i64)
+            .and_then(|minor| minor.checked_mul(10_000_000))
+            .filter(|&v| v > 0)
+            .ok_or_else(|| ApiError::invalid_request("Stripe refund missing amount"))?;
+
+        // Step 1: Check already-recorded proofs BEFORE filtering active reversals.
+        let recorded = state
+            .store
+            .find_recorded_refund_proofs(
+                "stripe",
+                &runtime.merchant,
+                webhook_event_id,
+                webhook_refund_id,
+            )
+            .await
+            .map_err(ApiError::from_store)?;
+        if recorded.len() > 1 {
+            return Err(
+                ApiError::from_store(niu_storage::StoreError::Conflict).with_message(
+                    "Conflicting Stripe refund event or refund identifier replay isolated",
+                ),
+            );
+        }
+        if let Some(proof) = recorded.into_iter().next() {
+            let expected_currency = proof.currency.to_ascii_lowercase();
+            let verified = niu_payments::stripe::verify_refund_event(
+                &body,
+                signature,
+                &runtime.endpoint_secret,
+                now,
+                &niu_payments::stripe::ExpectedRefund {
+                    payment_intent: &proof.original_transaction_ref,
+                    charge_id: proof.provider_charge_id.as_deref(),
+                    currency: &expected_currency,
+                    amount_nanos: proof.amount_nanos,
+                    live_mode: runtime.live_mode,
+                },
+            )
+            .map_err(|_| {
+                ApiError::from_store(niu_storage::StoreError::Conflict).with_message(
+                    "Stripe refund replay does not match recorded original transaction binding",
+                )
+            })?;
+            let same_event_consistent =
+                verified.event_id != proof.event_id || verified.event_type == proof.event_type;
+            let outcome_consistent = match verified.outcome {
+                niu_payments::stripe::VerifiedRefundOutcome::Succeeded => {
+                    proof.outcome == "succeeded"
+                }
+                niu_payments::stripe::VerifiedRefundOutcome::Failed { .. } => {
+                    proof.outcome == "failed"
+                }
+                niu_payments::stripe::VerifiedRefundOutcome::Pending => false,
+            };
+            if verified.refund_id != proof.external_refund_id
+                || verified.payment_intent != proof.original_transaction_ref
+                || proof.livemode != runtime.live_mode
+                || !same_event_consistent
+                || !outcome_consistent
+            {
+                return Err(
+                    ApiError::from_store(niu_storage::StoreError::Conflict).with_message(
+                        "Conflicting semantics for already-verified Stripe refund isolated",
+                    ),
+                );
+            }
+            // Consistent replay (same event_id or another event_id for the same
+            // external_refund_id with exact matching transaction and outcome): 2xx OK.
+            return Ok(axum::http::StatusCode::OK);
+        }
+
+        // STEP 2: No prior proof exists for this event_id or external_refund_id.
+        let optional_reversal_id = event
+            .pointer("/data/object/metadata/reversal_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let Some(target) = state
+            .store
+            .purchase_reversal_verification_target_by_payment_intent(
+                "stripe",
+                &runtime.merchant,
+                webhook_pi,
+                &webhook_currency,
+                webhook_amount_nanos,
+                optional_reversal_id,
+            )
+            .await
+            .map_err(ApiError::from_store)?
+        else {
+            // No verified original payment_intent binding matches this refund (or
+            // legacy order lacks payment_intent binding): reject without falsely
+            // confirming any pending reversal.
+            return Err(ApiError::invalid_request(
+                "Stripe refund does not match a verified original payment binding",
+            ));
+        };
+        let expected_currency = target.payment_currency.to_ascii_lowercase();
+        let verified = niu_payments::stripe::verify_refund_event(
+            &body,
+            signature,
+            &runtime.endpoint_secret,
+            now,
+            &niu_payments::stripe::ExpectedRefund {
+                payment_intent: &target.provider_payment_intent,
+                charge_id: target.provider_charge_id.as_deref(),
+                currency: &expected_currency,
+                amount_nanos: target.refund_payment_nanos,
+                live_mode: runtime.live_mode,
+            },
+        )
+        .map_err(|_| ApiError::invalid_request("Invalid Stripe refund evidence"))?;
+        let sig_hash: [u8; 32] = {
+            use sha2::Digest;
+            sha2::Sha256::digest(signature.as_bytes()).into()
+        };
+        let payload_hash: [u8; 32] = {
+            use sha2::Digest;
+            sha2::Sha256::digest(&body).into()
+        };
+        match verified.outcome {
+            niu_payments::stripe::VerifiedRefundOutcome::Pending => {
+                // Keep frozen until a definite succeeded or failed event arrives.
+                return Ok(axum::http::StatusCode::OK);
+            }
+            niu_payments::stripe::VerifiedRefundOutcome::Succeeded => {
+                state
+                    .store
+                    .record_verified_external_refund_proof(
+                        target.organization_id,
+                        target.order_id,
+                        target.reversal_id,
+                        niu_storage::VerifiedExternalRefundProofInput {
+                            gateway: "stripe",
+                            merchant: &runtime.merchant,
+                            original_transaction_ref: &verified.payment_intent,
+                            external_refund_id: &verified.refund_id,
+                            event_id: &verified.event_id,
+                            event_type: &verified.event_type,
+                            currency: &webhook_currency,
+                            amount_nanos: verified.amount_nanos,
+                            succeeded: true,
+                            failure_reason: None,
+                            signature_sha256: &sig_hash,
+                            payload_sha256: &payload_hash,
+                            livemode: runtime.live_mode,
+                            simulated: false,
+                        },
+                    )
+                    .await
+                    .map_err(ApiError::from_store)?;
+            }
+            niu_payments::stripe::VerifiedRefundOutcome::Failed { failure_reason } => {
+                state
+                    .store
+                    .record_verified_external_refund_proof(
+                        target.organization_id,
+                        target.order_id,
+                        target.reversal_id,
+                        niu_storage::VerifiedExternalRefundProofInput {
+                            gateway: "stripe",
+                            merchant: &runtime.merchant,
+                            original_transaction_ref: &verified.payment_intent,
+                            external_refund_id: &verified.refund_id,
+                            event_id: &verified.event_id,
+                            event_type: &verified.event_type,
+                            currency: &webhook_currency,
+                            amount_nanos: verified.amount_nanos,
+                            succeeded: false,
+                            failure_reason: Some(&failure_reason),
+                            signature_sha256: &sig_hash,
+                            payload_sha256: &payload_hash,
+                            livemode: runtime.live_mode,
+                            simulated: false,
+                        },
+                    )
+                    .await
+                    .map_err(ApiError::from_store)?;
+            }
+        }
+        return Ok(axum::http::StatusCode::OK);
+    }
     let reference = event
         .pointer("/data/object/client_reference_id")
         .and_then(Value::as_str)
@@ -2827,6 +3051,62 @@ pub(crate) async fn stripe_notify(
         &expected,
     )
     .map_err(|_| ApiError::invalid_request("Invalid Stripe payment evidence"))?;
+    let event_id = event
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(paid.session_id());
+    let event_type = event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("checkout.session.completed");
+    let sig_hash: [u8; 32] = {
+        use sha2::Digest;
+        sha2::Sha256::digest(signature.as_bytes()).into()
+    };
+    let payload_hash: [u8; 32] = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&body).into()
+    };
+    state
+        .store
+        .record_verified_topup_notification(order.organization_id, order.id)
+        .await
+        .map_err(ApiError::from_store)?;
+    state
+        .store
+        .record_payment_notification_proof(
+            order.id,
+            if mock_runtime::available() {
+                "mock"
+            } else {
+                "stripe"
+            },
+            &runtime.merchant,
+            event_id,
+            event_type,
+            &sig_hash,
+            &payload_hash,
+            runtime.live_mode,
+            mock_runtime::available(),
+        )
+        .await
+        .map_err(ApiError::from_store)?;
+    if !mock_runtime::available()
+        && let Some(pi) = paid.payment_intent()
+    {
+        state
+            .store
+            .record_payment_order_external_transaction(
+                order.id,
+                "stripe",
+                &runtime.merchant,
+                pi,
+                None,
+            )
+            .await
+            .map_err(ApiError::from_store)?;
+    }
     state
         .store
         .settle_verified_customer_topup(
@@ -2845,6 +3125,11 @@ pub(crate) async fn stripe_notify(
             .map_err(ApiError::from_store)?
         && let Some(digest) = readiness::stripe_configuration_digest(runtime, &currency)
     {
+        state
+            .store
+            .record_payment_signed_notification(order.id, "stripe", &digest)
+            .await
+            .map_err(ApiError::from_store)?;
         state
             .store
             .verify_payment_callback(order.id, "stripe", &digest)
@@ -3081,6 +3366,479 @@ mod stripe_tests {
                 .unwrap()
         );
     }
+
+    #[sqlx::test(migrator = "niu_storage::MIGRATOR")]
+    #[ignore = "requires PostgreSQL"]
+    async fn stripe_refund_webhook_replays_and_isolates_semantics_across_partial_reversals(
+        pool: sqlx::PgPool,
+    ) {
+        let store = niu_storage::Store::from_pool(pool.clone());
+        store.configure_platform_currency("USD").await.unwrap();
+        let company = store
+            .create_prepaid_organization("Stripe Refund Replay Corp", "USD")
+            .await
+            .unwrap();
+        store
+            .publish_customer_unit_definition(
+                niu_storage::CustomerUnitDefinitionInput {
+                    name: "Niu Credits",
+                    display_precision: 2,
+                    expected_revision: 0,
+                    idempotency_key: Uuid::new_v4(),
+                },
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap();
+        store
+            .publish_customer_unit_purchase_rule(
+                niu_storage::CustomerUnitPurchaseRuleInput {
+                    definition_revision: 1,
+                    payment_currency: "USD",
+                    conversion: niu_metered_cost::CreditConversion::new(2, 1).unwrap(),
+                    expected_revision: 1,
+                    idempotency_key: Uuid::new_v4(),
+                },
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap();
+        let preview = store
+            .prepare_customer_unit_mode(
+                "credits",
+                2,
+                Uuid::new_v4(),
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap();
+        let preview_id = Uuid::parse_str(preview["id"].as_str().unwrap()).unwrap();
+        store
+            .publish_customer_unit_mode(
+                preview_id,
+                2,
+                Uuid::new_v4(),
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap();
+
+        let merchant = "liveMerchant01";
+        let mut state = AppState::new(
+            toml::from_str("[models]").unwrap(),
+            store.clone(),
+            crate::state::TokenSet::parse(
+                "NIU_ADMIN_TOKENS",
+                "stripe-test-installation-token-123456789".into(),
+            )
+            .unwrap(),
+            std::collections::HashMap::new(),
+        );
+        state.stripe_payments = Some(std::sync::Arc::new(StripeRuntime {
+            merchant: merchant.into(),
+            endpoint_secret: "whsec_live_test_secret".into(),
+            live_mode: true,
+            checkout: None,
+        }));
+        let app = crate::web::router(state);
+
+        let sign_webhook = |event: &Value| {
+            let body = serde_json::to_vec(event).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let mut mac = Hmac::<Sha256>::new_from_slice(b"whsec_live_test_secret").unwrap();
+            mac.update(format!("{now}.").as_bytes());
+            mac.update(&body);
+            let hex: String = mac
+                .finalize()
+                .into_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            Request::post("/payments/stripe/notify")
+                .header("stripe-signature", format!("t={now},v1={hex}"))
+                .body(Body::from(body))
+                .unwrap()
+        };
+
+        // Helper: create a $20 cash-backed live order with verified payment_intent.
+        let create_live_order = |session_id: &'static str, pi: &'static str| {
+            let store = store.clone();
+            async move {
+                let quote = store
+                    .prepare_customer_unit_quote(
+                        company,
+                        niu_storage::CustomerUnitQuoteInput {
+                            rule_revision: 2,
+                            payment_nanos: 20_000_000_000,
+                            idempotency_key: Uuid::new_v4(),
+                        },
+                        niu_storage::OperatorAuditActor::Installation,
+                    )
+                    .await
+                    .unwrap();
+                let quote_id = Uuid::parse_str(quote["id"].as_str().unwrap()).unwrap();
+                let order = store
+                    .create_authorized_customer_topup_with_quote(
+                        company,
+                        &niu_storage::TopupInput {
+                            currency: "USD",
+                            amount_nanos: 20_000_000_000,
+                            aggregator: "stripe",
+                            merchant,
+                            payment_method: "card",
+                            idempotency_key: Uuid::new_v4(),
+                        },
+                        None,
+                        None,
+                        Some(quote_id),
+                    )
+                    .await
+                    .unwrap();
+                store
+                    .bind_customer_topup_provider(company, order.id, session_id)
+                    .await
+                    .unwrap();
+                store
+                    .settle_verified_customer_topup(company, order.id, session_id, 20_000_000_000)
+                    .await
+                    .unwrap();
+                store
+                    .record_payment_order_external_transaction(
+                        order.id, "stripe", merchant, pi, None,
+                    )
+                    .await
+                    .unwrap();
+                order.id
+            }
+        };
+
+        // Scenario 1: Two identical-amount ($10) partial reversals on ONE $20 order.
+        let order_a = create_live_order("cs_live_r103_a", "pi_live_r103_a").await;
+        let rev_a1 = store
+            .reverse_customer_unit_purchase(
+                company,
+                order_a,
+                20_000_000_000, // 20 credits = $10
+                "Partial refund 1",
+                Uuid::new_v4(),
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let rev_a1_id = Uuid::parse_str(rev_a1["id"].as_str().unwrap()).unwrap();
+        let rev_a2 = store
+            .reverse_customer_unit_purchase(
+                company,
+                order_a,
+                20_000_000_000, // 20 credits = $10
+                "Partial refund 2",
+                Uuid::new_v4(),
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let rev_a2_id = Uuid::parse_str(rev_a2["id"].as_str().unwrap()).unwrap();
+
+        // Confirm rev_a1 via refund.created (succeeded).
+        let evt_a1_created = json!({
+            "id": "evt_a1_created",
+            "object": "event",
+            "type": "refund.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_a1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_live_r103_a",
+                    "metadata": { "reversal_id": rev_a1_id.to_string() }
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_a1_created))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Replay exact same event_id (even without metadata!) -> 200 OK; rev_a2 stays awaiting!
+        let evt_a1_replay_no_meta = json!({
+            "id": "evt_a1_created",
+            "object": "event",
+            "type": "refund.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_a1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_live_r103_a"
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_a1_replay_no_meta))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Different event_id for SAME external_refund_id (refund.updated succeeded) -> 200 OK;
+        // NO unique-key collision and rev_a2 MUST NOT be confirmed!
+        let evt_a1_updated_same_refund = json!({
+            "id": "evt_a1_updated_2",
+            "object": "event",
+            "type": "refund.updated",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_a1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_live_r103_a"
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_a1_updated_same_refund))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Conflicting semantic event (failed) for SAME re_a1_001 -> isolated 409; rev_a2 untouched!
+        let evt_a1_conflict_fail = json!({
+            "id": "evt_a1_conflict_fail",
+            "object": "event",
+            "type": "refund.failed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_a1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "failed",
+                    "failure_reason": "lost_or_stolen_card",
+                    "payment_intent": "pi_live_r103_a"
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_a1_conflict_fail))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        // Verify rev_a2 is STILL awaiting_external_refund!
+        let status_a2: String = sqlx::query_scalar(
+            "SELECT status FROM customer_unit_purchase_refund_events WHERE reversal_id = $1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(rev_a2_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status_a2, "awaiting_external_refund");
+
+        // Scenario 2: Failed & explicitly unfrozen reversal rev_b1 + sibling same-amount rev_b2.
+        let order_b = create_live_order("cs_live_r103_b", "pi_live_r103_b").await;
+        let rev_b1 = store
+            .reverse_customer_unit_purchase(
+                company,
+                order_b,
+                20_000_000_000,
+                "Partial B1",
+                Uuid::new_v4(),
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let rev_b1_id = Uuid::parse_str(rev_b1["id"].as_str().unwrap()).unwrap();
+        let rev_b2 = store
+            .reverse_customer_unit_purchase(
+                company,
+                order_b,
+                20_000_000_000,
+                "Partial B2",
+                Uuid::new_v4(),
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let rev_b2_id = Uuid::parse_str(rev_b2["id"].as_str().unwrap()).unwrap();
+
+        let evt_b1_failed = json!({
+            "id": "evt_b1_failed",
+            "object": "event",
+            "type": "refund.failed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_b1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "failed",
+                    "failure_reason": "expired_or_canceled_card",
+                    "payment_intent": "pi_live_r103_b",
+                    "metadata": { "reversal_id": rev_b1_id.to_string() }
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_b1_failed))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Unfreeze rev_b1 (now terminal external_refund_failed_unfrozen).
+        store
+            .unfreeze_failed_customer_unit_purchase_refund(
+                company,
+                order_b,
+                rev_b1_id,
+                niu_storage::UnfreezeFailedPurchaseRefundInput {
+                    reason: "Card closed; unfreeze B1",
+                    expected_revision: 2,
+                    idempotency_key: Uuid::new_v4(),
+                },
+                niu_storage::OperatorAuditActor::Installation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Replaying evt_b1_failed (or another failed event for re_b1_001) after unfreeze ->
+        // 200 OK idempotently, NEVER touching sibling rev_b2!
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_b1_failed))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let evt_b1_failed_upd = json!({
+            "id": "evt_b1_failed_upd",
+            "object": "event",
+            "type": "refund.updated",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_b1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "failed",
+                    "failure_reason": "expired_or_canceled_card",
+                    "payment_intent": "pi_live_r103_b"
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_b1_failed_upd))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Late conflicting succeeded event for re_b1_001 -> isolated 409, NEVER routes to rev_b2!
+        let evt_b1_late_succeeded = json!({
+            "id": "evt_b1_late_ok",
+            "object": "event",
+            "type": "refund.updated",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_b1_001",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_live_r103_b"
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_b1_late_succeeded))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        let status_b2_before: String = sqlx::query_scalar(
+            "SELECT status FROM customer_unit_purchase_refund_events WHERE reversal_id = $1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(rev_b2_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status_b2_before, "awaiting_external_refund");
+
+        // Distinct brand-new refund re_b2_002 confirms rev_b2 cleanly!
+        let evt_b2_new_refund = json!({
+            "id": "evt_b2_created_ok",
+            "object": "event",
+            "type": "refund.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "re_b2_002",
+                    "object": "refund",
+                    "amount": 1000,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_live_r103_b"
+                }
+            }
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(sign_webhook(&evt_b2_new_refund))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let status_b2_after: String = sqlx::query_scalar(
+            "SELECT status FROM customer_unit_purchase_refund_events WHERE reversal_id = $1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(rev_b2_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status_b2_after, "confirmed_external_refund");
+    }
 }
 
 async fn create_stripe_topup(
@@ -3234,7 +3992,25 @@ async fn reconcile_stripe(
         .await
         .map_err(|_| ApiError::upstream_message("Stripe payment could not be verified"))?
     {
-        niu_payments::stripe_transport::RetrievedCheckout::Paid { amount_nanos } => {
+        niu_payments::stripe_transport::RetrievedCheckout::Paid {
+            amount_nanos,
+            payment_intent,
+        } => {
+            if !mock_runtime::available()
+                && let Some(ref pi) = payment_intent
+            {
+                state
+                    .store
+                    .record_payment_order_external_transaction(
+                        order.id,
+                        "stripe",
+                        &runtime.merchant,
+                        pi,
+                        None,
+                    )
+                    .await
+                    .map_err(ApiError::from_store)?;
+            }
             state
                 .store
                 .settle_verified_customer_topup(

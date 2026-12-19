@@ -119,7 +119,10 @@ export async function lookupProviderDefaultTextSchedule(
       const offer =
         offersRes.status === 'fulfilled' && Array.isArray(offersRes.value?.data)
           ? offersRes.value.data.find(
-              item => item.model_alias === modelAlias && item.rate_kind !== 'media' && item.currency === currency,
+              item =>
+                (item.public_model_id === modelAlias || item.model_alias === modelAlias) &&
+                item.rate_kind !== 'media' &&
+                item.currency === currency,
             ) ?? null
           : null;
       const offerSchedule: ComparableTextSchedule | null =

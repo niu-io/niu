@@ -4,7 +4,9 @@ mod image_readiness;
 mod image_source_uploads;
 mod image_sources;
 mod inference;
-pub(crate) use inference::static_route_revision;
+pub(crate) use inference::{
+    is_regional_rejection, parse_retry_after_seconds, static_route_revision,
+};
 mod invitations;
 mod management;
 mod mcp;

@@ -924,3 +924,42 @@ not promise that prompting guarantees a particular number of calls. The verified
 shape is multiple calls carried by sequential blocks, not interleaved block
 streaming or a claim about concurrent client-side tool execution. No fixture
 outcome is used as evidence.
+
+## Native TypeSafe / Jev System One (`POST /v1/systemone`)
+
+`POST /v1/systemone` implements native structured-judgment forwarding under
+`Protocol::Decisions` alongside the bounded schema helper `POST /v1/decisions`.
+
+- **Protocol isolation & `pool/` authorization**: Requests authorize under the
+  `decisions` invocation protocol and require routes explicitly enabled for
+  `Protocol::Decisions` (`requirements.decisions = true`). When a caller targets
+  `pool/<alias>`, candidate selection enforces both workspace key model grants
+  and explicit decisions-protocol authorization so structured user payloads are
+  never dispatched to ordinary chat sources.
+- **Official typed question contract**: Pre-dispatch validation requires `model`
+  (non-empty string), `state` (string, JSON object, or JSON array), and a
+  non-empty `questions` map where every value is a typed question object with a
+  non-empty string `type` (`noul`, `choice` with non-empty object `criteria` of
+  1–255 options, `score` with non-empty array `criteria` of 1–10 levels, `box`,
+  or forward-compatible native question types). Bare string values in `questions`
+  are rejected with HTTP `400` before dispatch. Optional `assets` and native
+  extension fields are forwarded intact; `TypeSafe-Danger-Zone-Images` and
+  `TypeSafe-Danger-Zone-Long-Context` headers are forwarded verbatim while
+  stripping hop-by-hop and credential headers. Streaming is rejected before
+  dispatch (`400`).
+- **Single-billing shared state & Gateway Pass-Through Charter**: Evaluating
+  multiple named questions against a shared `state` executes in a single upstream
+  call so shared prompt tokens are billed once under standard admission,
+  pre-dispatch procurement pinning, and itemized payable accounting. Every
+  dispatched upstream response—including HTTP `451` legal/region restrictions and
+  any `2xx` body regardless of partial schema or missing `usage` metadata—is
+  returned faithfully with its original status code, unmodified body, and safe
+  response headers. Missing usage metadata is recorded as `reconciliation_required`
+  on the attempt instead of confiscating a paid response or re-dispatching.
+- **SDK and MCP parity**: `@niu-io/sdk` exposes `client.createSystemOne(request, options)`
+  with full TypeScript question/answer types and optional `dangerZoneImages` /
+  `dangerZoneLongContext` options. `@niu-io/mcp` exposes `create_systemone` in
+  the `native_protocols` toolset group (preserving the lean default `core`
+  toolset). Live paid verification against an authorized TypeSafe account remains
+  an external acceptance gate; local unit/contract tests do not substitute for
+  live billing verification.

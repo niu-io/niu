@@ -351,8 +351,8 @@ async fn recovery_keeps_original_account_and_duplicate_jobs_cannot_rebind(pool: 
             niu_storage::VendorUpdate {
                 name: current.name,
                 api_base: current.api_base,
-                enabled: true,
-                credential_ciphertext: Some(vec![18; 48]),
+                enabled: false,
+                credential_ciphertext: None,
                 expected_revision: current.revision,
             },
         )

@@ -2043,6 +2043,16 @@ Each array entry is an alternative; schemes within one entry are required togeth
 }
 ```
 
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 50
+}
+```
+
 ### Responses
 
 HTTP 200: Sanitized connection incident page
@@ -5832,6 +5842,306 @@ HTTP 404: Unsupported OAuth provider.
 
 HTTP 501: Authentication origin or OAuth provider credentials are not configured.
 
+## Read platform admin overview summary and deduplicated today's requests
+
+`GET /api/v1/admin/overview`
+
+Platform administration only. Returns real today's requests deduplicated by logical operation_id, top recent requests with billing/provider evidence, pending reconciliation count, credentials needing procurement decisions, and platform-automatic jobs.
+
+Implementation: `implemented`. Operation: `getPlatformOverview`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`timezone` (query, optional)
+
+IANA timezone name for today's day boundary (defaults to UTC).
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Platform overview snapshot
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "timezone",
+        "window_start",
+        "window_end",
+        "today_requests",
+        "recent_requests",
+        "pending_reconciliation_count",
+        "missing_agreement_credentials",
+        "awaiting_official_pricing_credentials",
+        "active_onboarding_jobs"
+      ],
+      "properties": {
+        "timezone": {
+          "type": "string"
+        },
+        "window_start": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "window_end": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "today_requests": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "recent_requests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "pending_reconciliation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing_agreement_credentials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "awaiting_official_pricing_credentials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "active_onboarding_jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## List deduplicated customer requests across all workspaces for platform administration
+
+`GET /api/v1/admin/requests`
+
+Platform administration only. Returns deduplicated requests across all customer workspaces with filterable workspace slugs, token usage (including cached prompt tokens), customer billing, and provider payable summaries without exposing prompt/response content or internal UUIDs.
+
+Implementation: `implemented`. Operation: `listAdminRequests`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`customer` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`outcome` (query, optional)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "direct_completed",
+    "auto_failover",
+    "not_executed",
+    "pending_verification"
+  ]
+}
+```
+
+`model` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`before` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "date-time"
+}
+```
+
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 100
+}
+```
+
+### Responses
+
+HTTP 200: Platform request list with summary and workspace filter list
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "summary",
+    "workspaces",
+    "data",
+    "next_before"
+  ],
+  "properties": {
+    "summary": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "workspaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "next_before": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## Read routing, token, customer charge, and provider payable evidence for a request
+
+`GET /api/v1/admin/requests/{reference}`
+
+Platform administration only. Resolves a request by its public reference (e.g. run-1) and returns multi-attempt routing, token counts (including cached prompt tokens), customer charges, and provider payables without exposing message content or internal UUIDs.
+
+Implementation: `implemented`. Operation: `getAdminRequestEvidence`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`reference` (path, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Request routing and billing evidence
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Request reference not found
+
 ## Sign in to the configured shared demo account
 
 `POST /api/v1/auth/browser/demo`
@@ -7656,7 +7966,7 @@ HTTP 409: The operator membership is already linked to a different account ident
 
 `GET /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Generalized passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/429/502/503/529 or connection error) across managed text routes within 60 seconds pause new selection for 60 seconds; upstream HTTP 429/503/529 responses with an integer Retry-After header may immediately apply a bounded 5-300 second cooldown. Uncertain execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish, or platform administrators can clear an active cooldown immediately via DELETE.
+Platform administration only. Evidence-gated passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/502/503/529 or connection error) across managed text routes within 60 seconds isolate new selection; upstream HTTP 503/529 responses with a Retry-After header or HTTP 402/insufficient_quota immediately isolate the credential, honoring the upstream Retry-After wait window without premature truncation. Per-model HTTP 429 rate limits isolate only the affected model in per-model health rather than unrelated sibling models. Uncertain execution never counts. State is shared in PostgreSQL, survives restart, and cooldown expiry only permits bounded verification rechecks — recovery requires new valid execution evidence after the failure, and manual clearing without evidence is forbidden.
 
 Implementation: `implemented`. Operation: `getVendorCooldown`.
 
@@ -7685,7 +7995,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Current state and fixed policy. Expired deadlines may remain in history while active is false.
+HTTP 200: Current isolation state and recovery status. When active is true, cooling_down indicates an active wait window while awaiting_verification indicates the wait window elapsed and new valid execution evidence is still required before traffic resumes.
 
 Content type: `application/json`.
 
@@ -7705,15 +8015,19 @@ Content type: `application/json`.
         "window_seconds",
         "cooldown_seconds",
         "active",
+        "cooling_down",
+        "awaiting_verification",
         "cooldown_until",
-        "qualifying_failures"
+        "qualifying_failures",
+        "auto_recheck_state"
       ],
       "properties": {
         "policy_revision": {
           "type": "string",
           "enum": [
             "openrouter-auth-cooldown-v1",
-            "gateway-safe-cooldown-v2"
+            "gateway-safe-cooldown-v2",
+            "gateway-safe-cooldown-v3"
           ]
         },
         "failure_threshold": {
@@ -7731,12 +8045,76 @@ Content type: `application/json`.
         "active": {
           "type": "boolean"
         },
+        "cooling_down": {
+          "type": "boolean"
+        },
+        "awaiting_verification": {
+          "type": "boolean"
+        },
+        "recovery_required": {
+          "type": "boolean"
+        },
         "cooldown_until": {
           "type": [
             "string",
             "null"
           ],
           "format": "date-time"
+        },
+        "retry_after_until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "retry_after_remaining_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "tripped_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "last_failure_http_status": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_failure_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovered_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "recovery_evidence_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auto_recheck_state": {
+          "type": "string"
+        },
+        "auto_recheck_blocked_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "qualifying_failures": {
           "type": "integer",
@@ -7757,11 +8135,11 @@ HTTP 404: Credential not found.
 
 HTTP 503: Storage unavailable.
 
-## Clear credential safe-failure cooldown
+## Manual cooldown bypass rejected (verification evidence required)
 
 `DELETE /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.
+Platform administration only. Manual clearing of credential isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a bounded verification probe with explicit budget authorization or wait for automatic bounded recovery.
 
 Implementation: `implemented`. Operation: `clearVendorCooldown`.
 
@@ -7790,74 +8168,13 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Updated cooldown state after clearing.
-
-Content type: `application/json`.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "data"
-  ],
-  "properties": {
-    "data": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "policy_revision",
-        "failure_threshold",
-        "window_seconds",
-        "cooldown_seconds",
-        "active",
-        "cooldown_until",
-        "qualifying_failures"
-      ],
-      "properties": {
-        "policy_revision": {
-          "type": "string",
-          "enum": [
-            "openrouter-auth-cooldown-v1",
-            "gateway-safe-cooldown-v2"
-          ]
-        },
-        "failure_threshold": {
-          "type": "integer",
-          "const": 3
-        },
-        "window_seconds": {
-          "type": "integer",
-          "const": 60
-        },
-        "cooldown_seconds": {
-          "type": "integer",
-          "const": 60
-        },
-        "active": {
-          "type": "boolean"
-        },
-        "cooldown_until": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time"
-        },
-        "qualifying_failures": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    }
-  }
-}
-```
-
 HTTP 401: Invalid administrative credential.
 
 HTTP 403: Platform permission required.
 
 HTTP 404: Credential not found.
+
+HTTP 409: Manual cooldown clearing without new valid execution evidence is rejected.
 
 HTTP 503: Storage unavailable.
 
@@ -9422,6 +9739,16 @@ Each array entry is an alternative; schemes within one entry are required togeth
 }
 ```
 
+`timezone` (query, optional)
+
+Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet.
+
+```json
+{
+  "type": "string"
+}
+```
+
 ### Responses
 
 HTTP 200: Current scoped state
@@ -9618,9 +9945,7 @@ HTTP 404: Workspace unavailable in the authorized scope
 
 HTTP 400: Invalid currency, decimal value or history query
 
-HTTP 402: Limit is below existing workspace commitment
-
-HTTP 409: Revision conflict or unavailable currency account
+HTTP 409: Limit is below existing workspace commitment, revision conflict, or unavailable currency account
 
 HTTP 422: JSON input shape is invalid
 
@@ -9724,6 +10049,167 @@ HTTP 403: Insufficient role permissions
 HTTP 404: Workspace unavailable in the authorized scope
 
 HTTP 400: Invalid currency, decimal value or history query
+
+## List workspace spending limits as platform administrator
+
+`GET /api/v1/admin/workspaces/{workspace}/limits`
+
+Platform administration only. Returns spending limit summaries per customer account currency for the specified workspace without requiring customer workspace membership.
+
+Implementation: `implemented`. Operation: `adminListWorkspaceSpendingLimits`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`timezone` (query, optional)
+
+Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet.
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Workspace spending summaries
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/WorkspaceSpendingSummary"
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Workspace not found
+
+## Set a workspace spending limit as platform administrator
+
+`PUT /api/v1/admin/workspaces/{workspace}/limits/{currency}`
+
+Platform administration only. Updates the spending limit for a customer workspace in the specified currency guarded by expected_revision, recording the real platform administrator in audit history without requiring workspace membership.
+
+Implementation: `implemented`. Operation: `adminSetWorkspaceSpendingLimit`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`currency` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[A-Z]{3}$"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/WorkspaceSpendingInput"
+}
+```
+
+### Responses
+
+HTTP 200: Updated spending limit revision
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "revision"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid currency or decimal value
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Workspace not found
+
+HTTP 409: Limit is below existing workspace commitment, revision conflict, or unavailable currency account
 
 ## Get or create the installation default workspace
 
@@ -9873,6 +10359,77 @@ HTTP 401: Invalid or inference-only credential.
 HTTP 403: Credential lacks read permission.
 
 HTTP 404: No authorized workspace matches the reference.
+
+## Suspend or reactivate an individual workspace without affecting sibling workspaces
+
+`PUT /api/v1/workspaces/{workspace}/status`
+
+Platform administrators and organization owners/administrators (ManageOperators) may suspend or reactivate a single workspace. Suspension immediately blocks new inference dispatches and delegated agent usage for this workspace while allowing in-flight attempts to settle, keeping read-only history intact, and leaving sibling workspaces in the same organization completely unaffected. Responses carry Cache-Control: no-store.
+
+Implementation: `implemented`. Operation: `setWorkspaceStatus`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "maxLength": 81
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "active"
+  ],
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Updated workspace status and in-flight settlement counts.
+
+HTTP 400: Invalid reason.
+
+HTTP 401: Authentication required.
+
+HTTP 403: Insufficient permission to manage workspace lifecycle.
+
+HTTP 404: Workspace not found or outside authorized scope.
 
 ## Get an authorized organization by UUID or canonical slug
 
@@ -12023,6 +12580,11 @@ Content type: `application/json`.
     "external_invoice_receipts_nanos",
     "cash_receipt_reference_conflicts",
     "recorded_funding_reversals_nanos",
+    "verified_external_cash_refunds_nanos",
+    "pending_external_refund_freezes_nanos",
+    "unfrozen_failed_refund_requests_nanos",
+    "unfrozen_failed_refund_count",
+    "simulated_credit_withdrawals_nanos",
     "issued_gifts_nanos",
     "corrected_unused_gifts_nanos",
     "recognized_revenue_nanos",
@@ -12138,7 +12700,32 @@ Content type: `application/json`.
     "recorded_funding_reversals_nanos": {
       "type": "string",
       "pattern": "^-?[0-9]+$",
-      "description": "Ledger reversals of verified funding; not proof of an external refund transfer."
+      "description": "Verified cash funding reversals and confirmed external cash refunds; excludes unverified pending refund freezes."
+    },
+    "verified_external_cash_refunds_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Cryptographically verified confirmed external cash refunds in this interval."
+    },
+    "pending_external_refund_freezes_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Frozen purchased credit value awaiting external payment-channel refund verification; excluded from confirmed refunds."
+    },
+    "unfrozen_failed_refund_requests_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Refund request freezes restored after confirmed non-executing external refund failure."
+    },
+    "unfrozen_failed_refund_count": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Count of unfrozen failed external refund requests."
+    },
+    "simulated_credit_withdrawals_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Non-cash withdrawals of simulated or zero-cash-backed credit lots."
     },
     "corrected_unused_gifts_nanos": {
       "type": "string",
@@ -14867,8 +15454,7 @@ Content type: `application/json`.
       ],
       "additionalProperties": false,
       "required": [
-        "email",
-        "password"
+        "email"
       ],
       "properties": {
         "name": {
@@ -14883,10 +15469,14 @@ Content type: `application/json`.
           "maxLength": 254
         },
         "password": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 8,
           "maxLength": 1024,
-          "writeOnly": true
+          "writeOnly": true,
+          "description": "Optional explicit initial password. Omit to mint a one-time self-set-password setup link so administrators never handle plaintext credentials."
         }
       }
     },
@@ -14912,6 +15502,117 @@ HTTP 401: Authentication required
 HTTP 403: Platform administration required
 
 HTTP 409: Owner email is already registered or Idempotency-Key reused with different input
+
+## Check whether a customer owner email is available before onboarding
+
+`GET /api/v1/admin/customers/availability`
+
+Explicit platform administration required. Checks whether the supplied email address is already bound to an existing sign-in account so administrators receive immediate feedback before submitting atomic customer onboarding. Final uniqueness remains enforced atomically inside POST /api/v1/admin/customers.
+
+Implementation: `implemented`. Operation: `checkCustomerEmailAvailability`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`email` (query, required)
+
+```json
+{
+  "type": "string",
+  "maxLength": 254
+}
+```
+
+### Responses
+
+HTTP 200: Availability status
+
+HTTP 400: Invalid email format
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## Suspend or reactivate a customer organization while preserving financial history
+
+`PUT /api/v1/admin/customers/{customer}/status`
+
+Explicit platform administration required. Suspending a customer immediately blocks new inference dispatches across all its API keys while allowing in-flight attempts to settle and keeping all financial ledgers, balances, and request history read-only and non-deletable.
+
+Implementation: `implemented`. Operation: `setPlatformCustomerStatus`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`customer` (path, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "active"
+  ],
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Updated customer lifecycle status and in-flight settlement counts
+
+HTTP 400: Invalid reason
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Customer not found
 
 ## Read one customer company's overview, balances, workspaces, members, and recent billing activity
 
@@ -24414,6 +25115,293 @@ HTTP 422: Malformed request body
 
 HTTP 503: Storage unavailable
 
+## Submit an external refund voucher reference for pending verification
+
+`POST /api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/receipt`
+
+Platform administration required. Submits an external refund voucher reference for a cash-backed Credits purchase reversal, transitioning strictly to receipt_submitted_pending_verification. Manual operator input can never confirm an external refund (confirmed_external_refund requires cryptographic payment-channel refund verification matching merchant, original transaction, unique refund id, currency, and exact refund amount). Simulated and zero-cash-backing purchases, pending/unknown reversals, and terminal states are rejected with 409.
+
+Implementation: `implemented`. Operation: `submitCustomerUnitPurchaseRefundReceipt`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`order` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`reversal` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "external_reference",
+    "expected_revision",
+    "idempotency_key"
+  ],
+  "properties": {
+    "external_channel": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 80
+    },
+    "external_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500
+    },
+    "expected_revision": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Purchase reversal updated to receipt_submitted_pending_verification
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "external_refund_status",
+        "external_refund_revision"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "external_refund_status": {
+          "type": "string"
+        },
+        "external_refund_revision": {
+          "type": "string"
+        },
+        "external_refund_channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "external_refund_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid voucher fields
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Purchase reversal not found
+
+HTTP 409: Stale revision, already pending/terminal, duplicate reference, simulated purchase, or conflicting idempotency reuse
+
+## Unfreeze original purchase ranges after a verified external refund failure
+
+`POST /api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/unfreeze`
+
+Platform administration required. Releases frozen purchase lot ranges back to the customer's original cash-backed purchase lot ONLY when the reversal holds a verified external_refund_failed proof from the payment channel. Transitions irreversibly to external_refund_failed_unfrozen while preserving original reversal and failure audit records.
+
+Implementation: `implemented`. Operation: `unfreezeFailedCustomerUnitPurchaseRefund`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`order` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`reversal` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reason",
+    "expected_revision",
+    "idempotency_key"
+  ],
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "expected_revision": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Purchase reversal unfrozen and original lot ranges restored
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "external_refund_status",
+        "external_refund_revision"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "external_refund_status": {
+          "type": "string"
+        },
+        "external_refund_revision": {
+          "type": "string"
+        },
+        "external_refund_unfrozen": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid reason or revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Purchase reversal not found
+
+HTTP 409: Reversal is not in verified external_refund_failed state, stale revision, or conflicting idempotency reuse
+
 ## Read an API key's Credits spending limit and commitment
 
 `GET /api/v1/workspaces/{workspace}/keys/{key}/units/limit`
@@ -24969,6 +25957,172 @@ HTTP 401: Authentication required
 HTTP 403: Platform administration required
 
 HTTP 503: Storage unavailable
+
+## Read platform bank wire transfer details
+
+`GET /api/v1/admin/payments/bank`
+
+Platform administration required. Returns the current revision and optional bank transfer instructions configured for manual customer top-ups.
+
+Implementation: `implemented`. Operation: `getPlatformBankPaymentDetails`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Current bank transfer configuration
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "$ref": "#/components/schemas/PlatformBankPaymentDetailsState"
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## Save or clear platform bank wire transfer details
+
+`PUT /api/v1/admin/payments/bank`
+
+Platform administration with write permission required. Guarded by optimistic revision. Pass details: null to clear configured bank instructions. Never records customer funding.
+
+Implementation: `implemented`. Operation: `savePlatformBankPaymentDetails`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/PlatformBankPaymentDetailsInput"
+}
+```
+
+### Responses
+
+HTTP 200: Saved bank transfer configuration
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "$ref": "#/components/schemas/PlatformBankPaymentDetailsState"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid revision or incomplete bank details
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 409: Revision conflict
+
+## Read customer-scoped bank transfer instructions with organization memo
+
+`GET /api/v1/organizations/{organization}/billing/bank`
+
+Authorized billing reader for the organization required. Returns null when bank transfer details are not configured.
+
+Implementation: `implemented`. Operation: `getCustomerBankPaymentDetails`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Customer bank transfer instructions or null
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "oneOf": [
+        {
+          "$ref": "#/components/schemas/CustomerBankPaymentDetails"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 404: Organization unavailable in authorized scope
 
 ## Read EPay configuration with platform administrator read access
 
@@ -26594,6 +27748,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -26616,6 +27771,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -26714,8 +27870,11 @@ Content type: `application/json`.
         "openai",
         "anthropic",
         "qwen",
+        "qwen-intl",
         "glm",
         "volcengine",
+        "minimax",
+        "minimax-cn",
         "custom"
       ]
     },
@@ -26768,6 +27927,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -26790,6 +27950,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -26899,6 +28060,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -26921,6 +28083,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -27022,8 +28185,11 @@ Content type: `application/json`.
         "openai",
         "anthropic",
         "qwen",
+        "qwen-intl",
         "glm",
         "volcengine",
+        "minimax",
+        "minimax-cn",
         "custom",
         null
       ]
@@ -27077,6 +28243,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -27099,6 +28266,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -28189,6 +29357,11 @@ Content type: `application/json`.
       "pattern": "^[0-9]+$",
       "description": "Currency nanounits per million tokens; maximum 1000000000000000."
     },
+    "purchase_request_fee_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Net fixed fee in currency nanounits per completed provider attempt. Include it when editing an existing fee. Zero removes the fee."
+    },
     "cache_write_prompt_rate": {
       "type": [
         "string",
@@ -28452,6 +29625,14 @@ Content type: `application/json`.
           "minimum": 0,
           "maximum": 253402300799999,
           "description": "Inclusive upper bound on earning creation time, Unix milliseconds."
+        },
+        "amount_nanos": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[1-9][0-9]*$",
+          "description": "Optional exact positive decimal integer nanos for a partial/split payment allocated FIFO through cutoff_ms without exceeding unpaid payables. Omit to settle the full unpaid amount through cutoff_ms."
         }
       }
     }
@@ -29639,6 +30820,13 @@ Content type: `application/json`.
           "model_alias": {
             "type": "string"
           },
+          "public_model_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shared retail and inference identity for this offer's route when backed by a canonical or provider-managed multi-source pool. model_alias remains the Provider route key."
+          },
           "active": {
             "type": "boolean"
           },
@@ -29690,6 +30878,10 @@ Content type: `application/json`.
               "null"
             ],
             "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+          },
+          "purchase_request_fee_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "cache_write_prompt_rate": {
             "type": [
@@ -30387,6 +31579,1050 @@ HTTP 404: Provider does not exist or is deleted.
 
 HTTP 503: Storage unavailable or diagnostic query deadline exceeded; no partial totals.
 
+## Parse and preview a procurement agreement expression without persisting
+
+`POST /api/v1/admin/providers/agreements/parse`
+
+Platform administration only. Deterministically parses human-entered procurement terms (multipliers, per-modality discounts, caps, monthly minimums, quarterly rebates, threshold surcharges, and cancellation intents) into exact rational terms, an evaluation order tree, and explicit draft gaps. Performs zero database writes.
+
+Implementation: `implemented`. Operation: `parseProviderProcurementAgreement`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expression",
+    "effective_from"
+  ],
+  "properties": {
+    "expression": {
+      "type": "string",
+      "minLength": 1
+    },
+    "effective_from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "effective_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Deterministic parse preview and any ambiguity gaps
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "intent",
+        "parse_status",
+        "parse_gaps",
+        "terms",
+        "computation_tree"
+      ],
+      "properties": {
+        "intent": {
+          "type": "string"
+        },
+        "parse_status": {
+          "type": "string",
+          "enum": [
+            "deterministic",
+            "needs_clarification"
+          ]
+        },
+        "parse_gaps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "terms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "computation_tree": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid parse input
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## List procurement agreements for a Provider
+
+`GET /api/v1/admin/providers/{id}/agreements`
+
+Platform administration only. Returns active, scheduled, draft, and optionally cancelled/historical procurement agreements scoped to the Provider, a specific credential, or its proven procurement account. Strictly excluded from customer surfaces.
+
+Implementation: `implemented`. Operation: `listProviderProcurementAgreements`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`vendor_id` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`include_inactive` (query, optional)
+
+```json
+{
+  "type": "boolean"
+}
+```
+
+### Responses
+
+HTTP 200: Provider procurement agreements
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider_id",
+          "scope_kind",
+          "basis_kind",
+          "currency",
+          "timezone",
+          "effective_from",
+          "status",
+          "revision"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vendor_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "vendor_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "account_scope_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_kind": {
+            "type": "string",
+            "enum": [
+              "account",
+              "credential",
+              "model"
+            ]
+          },
+          "model_aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "basis_kind": {
+            "type": "string",
+            "enum": [
+              "official_list",
+              "channel_advertised",
+              "custom_net"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "active",
+              "scheduled",
+              "expired",
+              "cancelled",
+              "superseded"
+            ]
+          },
+          "pricing_wait_status": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "raw_expression": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parse_status": {
+            "type": "string"
+          },
+          "parse_gaps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "terms": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "computation_tree": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## Create or revise a Provider procurement agreement
+
+`POST /api/v1/admin/providers/{id}/agreements`
+
+Platform administration only. Persists a versioned procurement agreement scoped to a Provider account or credential revision without altering customer selling prices. Ambiguous expressions are saved strictly as draft (`parse_status = needs_clarification`). Returns 409 Conflict with `active_agreement` when `expected_revision` is stale.
+
+Implementation: `implemented`. Operation: `upsertProviderProcurementAgreement`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scope_kind",
+    "basis_kind",
+    "currency",
+    "effective_from"
+  ],
+  "properties": {
+    "vendor_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "vendor_revision": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "account_scope_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scope_kind": {
+      "type": "string",
+      "enum": [
+        "account",
+        "credential",
+        "model"
+      ]
+    },
+    "model_aliases": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "basis_kind": {
+      "type": "string",
+      "enum": [
+        "official_list",
+        "channel_advertised",
+        "custom_net"
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "effective_from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "effective_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "active",
+        "scheduled"
+      ]
+    },
+    "pricing_wait_status": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "publish_at_cost_consent": {
+      "type": "boolean",
+      "default": false,
+      "description": "With verify_model, publish a missing standard price at verified cost for this model only. Preserves existing prices and customer access."
+    },
+    "settlement_quote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "rate",
+        "confirmed",
+        "bands"
+      ],
+      "description": "Instead of terms, an explicitly confirmed single-model fixed settlement schedule. With verify_model and custom_net, multiply each source rate by target units per source unit and round up to a nano. The agreement currency must match the platform.",
+      "properties": {
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "Source nanounits per completed provider attempt, converted independently from token rates."
+        },
+        "currency": {
+          "type": "string",
+          "enum": [
+            "USD",
+            "CNY"
+          ]
+        },
+        "rate": {
+          "type": "string",
+          "description": "Positive decimal, at most nine fractional digits."
+        },
+        "confirmed": {
+          "const": true
+        },
+        "bands": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 33,
+          "items": {
+            "type": "object",
+            "description": "ContextPriceTier in source nanos per million tokens. The first threshold is 0.",
+            "required": [
+              "minimum_input_tokens",
+              "prompt_rate",
+              "completion_rate"
+            ],
+            "properties": {
+              "minimum_input_tokens": {
+                "type": "string"
+              },
+              "prompt_rate": {
+                "type": "string"
+              },
+              "completion_rate": {
+                "type": "string"
+              },
+              "cached_prompt_rate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cache_write_prompt_rate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reasoning_completion_rate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "verify_model": {
+      "type": "boolean",
+      "default": false,
+      "description": "Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."
+    },
+    "raw_expression": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "terms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 201: Procurement agreement saved
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "provider_id",
+        "status",
+        "revision"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "parse_status": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid agreement scope, currency, or cancellation expression
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 409: Revision conflict with latest active_agreement snapshot
+
+## Cancel a Provider procurement agreement
+
+`POST /api/v1/admin/providers/{id}/agreements/{agreement_id}/cancel`
+
+Platform administration only. Explicitly cancels an active, scheduled, or draft procurement agreement guarded by `expected_revision` without creating any replacement discount.
+
+Implementation: `implemented`. Operation: `cancelProviderProcurementAgreement`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`agreement_id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Cancelled procurement agreement record
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "status",
+        "revision"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid expected_revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Agreement not found
+
+HTTP 409: Revision conflict
+
+## Inspect OpenRouter per-endpoint pricing and conditional overrides
+
+`GET /api/v1/admin/providers/openrouter/endpoints`
+
+Platform administration only. Read-only inspection of OpenRouter endpoint-level channel pricing, context tiers, and conditional overrides for a model.
+
+Implementation: `implemented`. Operation: `listOpenRouterModelEndpoints`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`model` (query, required)
+
+```json
+{
+  "type": "string",
+  "minLength": 1
+}
+```
+
+### Responses
+
+HTTP 200: Per-endpoint OpenRouter pricing snapshot
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 400: Missing model query parameter
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 502: Upstream catalog endpoint unavailable
+
+## List itemized Provider payable breakdowns
+
+`GET /api/v1/admin/providers/{id}/breakdowns`
+
+Platform administration only. Returns per-attempt procurement payable breakdowns including pinned agreement revision, supported vs. unsupported modality/pricing dimensions, exact decimal integer nanounit amounts, and reconciliation status. Uncertain payables remain pending reconciliation and are never silently coerced to zero.
+
+Implementation: `implemented`. Operation: `listProviderPayableBreakdowns`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`after` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`only_pending` (query, optional)
+
+```json
+{
+  "type": "boolean"
+}
+```
+
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 200
+}
+```
+
+### Responses
+
+HTTP 200: Itemized Provider payable breakdowns
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "next_after": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "currency",
+          "reconciliation_status"
+        ],
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "reconciliation_status": {
+            "type": "string"
+          },
+          "computed_amount_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reconciled_amount_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reserved_upper_bound_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supported_dimensions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "unsupported_dimensions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+## Reconcile a pending Provider payable breakdown against invoice evidence
+
+`POST /api/v1/admin/providers/attempts/{attempt_id}/reconcile`
+
+Platform administration only. Records an exact non-negative 64-bit integer nanounit payable (accepted as a decimal integer string or integer up to i64::MAX) and variance reason for a pending or uncertain attempt, updating unified payables and financial summaries with an audit trail.
+
+Implementation: `implemented`. Operation: `reconcileProviderAttemptPayable`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`attempt_id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reconciled_amount_nanos",
+    "variance_reason"
+  ],
+  "properties": {
+    "reconciled_amount_nanos": {
+      "description": "Exact non-negative nanounit payable as a decimal integer string (preferred to prevent floating-point loss) or integer up to i64::MAX.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{1,19}$"
+        },
+        {
+          "type": "integer",
+          "minimum": 0
+        }
+      ]
+    },
+    "variance_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Reconciled Provider payable breakdown
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "attempt_id",
+        "reconciliation_status"
+      ],
+      "properties": {
+        "attempt_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "reconciliation_status": {
+          "type": "string"
+        },
+        "reconciled_amount_nanos": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "variance_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid nanounit amount or empty variance_reason
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Attempt breakdown not found
+
 ## List Provider API-key configurations without credentials
 
 `GET /api/v1/admin/providers/connections`
@@ -30568,11 +32804,11 @@ HTTP 401: Invalid or expired administrative credential.
 
 HTTP 403: Platform administration permission required.
 
-## Update one Provider API-key configuration or rotate its credential
+## Update Provider connection metadata or attach a key to a credential-less connection
 
 `PUT /api/v1/admin/providers/connections/{id}`
 
-Adapter is immutable. Changes affect new requests; already dispatched work can finish using its original configuration. Requires installation administration or an explicitly granted platform administrator. Each configuration has independent credentials and model bindings. Credentials are write-only and never returned.
+Adapter is immutable. Updates metadata (name, api_base, enabled) without clearing upstream health, cooldown, or Retry-After isolation. Direct api_key replacement on an already-configured connection (has_credential=true) is rejected with 409 safe_key_rotation_required; use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover. Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume. Requires installation administration or an explicitly granted platform administrator. Credentials are write-only and never returned.
 
 Implementation: `implemented`. Operation: `updateVendor`.
 
@@ -30630,7 +32866,7 @@ Content type: `application/json`.
     "reauthorized_offers": {
       "type": "integer",
       "minimum": 0,
-      "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
+      "description": "Always 0 for direct PUT (deprecated compatibility field; verified offer re-authorization occurs only via POST /api/v1/admin/providers/connections/{id}/rotate)."
     }
   }
 }
@@ -30642,7 +32878,7 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Vendor does not exist.
 
-HTTP 409: Stale revision or conflicting name.
+HTTP 409: Stale revision, conflicting name, direct key overwrite on an active connection (safe_key_rotation_required), paused credential requiring POST /resume (resume_reverification_required), or duplicate secret (duplicate_credential).
 
 HTTP 401: Invalid or expired administrative credential.
 
@@ -31018,7 +33254,7 @@ HTTP 401: Invalid or expired administrative credential.
 
 `POST /api/v1/admin/providers/connections/{id}/catalog`
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 Implementation: `implemented`. Operation: `refreshProviderCatalogMetadata`.
 
@@ -31271,7 +33507,7 @@ HTTP 502: Upstream catalog read failed; saved connection is retained.
 
 `GET /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.
 
 Implementation: `implemented`. Operation: `listVendorModelHealth`.
 
@@ -31311,6 +33547,57 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "recovery": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "version",
+        "active",
+        "currency",
+        "cap_nanos",
+        "allocated_nanos",
+        "expires_at"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "USD",
+            "CNY",
+            null
+          ]
+        },
+        "cap_nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "allocated_nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -31327,11 +33614,159 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection does not exist.
 
-## Probe enabled models on a Provider connection for live upstream access
+## Authorize or revoke bounded HTTP 429 recovery for one Provider key
+
+`PUT /api/v1/admin/providers/connections/{id}/recovery`
+
+Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.
+
+Implementation: `implemented`. Operation: `setProviderRateRecovery`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "expected_revision",
+    "expected_version",
+    "authorize_rate_recovery",
+    "currency",
+    "cap_nanos"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "expected_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "authorize_rate_recovery": {
+      "type": "boolean"
+    },
+    "currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ]
+    },
+    "cap_nanos": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 50000000
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Current recovery decision
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "version",
+        "active",
+        "currency",
+        "cap_nanos",
+        "allocated_nanos",
+        "expires_at"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "USD",
+            "CNY",
+            null
+          ]
+        },
+        "cap_nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "allocated_nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid authorization or limit
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administrator required
+
+HTTP 409: Key or decision changed, or key not eligible
+
+## Run a budgeted, idempotent live verification probe on enabled models of a Provider connection
 
 `POST /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 Implementation: `implemented`. Operation: `probeVendorModelHealth`.
 
@@ -31360,7 +33795,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Request body
 
-Optional.
+Required.
 
 Content type: `application/json`.
 
@@ -31368,6 +33803,10 @@ Content type: `application/json`.
 {
   "type": "object",
   "additionalProperties": false,
+  "required": [
+    "probe_budget_authorized",
+    "idempotency_key"
+  ],
   "properties": {
     "aliases": {
       "type": "array",
@@ -31382,6 +33821,30 @@ Content type: `application/json`.
       "type": "integer",
       "minimum": 1,
       "maximum": 50
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
+    "probe_budget_cap_nanos": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 50000000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
     }
   }
 }
@@ -31389,7 +33852,7 @@ Content type: `application/json`.
 
 ### Responses
 
-HTTP 200: Bounded per-model probe summary wrapped in data.
+HTTP 200: Budgeted per-model probe summary and expense accounting wrapped in data.
 
 Content type: `application/json`.
 
@@ -31403,12 +33866,24 @@ Content type: `application/json`.
     "data": {
       "type": "object",
       "required": [
+        "job_id",
+        "replayed",
         "probed",
         "healthy",
         "unhealthy",
+        "skipped",
+        "probe_budget_cap_nanos",
+        "probe_spent_nanos",
         "results"
       ],
       "properties": {
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
         "probed": {
           "type": "integer",
           "minimum": 0
@@ -31418,6 +33893,18 @@ Content type: `application/json`.
           "minimum": 0
         },
         "unhealthy": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_budget_cap_nanos": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_spent_nanos": {
           "type": "integer",
           "minimum": 0
         },
@@ -31448,6 +33935,12 @@ Content type: `application/json`.
                   "not_found",
                   "credentials_rejected",
                   "rate_limited",
+                  "capability_unconfirmed",
+                  "uncertain",
+                  "skipped_unpriced",
+                  "skipped_unbounded",
+                  "skipped_budget_exhausted",
+                  "skipped_retry_after_active",
                   "error"
                 ]
               },
@@ -31460,6 +33953,31 @@ Content type: `application/json`.
               "duration_ms": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "reserved_bound_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "actual_cost_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "retry_after_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "retry_after_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
               }
             }
           }
@@ -31470,7 +33988,7 @@ Content type: `application/json`.
 }
 ```
 
-HTTP 400: Invalid probe request or connection has no stored API key.
+HTTP 400: Missing probe_budget_authorized=true, missing idempotency_key, invalid payload, or connection has no stored API key.
 
 HTTP 401: Invalid or expired administrative credential.
 
@@ -31478,13 +33996,17 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection does not exist.
 
+HTTP 409: Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running.
+
+HTTP 429: An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses.
+
 HTTP 503: Credential decryption or storage unavailable.
 
-## Clear per-model upstream health exclusions for a Provider connection
+## Manual health-flag bypass rejected (verification evidence required)
 
 `DELETE /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.
+Platform administration required. Manual clearing of per-model health isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a budgeted verification probe via POST /api/v1/admin/providers/connections/{id}/health or wait for automatic bounded recovery.
 
 Implementation: `implemented`. Operation: `clearVendorModelHealth`.
 
@@ -31523,7 +34045,280 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Count of cleared per-model health entries wrapped in data.
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Provider connection does not exist.
+
+HTTP 409: Manual health-flag clearing without new valid execution evidence is rejected.
+
+## Live-verify native Messages and Responses support on a Provider model under bounded probe authorization
+
+`POST /api/v1/admin/providers/connections/{id}/protocols`
+
+Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records every probe attempt in vendor_onboarding_job_probes and platform_probe_expenses before dispatch; replays with the same idempotency_key return durable results without re-sending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.
+
+Implementation: `implemented`. Operation: `qualifyProviderModelProtocols`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "alias",
+    "probe_budget_authorized",
+    "idempotency_key"
+  ],
+  "properties": {
+    "alias": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "protocols": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "string",
+        "enum": [
+          "messages",
+          "responses"
+        ]
+      }
+    },
+    "apply_verified": {
+      "type": "boolean",
+      "default": true
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
+    "probe_budget_cap_nanos": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 50000000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Per-protocol live qualification outcomes, recorded platform probe expense accounting, and resulting model capabilities.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "$ref": "#/components/schemas/ProviderModelProtocolQualificationResult"
+    }
+  }
+}
+```
+
+HTTP 400: Missing probe authorization, exceeded budget cap, or incompatible connection/model.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Provider connection or model alias does not exist.
+
+HTTP 409: Missing verified procurement pricing or concurrent model revision conflict.
+
+## Onboard a Provider credential with durable discovery and optional bounded verification
+
+`POST /api/v1/admin/providers/connections/onboard`
+
+Platform administration only. Saves an encrypted Provider API key, deduplicates identical keys within the same security domain via keyed HMAC fingerprint without resurrecting paused keys, and launches a durable background onboarding job (catalog discovery, official pricing resolution, optional platform-borne bounded live probe, and opt-in standard retail price publication when explicit consent is recorded).
+
+Implementation: `implemented`. Operation: `onboardProviderConnection`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_key"
+  ],
+  "properties": {
+    "preset_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "key_alias": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "adapter": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "api_base": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "api_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "account_scope_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
+    "probe_budget_cap_nanos": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "auto_publish_standard_price": {
+      "type": "boolean"
+    },
+    "retail_publication_consent": {
+      "type": "boolean"
+    },
+    "auto_publish_retail_margin_bps": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9999
+    },
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "personal_organization_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "access_scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Existing identical credential located in the same security domain (deduplicated)
 
 Content type: `application/json`.
 
@@ -31537,12 +34332,552 @@ Content type: `application/json`.
     "data": {
       "type": "object",
       "required": [
-        "cleared"
+        "deduplicated",
+        "vendor_id"
       ],
       "properties": {
-        "cleared": {
-          "type": "integer",
-          "minimum": 0
+        "deduplicated": {
+          "type": "boolean"
+        },
+        "vendor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "job": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 202: Credential saved and durable onboarding job accepted
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "deduplicated",
+        "vendor_id"
+      ],
+      "properties": {
+        "deduplicated": {
+          "type": "boolean"
+        },
+        "vendor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "job": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid preset, API key, consent, or endpoint settings
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 409: Conflicting provider or credential state
+
+## Read durable onboarding and rotation state for a Provider credential
+
+`GET /api/v1/admin/providers/connections/{id}/onboarding`
+
+Platform administration only. Returns current credential revision, active or recent onboarding/rotation job progress, probe spend and coverage diff, and per-model pricing/verification readiness.
+
+Implementation: `implemented`. Operation: `getProviderConnectionOnboardingState`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Durable onboarding and readiness snapshot
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "vendor_id"
+      ],
+      "properties": {
+        "vendor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "latest_job": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+## Start bounded live verification on a saved Provider credential
+
+`POST /api/v1/admin/providers/connections/{id}/verify`
+
+Platform administration only. Starts a lease-fenced verification job on an existing credential revision without re-entering the secret. Enforces explicit operator consent before publishing standard selling prices.
+
+Implementation: `implemented`. Operation: `verifyProviderConnection`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision"
+  ],
+  "properties": {
+    "upstream_models": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": "Exact upstream IDs from this key\u2019s catalog. Import and verify only this selection. Omit for full discovery. Up to three live checks per job within the authorized budget."
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
+    "probe_budget_cap_nanos": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "auto_publish_standard_price": {
+      "type": "boolean"
+    },
+    "retail_publication_consent": {
+      "type": "boolean"
+    },
+    "auto_publish_retail_margin_bps": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9999
+    },
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 202: Verification job started
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid revision or missing publication consent
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+HTTP 409: Stale credential revision or active job conflict
+
+## Stage and verify a candidate replacement key before atomic cutover
+
+`POST /api/v1/admin/providers/connections/{id}/rotate`
+
+Platform administration only. Stages a candidate API key encrypted under the target revision without interrupting the active key. Verifies model coverage and procurement account scope before cutting over; pauses at `waiting_confirmation` if coverage narrows or procurement scope differs.
+
+Implementation: `implemented`. Operation: `startProviderConnectionRotation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_key",
+    "expected_revision"
+  ],
+  "properties": {
+    "api_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "candidate_account_scope_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
+    "probe_budget_cap_nanos": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 202: Candidate rotation job accepted
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid API key or revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+HTTP 409: Duplicate credential, stale revision, or active rotation conflict
+
+## Confirm atomic cutover for a staged Provider key rotation
+
+`POST /api/v1/admin/providers/connections/{id}/rotate/{job_id}/confirm`
+
+Platform administration only. Explicitly authorizes cutting over a `waiting_confirmation` candidate key after verifying coverage reduction and procurement account scope changes inside a single transaction.
+
+Implementation: `implemented`. Operation: `confirmProviderConnectionRotation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`job_id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Optional.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "approved_lost_models": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "allow_unproven_account_deactivation": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Candidate key atomically promoted to live credential
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "vendor",
+        "job",
+        "reauthorized_offers"
+      ],
+      "properties": {
+        "vendor": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "reauthorized_offers": {
+          "type": "integer"
         }
       }
     }
@@ -31550,11 +34885,517 @@ Content type: `application/json`.
 }
 ```
 
-HTTP 401: Invalid or expired administrative credential.
+HTTP 400: Invalid confirmation payload
 
-HTTP 403: Platform administration permission required.
+HTTP 401: Authentication required
 
-HTTP 404: Provider connection does not exist.
+HTTP 403: Platform administration required
+
+HTTP 404: Rotation job not found
+
+HTTP 409: Rotation job is not awaiting confirmation or state changed
+
+## Cancel a staged Provider key rotation without interrupting the active key
+
+`POST /api/v1/admin/providers/connections/{id}/rotate/{job_id}/cancel`
+
+Platform administration only. Cancels an active or waiting candidate key rotation and erases the staged candidate ciphertext while keeping the current live key uninterrupted.
+
+Implementation: `implemented`. Operation: `cancelProviderConnectionRotation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`job_id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Cancelled rotation job
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Rotation job not found
+
+## Preview model availability impact of pausing a Provider credential
+
+`GET /api/v1/admin/providers/connections/{id}/impact`
+
+Platform administration only. Computes revision-pinned pause impact listing models currently served by this key and whether sibling fallback sources remain available.
+
+Implementation: `implemented`. Operation: `getProviderConnectionPauseImpact`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Pause impact preview
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "vendor_id",
+        "revision"
+      ],
+      "properties": {
+        "vendor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "affected_models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+## Pause a Provider credential immediately while preserving in-flight settlement
+
+`POST /api/v1/admin/providers/connections/{id}/pause`
+
+Platform administration only. Revision-fenced pause that immediately stops new request dispatch on this credential while letting in-flight requests settle under their pinned agreement.
+
+Implementation: `implemented`. Operation: `pauseProviderConnection`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Paused credential state
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "enabled",
+        "revision"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+HTTP 409: Stale expected_revision
+
+## Rename a Provider API key alias without rotating or invalidating its revision
+
+`PATCH /api/v1/admin/providers/connections/{id}`
+
+Platform administration only. Updates ONLY vendor_credential_metadata.key_alias (initializing metadata for legacy connections if needed) without modifying vendors.revision or invalidating bound contracts and verification evidence.
+
+Implementation: `implemented`. Operation: `renameProviderConnectionAlias`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key_alias"
+  ],
+  "properties": {
+    "key_alias": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Updated credential metadata identity
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "vendor_id",
+        "short_label",
+        "active_vendor_revision"
+      ],
+      "properties": {
+        "vendor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "short_label": {
+          "type": "string"
+        },
+        "key_alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_vendor_revision": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid key alias
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+## Re-verify and resume a paused Provider credential
+
+`POST /api/v1/admin/providers/connections/{id}/resume`
+
+Platform administration only. Persists a durable re-verification job while keeping the credential paused and isolated until live auth, catalog, pricing, and bounded verification pass; then atomically re-enables ONLY verified models.
+
+Implementation: `implemented`. Operation: `resumeProviderConnection`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
+    "probe_budget_cap_nanos": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "auto_publish_standard_price": {
+      "type": "boolean"
+    },
+    "retail_publication_consent": {
+      "type": "boolean"
+    },
+    "auto_publish_retail_margin_bps": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9999
+    },
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 202: Durable re-verification job accepted; credential remains paused until verified
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "status",
+        "vendor",
+        "job"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "verifying"
+          ]
+        },
+        "vendor": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Platform administration required
+
+HTTP 404: Credential not found
+
+HTTP 409: Stale expected_revision or retired credential
 
 ## Read the active routing generation
 
@@ -39013,6 +42854,196 @@ Niu operation UUID grouping the request execution. Distinct from the attempt UUI
   "format": "uuid"
 }
 ```
+
+## Create a System One structured judgment response
+
+`POST /v1/systemone`
+
+Native TypeSafe / Jev System One structured-judgment endpoint. Evaluates one or more named typed questions (`noul`, `choice`, `score`, `box`, or future native upstream question objects) against a shared `state` payload in a single upstream call so shared input tokens are billed once. Enforces workspace model and `pool/` authorization under the `decisions` protocol so structured payloads are never dispatched to ordinary chat sources. Obeys the Gateway Pass-Through Charter: every dispatched upstream response (including HTTP 451 region blocks and 2xx bodies with partial or missing usage metadata) is returned faithfully with its original status, unmodified body, and safe headers while missing billing evidence is marked for reconciliation rather than confiscating the result.
+
+Implementation: `implemented`. Operation: `createSystemOne`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`TypeSafe-Danger-Zone-Images` (header, optional)
+
+Optional native TypeSafe opt-in header forwarded verbatim to enable image asset evaluation when supported by the upstream model.
+
+```json
+{
+  "type": "string"
+}
+```
+
+`TypeSafe-Danger-Zone-Long-Context` (header, optional)
+
+Optional native TypeSafe opt-in header forwarded verbatim to allow extended context windows when supported by the upstream model.
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "model",
+    "state",
+    "questions"
+  ],
+  "properties": {
+    "model": {
+      "type": "string",
+      "description": "Public model name or authorized `pool/<alias>` enabled for the `decisions` protocol (for example `typesafe/jev-1.14`)."
+    },
+    "state": {
+      "description": "Shared input state evaluated across all questions (string, JSON object, or JSON array).",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true
+        },
+        {
+          "type": "array",
+          "items": {}
+        }
+      ]
+    },
+    "questions": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Named map of typed question objects (`type`: `noul`, `choice`, `score`, `box`, or native upstream extension).",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "criteria": {
+            "description": "For `choice`, a non-empty option map (1-255 entries). For `score`, a non-empty rubric array (1-10 levels)."
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "assets": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Optional named asset map keyed by placeholder referenced inside `state`.",
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}
+```
+
+### Responses
+
+HTTP 200: Faithful upstream System One structured judgment response
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "answers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "answer": {},
+          "confidence": {
+            "type": "number"
+          },
+          "reasoning": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "prompt_tokens": {
+          "type": "integer"
+        },
+        "completion_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "input_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}
+```
+
+HTTP 400: Invalid System One request payload or unsupported streaming flag
+
+HTTP 401: Authentication required
+
+HTTP 402: Insufficient balance, credit limit, or Credits units
+
+HTTP 403: Model, workspace, or decisions protocol not authorized
+
+HTTP 404: Model or pool not found
+
+HTTP 429: Rate limit or concurrency limit reached
+
+HTTP 451: Upstream region/legal restriction passed through verbatim
+
+HTTP 502: Upstream transport error before response
+
+HTTP 503: No qualified decisions upstream available
 
 ## List durable workspace video jobs
 
@@ -50769,6 +54800,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
       ],
       "maxLength": 300
     },
+    "name_pinned": {
+      "type": "boolean",
+      "readOnly": true,
+      "description": "On administrator mappings, an edited name is retained across upstream catalog syncs. Clear the name to follow the upstream name again. The server derives this flag."
+    },
     "description": {
       "type": [
         "string",
@@ -51587,6 +55623,39 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "type": "boolean"
         }
       }
+    }
+  }
+}
+```
+
+### CustomerBankPaymentDetails
+
+```json
+{
+  "type": "object",
+  "required": [
+    "beneficiary",
+    "bank",
+    "account",
+    "currency",
+    "memo"
+  ],
+  "properties": {
+    "beneficiary": {
+      "type": "string"
+    },
+    "bank": {
+      "type": "string"
+    },
+    "account": {
+      "type": "string"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "memo": {
+      "type": "string"
     }
   }
 }
@@ -56022,6 +60091,70 @@ Local `#/components/schemas/…` references resolve to these definitions.
 }
 ```
 
+### NativeProtocolQualificationOutcome
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verified",
+    "http_status",
+    "has_native_structure",
+    "has_usage",
+    "settlement_status",
+    "reserved_bound_nanos",
+    "actual_cost_nanos",
+    "detail"
+  ],
+  "properties": {
+    "verified": {
+      "type": "boolean"
+    },
+    "streaming_verified": {
+      "type": "boolean"
+    },
+    "http_status": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "has_native_structure": {
+      "type": "boolean"
+    },
+    "has_usage": {
+      "type": "boolean"
+    },
+    "settlement_status": {
+      "type": "string",
+      "enum": [
+        "settled",
+        "reconciliation_required",
+        "released_not_executed"
+      ]
+    },
+    "reserved_bound_nanos": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "actual_cost_nanos": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}
+```
+
 ### NativeProviderCapabilities
 
 ```json
@@ -56335,6 +60468,99 @@ Local `#/components/schemas/…` references resolve to these definitions.
 }
 ```
 
+### PlatformBankPaymentDetails
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "beneficiary",
+    "bank",
+    "account",
+    "currency"
+  ],
+  "properties": {
+    "beneficiary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "bank": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "account": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  }
+}
+```
+
+### PlatformBankPaymentDetailsInput
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "revision",
+    "details"
+  ],
+  "properties": {
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "details": {
+      "oneOf": [
+        {
+          "$ref": "#/components/schemas/PlatformBankPaymentDetails"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
+```
+
+### PlatformBankPaymentDetailsState
+
+```json
+{
+  "type": "object",
+  "required": [
+    "revision",
+    "details"
+  ],
+  "properties": {
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "details": {
+      "oneOf": [
+        {
+          "$ref": "#/components/schemas/PlatformBankPaymentDetails"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
+```
+
 ### PlatformPricingHealth
 
 ```json
@@ -56541,6 +60767,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "catalog"
   ],
   "properties": {
+    "public_text_price": {
+      "$ref": "#/components/schemas/ProviderTextPrice"
+    },
+    "openrouter_text_price": {
+      "$ref": "#/components/schemas/ProviderTextPrice",
+      "description": "Comparison only. Never a substitute for a direct provider's price."
+    },
     "catalog": {
       "$ref": "#/components/schemas/CatalogMetadata"
     },
@@ -56562,6 +60795,102 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ],
       "minimum": 1
+    }
+  }
+}
+```
+
+### ProviderModelProtocolQualificationResult
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "job_id",
+    "replayed",
+    "vendor_id",
+    "alias",
+    "upstream_model",
+    "currency",
+    "probe_payer",
+    "probe_budget_cap_nanos",
+    "reserved_bound_nanos",
+    "actual_cost_nanos",
+    "has_uncertain_expense",
+    "applied",
+    "model_revision",
+    "results",
+    "capabilities"
+  ],
+  "properties": {
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "vendor_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "alias": {
+      "type": "string"
+    },
+    "upstream_model": {
+      "type": "string"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "probe_payer": {
+      "type": "string",
+      "enum": [
+        "platform",
+        "owner_account"
+      ]
+    },
+    "probe_budget_cap_nanos": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reserved_bound_nanos": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "actual_cost_nanos": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "has_uncertain_expense": {
+      "type": "boolean"
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "model_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messages": {
+          "$ref": "#/components/schemas/NativeProtocolQualificationOutcome"
+        },
+        "responses": {
+          "$ref": "#/components/schemas/NativeProtocolQualificationOutcome"
+        }
+      }
+    },
+    "capabilities": {
+      "$ref": "#/components/schemas/VendorCapabilities"
     }
   }
 }
@@ -56632,6 +60961,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
           ],
           "pattern": "^[0-9]+$",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+        },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "cache_write_prompt_rate": {
           "type": [
@@ -56747,6 +61080,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "reasoning_completion_rate": {
           "type": "null",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+        },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "cache_write_prompt_rate": {
           "type": "null",
@@ -56820,6 +61157,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "pattern": "^[0-9]+$",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
         },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
         "cache_write_prompt_rate": {
           "type": [
             "string",
@@ -56931,6 +61272,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "type": "null",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
         },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
         "cache_write_prompt_rate": {
           "type": "null",
           "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured Provider rate prices it separately; missing quantity remains unresolved."
@@ -56938,6 +61283,87 @@ Local `#/components/schemas/…` references resolve to these definitions.
       }
     }
   ]
+}
+```
+
+### ProviderTextPrice
+
+```json
+{
+  "type": "object",
+  "description": "Published synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
+  "required": [
+    "source",
+    "currency",
+    "bands",
+    "write_ceiling"
+  ],
+  "properties": {
+    "source": {
+      "type": "string",
+      "format": "uri"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "effective_until_epoch": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Exclusive end of this price in Unix seconds, if scheduled."
+    },
+    "write_ceiling": {
+      "type": "boolean"
+    },
+    "bands": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "minimum_input_tokens",
+          "prompt_rate",
+          "completion_rate"
+        ],
+        "properties": {
+          "cached_prompt_rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$"
+          },
+          "cache_write_prompt_rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$"
+          },
+          "reasoning_completion_rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$"
+          },
+          "minimum_input_tokens": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "prompt_rate": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "completion_rate": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          }
+        }
+      }
+    }
+  }
 }
 ```
 
@@ -58207,7 +62633,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "consecutive_failures",
     "last_checked_at",
     "unhealthy_until",
-    "active_unhealthy"
+    "active_unhealthy",
+    "cooling_down",
+    "awaiting_verification",
+    "auto_recheck_state"
   ],
   "properties": {
     "vendor_id": {
@@ -58223,7 +62652,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "healthy",
         "refused",
         "not_found",
-        "region_unavailable"
+        "region_unavailable",
+        "rate_limited"
       ]
     },
     "http_status": {
@@ -58240,6 +62670,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": "string",
       "format": "date-time"
     },
+    "last_failure_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "unhealthy_until": {
       "type": [
         "string",
@@ -58247,8 +62684,57 @@ Local `#/components/schemas/…` references resolve to these definitions.
       ],
       "format": "date-time"
     },
+    "retry_after_seconds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "retry_after_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "retry_after_remaining_seconds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
     "active_unhealthy": {
       "type": "boolean"
+    },
+    "cooling_down": {
+      "type": "boolean"
+    },
+    "awaiting_verification": {
+      "type": "boolean"
+    },
+    "recovered_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "recovery_evidence_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "auto_recheck_state": {
+      "type": "string"
+    },
+    "auto_recheck_blocked_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }
@@ -58467,7 +62953,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "writeOnly": true,
       "minLength": 1,
       "maxLength": 8192,
-      "description": "Omit to retain the current credential."
+      "description": "Omit for metadata updates. Only permitted when attaching an initial or reconnected secret to a connection with has_credential=false; connections already holding a key MUST use POST /api/v1/admin/providers/connections/{id}/rotate (otherwise 409 safe_key_rotation_required)."
     },
     "enabled": {
       "type": "boolean"
@@ -58479,7 +62965,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "preserve_active_offers": {
       "type": "boolean",
       "default": true,
-      "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
+      "deprecated": true,
+      "description": "Deprecated compatibility field (no-op). Direct PUT never clears upstream health/Retry-After isolation or silently re-authorizes commercial offers; use POST /api/v1/admin/providers/connections/{id}/rotate for candidate-verified rotation."
     }
   }
 }
@@ -60247,12 +64734,33 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": "string",
       "pattern": "^[0-9]+$"
     },
+    "prompt_per_million": {
+      "type": "string",
+      "description": "Human-readable decimal price per million input tokens."
+    },
+    "completion_per_million": {
+      "type": "string",
+      "description": "Human-readable decimal price per million output tokens."
+    },
     "cached_prompt_rate": {
       "type": [
         "string",
         "null"
       ],
-      "pattern": "^[0-9]+$"
+      "pattern": "^[0-9]+$",
+      "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+    },
+    "cached_prompt_per_million": {
+      "type": "string",
+      "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+    },
+    "cached_prompt_rate_source": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "inherits_prompt"
+      ],
+      "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
     },
     "reasoning_completion_rate": {
       "type": [
@@ -60260,7 +64768,19 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ],
       "pattern": "^[0-9]+$",
-      "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+      "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+    },
+    "reasoning_completion_per_million": {
+      "type": "string",
+      "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+    },
+    "reasoning_completion_rate_source": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "inherits_completion"
+      ],
+      "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
     },
     "cache_write_prompt_rate": {
       "type": [
@@ -60268,7 +64788,27 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ],
       "pattern": "^[0-9]+$",
-      "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+      "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+    },
+    "cache_write_prompt_per_million": {
+      "type": "string",
+      "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+    },
+    "cache_write_prompt_rate_source": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "inherits_prompt"
+      ],
+      "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+    },
+    "minimum_charge": {
+      "type": "string",
+      "description": "Human-readable decimal minimum charge per completed request."
+    },
+    "request_fee": {
+      "type": "string",
+      "description": "Human-readable decimal fixed fee per completed request."
     },
     "context_tiers": {
       "type": "array",
@@ -60320,10 +64860,46 @@ Local `#/components/schemas/…` references resolve to these definitions.
             ],
             "pattern": "^[0-9]+$",
             "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+          },
+          "prompt_per_million": {
+            "type": "string"
+          },
+          "completion_per_million": {
+            "type": "string"
+          },
+          "cached_prompt_per_million": {
+            "type": "string"
+          },
+          "cached_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ]
+          },
+          "cache_write_prompt_per_million": {
+            "type": "string"
+          },
+          "cache_write_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ]
+          },
+          "reasoning_completion_per_million": {
+            "type": "string"
+          },
+          "reasoning_completion_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_completion"
+            ]
           }
         }
       },
-      "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+      "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
     },
     "pricing_source": {
       "type": "string",
@@ -61416,6 +65992,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "currency",
     "revision",
     "limit_nanos",
+    "monthly_limit_nanos",
+    "monthly_timezone",
     "recorded_at",
     "source",
     "actor_kind",
@@ -61431,9 +66009,23 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "description": "Exact nonnegative decimal integer, within signed 64-bit range."
     },
     "limit_nanos": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^[0-9]+$",
-      "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+      "description": "Cumulative cap at this revision, or null."
+    },
+    "monthly_limit_nanos": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]+$",
+      "description": "Monthly cap at this revision, or null."
+    },
+    "monthly_timezone": {
+      "type": "string"
     },
     "recorded_at": {
       "type": [
@@ -61467,14 +66059,22 @@ Local `#/components/schemas/…` references resolve to these definitions.
 {
   "type": "object",
   "required": [
-    "limit_nanos",
     "expected_revision"
   ],
   "properties": {
     "limit_nanos": {
       "type": "string",
       "pattern": "^[0-9]+$",
-      "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+      "description": "Optional cumulative cap as an exact nonnegative decimal integer."
+    },
+    "monthly_limit_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Optional monthly cap as an exact nonnegative decimal integer."
+    },
+    "monthly_timezone": {
+      "type": "string",
+      "description": "Optional IANA timezone for monthly reset boundaries."
     },
     "expected_revision": {
       "type": "string",
@@ -61494,8 +66094,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
   "required": [
     "currency",
     "limit_nanos",
+    "monthly_limit_nanos",
+    "monthly_timezone",
+    "monthly_period_start",
+    "monthly_resets_at",
     "revision",
-    "committed_nanos"
+    "committed_nanos",
+    "monthly_committed_nanos"
   ],
   "properties": {
     "currency": {
@@ -61508,7 +66113,27 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ],
       "pattern": "^[0-9]+$",
-      "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+      "description": "Cumulative spending cap as an exact nonnegative decimal integer, or null."
+    },
+    "monthly_limit_nanos": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]+$",
+      "description": "Calendar-month spending cap as an exact nonnegative decimal integer, or null."
+    },
+    "monthly_timezone": {
+      "type": "string",
+      "description": "IANA timezone used for monthly reset boundaries (defaults to UTC)."
+    },
+    "monthly_period_start": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "monthly_resets_at": {
+      "type": "string",
+      "format": "date-time"
     },
     "revision": {
       "type": [
@@ -61521,7 +66146,12 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "committed_nanos": {
       "type": "string",
       "pattern": "^[0-9]+$",
-      "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+      "description": "Cumulative committed usage as an exact nonnegative decimal integer."
+    },
+    "monthly_committed_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Current calendar month committed usage as an exact nonnegative decimal integer."
     }
   }
 }

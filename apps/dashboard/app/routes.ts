@@ -68,6 +68,7 @@ export default [
         redirectRoute('legacy-admin-audit-logs', 'audit-logs'),
         route('audit', 'features/audit-logs/page.tsx', { id: 'admin-audit' }),
         route('incidents', 'features/incidents/page.tsx', { id: 'admin-incidents' }),
+        route('requests/:section?', 'features/activity/global-page.tsx', { id: 'admin-requests' }),
         redirectRoute('admin-branding', 'branding'),
         redirectRoute('admin-payments', 'payments'),
         redirectRoute('legacy-admin-authentication', 'authentication'),

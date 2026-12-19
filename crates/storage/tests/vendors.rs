@@ -246,6 +246,23 @@ async fn vendor_registry_is_atomic_versioned_persistent_and_secret_safe(pool: Pg
     );
 
     let rotated_ciphertext = vec![0x3c; 72];
+    // Direct secret overwrite on a connection that already holds a credential is rejected;
+    // metadata-only edits (`credential_ciphertext: None`) succeed with optimistic concurrency.
+    assert!(matches!(
+        store
+            .update_vendor(
+                first_id,
+                VendorUpdate {
+                    name: "OpenRouter shared updated".to_owned(),
+                    api_base: "https://openrouter.ai/api/v1".to_owned(),
+                    enabled: false,
+                    credential_ciphertext: Some(rotated_ciphertext.clone()),
+                    expected_revision: 1,
+                },
+            )
+            .await,
+        Err(StoreError::SafeKeyRotationRequired)
+    ));
     let updated = store
         .update_vendor(
             first_id,
@@ -253,7 +270,7 @@ async fn vendor_registry_is_atomic_versioned_persistent_and_secret_safe(pool: Pg
                 name: "OpenRouter shared updated".to_owned(),
                 api_base: "https://openrouter.ai/api/v1".to_owned(),
                 enabled: false,
-                credential_ciphertext: Some(rotated_ciphertext.clone()),
+                credential_ciphertext: None,
                 expected_revision: 1,
             },
         )
@@ -289,7 +306,7 @@ async fn vendor_registry_is_atomic_versioned_persistent_and_secret_safe(pool: Pg
     let route = store.vendor_route("fast").await.unwrap().unwrap();
     assert!(!route.vendor.enabled);
     assert!(!route.model.enabled);
-    assert_eq!(route.credential_ciphertext, rotated_ciphertext);
+    assert_eq!(route.credential_ciphertext, first_ciphertext);
     assert!(
         store
             .all_vendor_routes()
@@ -399,7 +416,7 @@ async fn vendor_registry_is_atomic_versioned_persistent_and_secret_safe(pool: Pg
             .unwrap()
             .unwrap()
             .credential_ciphertext,
-        rotated_ciphertext
+        first_ciphertext
     );
     assert_eq!(reopened.vendors().await.unwrap().len(), 4);
     reopened_pool.close().await;
@@ -610,7 +627,7 @@ async fn supplier_supports_independent_credentials_and_model_subsets(pool: PgPoo
                 name: first.name.clone(),
                 api_base: first.api_base.clone(),
                 enabled: false,
-                credential_ciphertext: Some(vec![4; 48]),
+                credential_ciphertext: None,
                 expected_revision: first.revision,
             },
         )
@@ -628,9 +645,12 @@ async fn supplier_supports_independent_credentials_and_model_subsets(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(owned.len(), 2);
+    let all = reopened.vendors_with_supplier(None).await.unwrap();
     for configuration in owned {
         assert_eq!(configuration["supplier"], owner);
-        assert_eq!(configuration.as_object().unwrap().len(), 10);
+        assert_eq!(configuration["served_models_count"], 4);
+        assert_eq!(configuration["healthy_served_models_count"], 4);
+        assert!(all.contains(&configuration));
         assert_eq!(configuration["owner_funded"], false);
         assert_eq!(configuration["access_scope"], "commercial");
         assert!(configuration.get("credential_ciphertext").is_none());

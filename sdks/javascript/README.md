@@ -73,6 +73,31 @@ const result = await niu.createDecision({
 
 `decision: null` is an explicit `abstained` outcome, never a missing value replaced with a preferred label. Invalid, missing, over-bound or timed-out output rejects with a `decision_*` gateway code and `x-niu-decision-outcome` evidence; there is no fallback to text. The model is called once through ordinary inference admission, so key grants, workspace spending caps, billing, guardrails and cancellation apply. The nested prompt is not retained as an ordinary Logs payload; use the response `x-niu-attempt-id` with `getGeneration()` for authoritative customer charges. Token counts can be estimates, and the decision is not calibrated probability or task-quality evidence.
 
+`createSystemOne()` invokes the native TypeSafe / Jev System One endpoint (`POST /v1/systemone`) under the `decisions` protocol. Supply a shared `state` (string, object, or array) and a named `questions` map where each value is a typed question object (`noul`, `choice`, `score`, `box`, or a future native question primitive). Shared input state is evaluated once per call, and Niu returns the upstream response faithfully (including native extension fields and HTTP `451` region restrictions) without routing structured payloads to ordinary chat sources:
+
+```ts
+const judgment = await niu.createSystemOne({
+  model: 'typesafe/jev-1.14',
+  state: { ticket: 'Invoice #4821 has a duplicate line item.' },
+  questions: {
+    is_billing: { type: 'noul', instructions: 'Is this a billing issue?' },
+    category: {
+      type: 'choice',
+      criteria: {
+        billing: 'Invoice, refund, or payment question',
+        technical: 'API, SDK, or latency defect',
+      },
+    },
+    severity: {
+      type: 'score',
+      criteria: ['Low impact', 'Moderate impact', 'Immediate billing blocker'],
+    },
+  },
+});
+```
+
+Pass `{ dangerZoneImages: true }` or `{ dangerZoneLongContext: true }` in `RequestOptions` to forward `TypeSafe-Danger-Zone-Images` / `TypeSafe-Danger-Zone-Long-Context` verbatim to compatible upstreams.
+
 Use `chat.completions()` for a JSON response and `chat.stream()` for SSE:
 
 ```ts

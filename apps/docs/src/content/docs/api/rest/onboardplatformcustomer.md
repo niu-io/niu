@@ -86,8 +86,7 @@ Location: **header**. Optional.
       ],
       "additionalProperties": false,
       "required": [
-        "email",
-        "password"
+        "email"
       ],
       "properties": {
         "name": {
@@ -102,10 +101,14 @@ Location: **header**. Optional.
           "maxLength": 254
         },
         "password": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 8,
           "maxLength": 1024,
-          "writeOnly": true
+          "writeOnly": true,
+          "description": "Optional explicit initial password. Omit to mint a one-time self-set-password setup link so administrators never handle plaintext credentials."
         }
       }
     },

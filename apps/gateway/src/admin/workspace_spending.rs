@@ -9,8 +9,84 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LimitInput {
-    limit_nanos: String,
+    #[serde(default)]
+    limit_nanos: Option<String>,
+    #[serde(default)]
+    monthly_limit_nanos: Option<String>,
+    #[serde(default)]
+    monthly_timezone: Option<String>,
     expected_revision: String,
+}
+
+fn build_limit_update(input: &LimitInput) -> Result<niu_storage::WorkspaceLimitUpdate, ApiError> {
+    let limit_nanos = input.limit_nanos.as_deref().map(decimal).transpose()?;
+    let monthly_limit_nanos = input
+        .monthly_limit_nanos
+        .as_deref()
+        .map(decimal)
+        .transpose()?;
+    if limit_nanos.is_none() && monthly_limit_nanos.is_none() {
+        return Err(ApiError::invalid_request(
+            "Provide limit_nanos or monthly_limit_nanos as a nonnegative decimal string",
+        ));
+    }
+    let monthly_timezone = input
+        .monthly_timezone
+        .as_deref()
+        .map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.len() > 64 {
+                return Err(ApiError::invalid_request("Invalid monthly_timezone"));
+            }
+            Ok(trimmed.to_owned())
+        })
+        .transpose()?;
+    Ok(niu_storage::WorkspaceLimitUpdate {
+        limit_nanos,
+        monthly_limit_nanos,
+        monthly_timezone,
+        expected_revision: decimal(&input.expected_revision)?,
+    })
+}
+
+fn member_limit_actor(
+    authorization: crate::state::AdminAuthorization,
+) -> niu_storage::WorkspaceLimitActor {
+    match super::audit_actor(authorization) {
+        niu_storage::OperatorAuditActor::Installation => {
+            niu_storage::WorkspaceLimitActor::Installation
+        }
+        niu_storage::OperatorAuditActor::Operator(id) => {
+            niu_storage::WorkspaceLimitActor::Member(id)
+        }
+    }
+}
+
+fn platform_admin_limit_actor(
+    authorization: crate::state::AdminAuthorization,
+) -> niu_storage::WorkspaceLimitActor {
+    match super::audit_actor(authorization) {
+        niu_storage::OperatorAuditActor::Installation => {
+            niu_storage::WorkspaceLimitActor::Installation
+        }
+        niu_storage::OperatorAuditActor::Operator(id) => {
+            niu_storage::WorkspaceLimitActor::PlatformAdmin(id)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsQuery {
+    #[serde(default)]
+    timezone: Option<String>,
+}
+
+fn map_spending_limit_store_error(err: niu_storage::StoreError) -> ApiError {
+    match err {
+        niu_storage::StoreError::BudgetExceeded => ApiError::spending_limit_below_committed(),
+        other => ApiError::from_store(other),
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,6 +143,15 @@ fn scope(organization_id: Uuid, project_id: Uuid, currency: &str) -> Result<Tena
 ///           "type": "string",
 ///           "format": "uuid"
 ///         }
+///       },
+///       {
+///         "in": "query",
+///         "name": "timezone",
+///         "required": false,
+///         "schema": {
+///           "type": "string"
+///         },
+///         "description": "Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet."
 ///       }
 ///     ],
 ///     "responses": {
@@ -111,8 +196,13 @@ fn scope(organization_id: Uuid, project_id: Uuid, currency: &str) -> Result<Tena
 ///       "required": [
 ///         "currency",
 ///         "limit_nanos",
+///         "monthly_limit_nanos",
+///         "monthly_timezone",
+///         "monthly_period_start",
+///         "monthly_resets_at",
 ///         "revision",
-///         "committed_nanos"
+///         "committed_nanos",
+///         "monthly_committed_nanos"
 ///       ],
 ///       "properties": {
 ///         "currency": {
@@ -125,7 +215,27 @@ fn scope(organization_id: Uuid, project_id: Uuid, currency: &str) -> Result<Tena
 ///             "null"
 ///           ],
 ///           "pattern": "^[0-9]+$",
-///           "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+///           "description": "Cumulative spending cap as an exact nonnegative decimal integer, or null."
+///         },
+///         "monthly_limit_nanos": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "pattern": "^[0-9]+$",
+///           "description": "Calendar-month spending cap as an exact nonnegative decimal integer, or null."
+///         },
+///         "monthly_timezone": {
+///           "type": "string",
+///           "description": "IANA timezone used for monthly reset boundaries (defaults to UTC)."
+///         },
+///         "monthly_period_start": {
+///           "type": "string",
+///           "format": "date-time"
+///         },
+///         "monthly_resets_at": {
+///           "type": "string",
+///           "format": "date-time"
 ///         },
 ///         "revision": {
 ///           "type": [
@@ -138,21 +248,34 @@ fn scope(organization_id: Uuid, project_id: Uuid, currency: &str) -> Result<Tena
 ///         "committed_nanos": {
 ///           "type": "string",
 ///           "pattern": "^[0-9]+$",
-///           "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+///           "description": "Cumulative committed usage as an exact nonnegative decimal integer."
+///         },
+///         "monthly_committed_nanos": {
+///           "type": "string",
+///           "pattern": "^[0-9]+$",
+///           "description": "Current calendar month committed usage as an exact nonnegative decimal integer."
 ///         }
 ///       }
 ///     },
 ///     "WorkspaceSpendingInput": {
 ///       "type": "object",
 ///       "required": [
-///         "limit_nanos",
 ///         "expected_revision"
 ///       ],
 ///       "properties": {
 ///         "limit_nanos": {
 ///           "type": "string",
 ///           "pattern": "^[0-9]+$",
-///           "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+///           "description": "Optional cumulative cap as an exact nonnegative decimal integer."
+///         },
+///         "monthly_limit_nanos": {
+///           "type": "string",
+///           "pattern": "^[0-9]+$",
+///           "description": "Optional monthly cap as an exact nonnegative decimal integer."
+///         },
+///         "monthly_timezone": {
+///           "type": "string",
+///           "description": "Optional IANA timezone for monthly reset boundaries."
 ///         },
 ///         "expected_revision": {
 ///           "type": "string",
@@ -168,6 +291,8 @@ fn scope(organization_id: Uuid, project_id: Uuid, currency: &str) -> Result<Tena
 ///         "currency",
 ///         "revision",
 ///         "limit_nanos",
+///         "monthly_limit_nanos",
+///         "monthly_timezone",
 ///         "recorded_at",
 ///         "source",
 ///         "actor_kind",
@@ -183,9 +308,23 @@ fn scope(organization_id: Uuid, project_id: Uuid, currency: &str) -> Result<Tena
 ///           "description": "Exact nonnegative decimal integer, within signed 64-bit range."
 ///         },
 ///         "limit_nanos": {
-///           "type": "string",
+///           "type": [
+///             "string",
+///             "null"
+///           ],
 ///           "pattern": "^[0-9]+$",
-///           "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+///           "description": "Cumulative cap at this revision, or null."
+///         },
+///         "monthly_limit_nanos": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "pattern": "^[0-9]+$",
+///           "description": "Monthly cap at this revision, or null."
+///         },
+///         "monthly_timezone": {
+///           "type": "string"
 ///         },
 ///         "recorded_at": {
 ///           "type": [
@@ -218,6 +357,7 @@ pub async fn list(
     State(state): State<AppState>,
     Path((organization, workspace)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
+    query: Result<Query<LimitsQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
     authorize_project(
         &state,
@@ -227,13 +367,19 @@ pub async fn list(
         workspace,
     )
     .await?;
+    let Query(query) =
+        query.map_err(|_| ApiError::invalid_request("Invalid spending-limit query"))?;
     let scope = TenantScope {
         organization_id: organization,
         project_id: workspace,
     };
-    Ok(Json(
-        json!({"data": state.store.customer_workspace_spending_limits(scope).await.map_err(ApiError::from_store)?}),
-    ))
+    Ok(Json(json!({
+        "data": state
+            .store
+            .customer_workspace_spending_limits_in_timezone(scope, query.timezone.as_deref())
+            .await
+            .map_err(ApiError::from_store)?
+    })))
 }
 
 /// ```openapi
@@ -406,11 +552,8 @@ pub async fn read(
 ///       "400": {
 ///         "description": "Invalid currency, decimal value or history query"
 ///       },
-///       "402": {
-///         "description": "Limit is below existing workspace commitment"
-///       },
 ///       "409": {
-///         "description": "Revision conflict or unavailable currency account"
+///         "description": "Limit is below existing workspace commitment, revision conflict, or unavailable currency account"
 ///       },
 ///       "422": {
 ///         "description": "JSON input shape is invalid"
@@ -448,17 +591,17 @@ pub async fn write(
         return Err(ApiError::forbidden());
     }
     let scope = scope(organization, workspace, &currency)?;
+    let update = build_limit_update(&input)?;
     let revision = state
         .store
-        .set_customer_workspace_spending_limit_audited(
+        .set_customer_workspace_spending_limit_v2(
             scope,
             &currency,
-            decimal(&input.limit_nanos)?,
-            decimal(&input.expected_revision)?,
-            super::audit_actor(authorization),
+            update,
+            member_limit_actor(authorization),
         )
         .await
-        .map_err(ApiError::from_store)?;
+        .map_err(map_spending_limit_store_error)?;
     Ok(Json(json!({"data":{"revision":revision.to_string()}})))
 }
 
@@ -598,4 +741,177 @@ pub async fn history(
         None
     };
     Ok(Json(json!({"data":rows,"next_before_revision":next})))
+}
+
+/// Platform-admin read of a customer workspace's spending limits without
+/// impersonating workspace membership.
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/workspaces/{workspace}/limits",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "adminListWorkspaceSpendingLimits",
+///     "summary": "List workspace spending limits as platform administrator",
+///     "description": "Platform administration only. Returns spending limit summaries per customer account currency for the specified workspace without requiring customer workspace membership.",
+///     "security": [{ "bearerAuth": [] }],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "in": "path",
+///         "name": "workspace",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "in": "query",
+///         "name": "timezone",
+///         "required": false,
+///         "schema": { "type": "string" },
+///         "description": "Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet."
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Workspace spending summaries",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "array",
+///                   "items": { "$ref": "#/components/schemas/WorkspaceSpendingSummary" }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Platform administration required" },
+///       "404": { "description": "Workspace not found" }
+///     }
+///   }
+/// }
+/// ```
+pub async fn admin_list(
+    State(state): State<AppState>,
+    axum::extract::Path(workspace): axum::extract::Path<Uuid>,
+    headers: HeaderMap,
+    query: Result<Query<LimitsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    state.authorize_platform_headers(&headers).await?;
+    let Query(query) =
+        query.map_err(|_| ApiError::invalid_request("Invalid spending-limit query"))?;
+    let organization_id = state
+        .store
+        .workspace_organization_id(None, workspace)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    let scope = TenantScope {
+        organization_id,
+        project_id: workspace,
+    };
+    let data = state
+        .store
+        .customer_workspace_spending_limits_in_timezone(scope, query.timezone.as_deref())
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({ "data": data })))
+}
+
+/// Platform-admin write of a customer workspace's spending limit without
+/// impersonating workspace membership. Audits the real platform admin actor.
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/workspaces/{workspace}/limits/{currency}",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "adminSetWorkspaceSpendingLimit",
+///     "summary": "Set a workspace spending limit as platform administrator",
+///     "description": "Platform administration only. Updates the spending limit for a customer workspace in the specified currency guarded by expected_revision, recording the real platform administrator in audit history without requiring workspace membership.",
+///     "security": [{ "bearerAuth": [] }],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "in": "path",
+///         "name": "workspace",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "in": "path",
+///         "name": "currency",
+///         "required": true,
+///         "schema": { "type": "string", "pattern": "^[A-Z]{3}$" }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": { "$ref": "#/components/schemas/WorkspaceSpendingInput" }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Updated spending limit revision",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": ["revision"],
+///                   "properties": {
+///                     "revision": { "type": "string", "pattern": "^[0-9]+$" }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid currency or decimal value" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Platform administration required" },
+///       "404": { "description": "Workspace not found" },
+///       "409": { "description": "Limit is below existing workspace commitment, revision conflict, or unavailable currency account" }
+///     }
+///   }
+/// }
+/// ```
+pub async fn admin_write(
+    State(state): State<AppState>,
+    axum::extract::Path((workspace, currency)): axum::extract::Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(input): Json<LimitInput>,
+) -> Result<Json<Value>, ApiError> {
+    let authorization = state.authorize_platform_headers(&headers).await?;
+    let organization_id = state
+        .store
+        .workspace_organization_id(None, workspace)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    let scope = scope(organization_id, workspace, &currency)?;
+    let update = build_limit_update(&input)?;
+    let revision = state
+        .store
+        .set_customer_workspace_spending_limit_v2(
+            scope,
+            &currency,
+            update,
+            platform_admin_limit_actor(authorization),
+        )
+        .await
+        .map_err(map_spending_limit_store_error)?;
+    Ok(Json(
+        json!({ "data": { "revision": revision.to_string() } }),
+    ))
 }

@@ -154,6 +154,120 @@ impl Store {
         Ok(())
     }
 
+    /// Persist immutable cryptographic evidence of a verified payment callback
+    /// notification (event id, signature digest, raw payload digest, and mode).
+    /// Idempotent on `(gateway, merchant, event_id)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_payment_notification_proof(
+        &self,
+        order: Uuid,
+        gateway: &str,
+        merchant: &str,
+        event_id: &str,
+        event_type: &str,
+        signature_sha256: &[u8; 32],
+        payload_sha256: &[u8; 32],
+        livemode: bool,
+        simulated: bool,
+    ) -> Result<(), StoreError> {
+        if !matches!(gateway, "stripe" | "epay" | "zhifux" | "mock")
+            || merchant.trim().is_empty()
+            || merchant.len() > 200
+            || event_id.trim().is_empty()
+            || event_id.len() > 255
+            || event_type.trim().is_empty()
+            || event_type.len() > 128
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        sqlx::query(
+            "INSERT INTO payment_notification_proofs (
+                id, order_id, gateway, merchant, event_id, event_type,
+                signature_sha256, payload_sha256, livemode, simulated
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT (gateway, merchant, event_id) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(order)
+        .bind(gateway)
+        .bind(merchant.trim())
+        .bind(event_id.trim())
+        .bind(event_type.trim())
+        .bind(signature_sha256.as_slice())
+        .bind(payload_sha256.as_slice())
+        .bind(livemode)
+        .bind(simulated)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Persist the upstream payment channel's real payment transaction identifier
+    /// (e.g., Stripe `pi_...`) captured strictly from a verified non-simulated
+    /// original payment event or authenticated merchant query.
+    /// Idempotent when identical; conflicting re-binding is rejected.
+    pub async fn record_payment_order_external_transaction(
+        &self,
+        order: Uuid,
+        gateway: &str,
+        merchant: &str,
+        provider_payment_intent: &str,
+        provider_charge_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let intent = provider_payment_intent.trim();
+        if !matches!(gateway, "stripe" | "epay" | "zhifux")
+            || merchant.trim().is_empty()
+            || merchant.len() > 200
+            || intent.is_empty()
+            || intent != provider_payment_intent
+            || intent.len() > 255
+            || intent.chars().any(char::is_control)
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        let charge = match provider_charge_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || trimmed != raw
+                    || trimmed.len() > 255
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return Err(StoreError::InvalidPrice);
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let existing: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT gateway, merchant, provider_payment_intent
+             FROM payment_order_external_transactions
+             WHERE order_id = $1",
+        )
+        .bind(order)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((saved_gw, saved_merchant, saved_pi)) = existing {
+            if saved_gw != gateway || saved_merchant != merchant.trim() || saved_pi != intent {
+                return Err(StoreError::Conflict);
+            }
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO payment_order_external_transactions (
+                order_id, gateway, merchant, provider_payment_intent, provider_charge_id
+            ) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(order)
+        .bind(gateway)
+        .bind(merchant.trim())
+        .bind(intent)
+        .bind(charge)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn customer_topup_paid(
         &self,
         organization: Uuid,

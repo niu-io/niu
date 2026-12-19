@@ -1463,6 +1463,20 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
         let mut tx = self.begin_tx().await?;
+        let scope_active: Option<bool> = sqlx::query_scalar(
+            "SELECT (o.deactivated_at IS NULL AND p.deactivated_at IS NULL) \
+             FROM organizations o \
+             JOIN projects p ON p.organization_id = o.id AND p.id = $2 \
+             WHERE o.id = $1 \
+             FOR SHARE OF o, p",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if scope_active != Some(true) {
+            return Err(StoreError::Unauthorized);
+        }
         let attempt = sqlx::query("SELECT execution, resource_id, offer_revision FROM attempts WHERE organization_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE")
             .bind(scope.organization_id).bind(scope.project_id).bind(attempt_id).fetch_optional(&mut *tx).await?.ok_or(StoreError::Conflict)?;
         if let Some(existing) = sqlx::query("SELECT price_revision_id, prompt_bound, completion_bound, state FROM cost_reservations WHERE attempt_id=$1")
@@ -1521,7 +1535,14 @@ impl Store {
                 let _ = crate::commit_tx(tx).await;
                 return Err(err);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                if matches!(err, StoreError::Unauthorized) {
+                    self.hot_cache.invalidate_auth_key(principal.key_id());
+                    self.hot_cache
+                        .invalidate_guardrail_key(principal.scope(), principal.key_id());
+                }
+                return Err(err);
+            }
         };
         crate::commit_tx(tx).await?;
         if dispatched {
@@ -1539,11 +1560,22 @@ impl Store {
         reservation: &GatewayReservation,
     ) -> Result<bool, StoreError> {
         let scope = principal.scope();
-        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(scope.organization_id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(StoreError::Conflict)?;
+        let scope_active: Option<bool> = sqlx::query_scalar(
+            "SELECT (o.deactivated_at IS NULL AND p.deactivated_at IS NULL) \
+             FROM organizations o \
+             JOIN projects p ON p.organization_id = o.id AND p.id = $2 \
+             WHERE o.id = $1 \
+             FOR SHARE OF o, p",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match scope_active {
+            None => return Err(StoreError::Conflict),
+            Some(false) => return Err(StoreError::Unauthorized),
+            Some(true) => {}
+        }
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('niu-guardrails:' || $1::text || ':' || $2::text, 0))",
         )

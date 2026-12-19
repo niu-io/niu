@@ -96,6 +96,7 @@ pub async fn list(
 pub struct PlatformIncidentQuery {
     before: Option<String>,
     status: Option<String>,
+    limit: Option<i64>,
 }
 
 /// ```openapi
@@ -108,7 +109,8 @@ pub struct PlatformIncidentQuery {
 ///     "security":[{"bearerAuth":[]}],
 ///     "parameters":[
 ///       {"name":"status","in":"query","schema":{"type":"string","enum":["active","resolved"]}},
-///       {"name":"before","in":"query","schema":{"type":"string","pattern":"^incident-[1-9][0-9]*$"}}
+///       {"name":"before","in":"query","schema":{"type":"string","pattern":"^incident-[1-9][0-9]*$"}},
+///       {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50}}
 ///     ],
 ///     "responses":{
 ///       "200":{"description":"Sanitized connection incident page","content":{"application/json":{"schema":{
@@ -154,11 +156,18 @@ pub async fn platform_list(
             "Choose active or resolved incidents",
         ));
     }
+    let limit = match query.limit {
+        None => 50,
+        Some(value) if (1..=50).contains(&value) => value,
+        Some(_) => {
+            return Err(ApiError::invalid_request("Limit must be between 1 and 50"));
+        }
+    };
     let before = incident_cursor(query.before)?;
     let mut response = Json(
         state
             .store
-            .platform_connection_incidents(None, query.status.as_deref(), before)
+            .platform_connection_incidents_limited(None, query.status.as_deref(), before, limit)
             .await
             .map_err(ApiError::from_store)?,
     )

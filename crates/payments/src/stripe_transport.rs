@@ -33,8 +33,13 @@ pub struct CreatedCheckout {
 }
 /// Server-retrieved lifecycle evidence; never inferred from a browser return.
 pub enum RetrievedCheckout {
-    Pending { checkout_url: Option<String> },
-    Paid { amount_nanos: i64 },
+    Pending {
+        checkout_url: Option<String>,
+    },
+    Paid {
+        amount_nanos: i64,
+        payment_intent: Option<String>,
+    },
     Expired,
 }
 impl Client {
@@ -214,8 +219,15 @@ impl Client {
                 status: String,
                 payment_status: String,
                 url: Option<String>,
+                #[serde(default)]
+                payment_intent: Option<String>,
             }
             let session: Session = serde_json::from_slice(&bytes).map_err(|_| Error)?;
+            if let Some(ref pi) = session.payment_intent
+                && !crate::stripe::valid_payment_intent(pi)
+            {
+                return Err(Error);
+            }
             if session.id != expected.session_id
                 || session.object != "checkout.session"
                 || session.client_reference_id != expected.order_reference
@@ -230,6 +242,7 @@ impl Client {
             match (session.status.as_str(), session.payment_status.as_str()) {
                 ("complete", "paid") => Ok(RetrievedCheckout::Paid {
                     amount_nanos: expected.amount_nanos,
+                    payment_intent: session.payment_intent,
                 }),
                 ("expired", "unpaid") => Ok(RetrievedCheckout::Expired),
                 ("open" | "complete", "unpaid") => {
@@ -518,7 +531,7 @@ mod tests {
     async fn retrieved_lifecycle_requires_matching_saved_intent() {
         let app = Router::new().route("/{state}", axum::routing::get(|axum::extract::Path(state): axum::extract::Path<String>, headers: HeaderMap| async move {
             assert!(headers.get("authorization").is_some());
-            let mut value = json!({"id":"cs_test_fixture", "object":"checkout.session", "client_reference_id":"fixture-order", "currency":"usd", "amount_total":200, "livemode":false,"mode":"payment", "status":"complete", "payment_status":"paid", "url":null});
+            let mut value = json!({"id":"cs_test_fixture", "object":"checkout.session", "client_reference_id":"fixture-order", "currency":"usd", "amount_total":200, "livemode":false,"mode":"payment", "status":"complete", "payment_status":"paid", "payment_intent":"pi_test_fixture_123", "url":null});
             match state.as_str() {
                 "pending" => { value["status"] = json!("open"); value["payment_status"] = json!("unpaid"); value["url"] = json!("https://checkout.stripe.com/c/pay/cs_test_fixture#saved"); },
                 "expired" => { value["status"] = json!("expired"); value["payment_status"] = json!("unpaid"); },
@@ -548,8 +561,9 @@ mod tests {
                 .await
                 .unwrap(),
             RetrievedCheckout::Paid {
-                amount_nanos: 2_000_000_000
-            }
+                amount_nanos: 2_000_000_000,
+                payment_intent: Some(ref pi),
+            } if pi == "pi_test_fixture_123"
         ));
         assert!(matches!(
             client

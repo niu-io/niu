@@ -27,6 +27,11 @@ import {
   workspaceModelsHref,
   workspacePathSegment,
 } from './workspace-route';
+import {
+  clearExplicitWorkspaceId,
+  readExplicitWorkspaceId,
+  writeExplicitWorkspaceId,
+} from './workspace-selection';
 
 const EMPTY_ORGANIZATIONS: Organization[] = [];
 const EMPTY_WORKSPACES: Workspace[] = [];
@@ -152,6 +157,7 @@ export function useWorkspaceController({
   let defaultPreferredWorkspace: Workspace | null = null;
   if (token && authorityWorkspacesReady && workspaces.length > 0) {
     const operatorProjectId = session?.operator?.project_id;
+    const explicitStoredId = readExplicitWorkspaceId();
     let storedId: string | null = null;
     try {
       storedId = window.localStorage.getItem('niu.active-workspace');
@@ -162,6 +168,7 @@ export function useWorkspaceController({
       ? workspaces.filter(item => item.organization_id === selectedOrganizationId)
       : workspaces;
     defaultPreferredWorkspace =
+      (explicitStoredId ? candidates.find(item => item.id === explicitStoredId) : undefined) ??
       candidates.find(item => item.id === operatorProjectId) ??
       candidates.find(item => item.id === storedId) ??
       candidates[0] ??
@@ -314,6 +321,7 @@ export function useWorkspaceController({
       } catch {
         /* URL remains the source of truth. */
       }
+      writeExplicitWorkspaceId(next.id);
       if ((usesSelectedWorkspace && !settingsArea && !workspaceDirectoryArea) || location.pathname === '/settings/members') {
         const search = new URLSearchParams(location.search);
         search.set('workspace', workspacePathSegment(next, knownWorkspaces));
@@ -400,6 +408,7 @@ export function useWorkspaceController({
             setSession(nextSession);
             try {
               window.localStorage.removeItem('niu.active-workspace');
+              clearExplicitWorkspaceId();
               window.localStorage.setItem('niu.auth.org-switch', `${next.id}:${Date.now()}`);
             } catch {
               /* Storage is optional. */
@@ -602,6 +611,7 @@ export function useWorkspaceController({
         try {
           if (next) window.localStorage.setItem('niu.active-workspace', next.id);
           else window.localStorage.removeItem('niu.active-workspace');
+          clearExplicitWorkspaceId();
         } catch {
           /* Navigation remains available without cache. */
         }
@@ -678,6 +688,7 @@ export function useWorkspaceController({
           setSession(nextSession);
           try {
             window.localStorage.removeItem('niu.active-workspace');
+            clearExplicitWorkspaceId();
             window.localStorage.setItem('niu.auth.org-switch', `${createdOrg.id}:${Date.now()}`);
           } catch {
             /* Storage is optional. */
@@ -829,6 +840,7 @@ export function useWorkspaceController({
       setWorkspaceLoadRevision(value => value + 1);
       try {
         window.localStorage.removeItem('niu.active-workspace');
+        clearExplicitWorkspaceId();
         window.localStorage.setItem(
           'niu.auth.org-switch',
           `${nextSession.operator?.organization_id ?? ''}:${Date.now()}`,
@@ -865,6 +877,7 @@ export function useWorkspaceController({
       setWorkspaceLoadRevision(value => value + 1);
       try {
         window.localStorage.removeItem('niu.active-workspace');
+        clearExplicitWorkspaceId();
         window.localStorage.setItem(
           'niu.auth.org-switch',
           `${nextSession.operator?.organization_id ?? ''}:${Date.now()}`,
@@ -903,9 +916,11 @@ export function useWorkspaceController({
       }
     }
     let preferred = routeWorkspace;
+    let resolvedExplicitly = Boolean(isExplicitRouteWorkspace && routeWorkspace);
     if (usesSelectedWorkspace) {
       const requested = new URLSearchParams(location.search).get('workspace');
       preferred = requested ? resolveWorkspacePathSegment(requested, workspaces) : undefined;
+      resolvedExplicitly = Boolean(isExplicitQueryWorkspace && preferred);
     }
     if (
       !preferred &&
@@ -913,6 +928,7 @@ export function useWorkspaceController({
         (usesSelectedWorkspace && (!requestedWorkspaceId || requestedWorkspaceId === 'default')))
     ) {
       const operatorProjectId = session?.operator?.project_id;
+      const explicitStoredId = readExplicitWorkspaceId();
       let storedId: string | null = null;
       try {
         storedId = window.localStorage.getItem('niu.active-workspace');
@@ -923,6 +939,7 @@ export function useWorkspaceController({
         ? workspaces.filter(item => item.organization_id === selectedOrganizationId)
         : workspaces;
       preferred =
+        (explicitStoredId ? candidates.find(item => item.id === explicitStoredId) : undefined) ??
         candidates.find(item => item.id === operatorProjectId) ??
         candidates.find(item => item.id === storedId) ??
         candidates[0];
@@ -930,6 +947,9 @@ export function useWorkspaceController({
     if (preferred) {
       setWorkspace(preferred);
       setWorkspaceError(null);
+      if (resolvedExplicitly) {
+        writeExplicitWorkspaceId(preferred.id);
+      }
       try {
         window.localStorage.setItem('niu.active-workspace', preferred.id);
       } catch {

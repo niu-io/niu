@@ -144,6 +144,13 @@ Content type: `application/json`.
           "model_alias": {
             "type": "string"
           },
+          "public_model_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shared retail and inference identity for this offer's route when backed by a canonical or provider-managed multi-source pool. model_alias remains the Provider route key."
+          },
           "active": {
             "type": "boolean"
           },
@@ -195,6 +202,10 @@ Content type: `application/json`.
               "null"
             ],
             "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+          },
+          "purchase_request_fee_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "cache_write_prompt_rate": {
             "type": [

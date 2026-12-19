@@ -283,21 +283,34 @@ impl Store {
         status: Option<&str>,
         before: Option<i64>,
     ) -> Result<Value, StoreError> {
+        self.platform_connection_incidents_limited(vendor, status, before, 50)
+            .await
+    }
+
+    pub async fn platform_connection_incidents_limited(
+        &self,
+        vendor: Option<Uuid>,
+        status: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Value, StoreError> {
+        let page_limit = limit.clamp(1, 50);
         let mut rows: Vec<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object('incident_id',i.id,'reference',i.reference,'model',i.model_alias,'cause',i.cause,'connection_name',v.name, 'provider',CASE WHEN p.id IS NULL OR p.slug IS NULL THEN NULL ELSE jsonb_build_object('name',p.name,'slug',p.slug) END,\
              'status',CASE WHEN i.resolved_at IS NULL THEN 'active' ELSE 'resolved' END,\
              'first_observed_at',first_observed_at,'last_observed_at',last_observed_at,\
              'observations',observations::text,'recovered_at',resolved_at) \
              FROM connection_incidents i JOIN vendors v ON v.id=i.vendor_id LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id LEFT JOIN provider_businesses p ON p.id=o.provider_id AND p.deleted_at IS NULL WHERE ($1::uuid IS NULL OR i.vendor_id=$1) AND ($2::bigint IS NULL OR i.id<$2) AND ($3::text IS NULL OR ($3='active' AND i.resolved_at IS NULL) OR ($3='resolved' AND i.resolved_at IS NOT NULL)) \
-             ORDER BY i.id DESC LIMIT 51",
+             ORDER BY i.id DESC LIMIT $4",
         )
         .bind(vendor)
         .bind(before)
         .bind(status)
+        .bind(page_limit + 1)
         .fetch_all(&self.pool)
         .await?;
-        let has_more = rows.len() > 50;
-        rows.truncate(50);
+        let has_more = rows.len() > page_limit as usize;
+        rows.truncate(page_limit as usize);
         let next = if has_more {
             rows.last()
                 .and_then(|row| row["reference"].as_str())

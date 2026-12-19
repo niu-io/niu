@@ -680,7 +680,7 @@ it('localizes funding, recovery and warning drafts reactively without changing s
   failed = false;
   await userEvent.click(screen.getByRole('button', {name: '重试加载余额'}));
   expect(await screen.findByRole('heading', {name: '余额'})).toBeTruthy();
-  expect(screen.getByText('¥1.00')).toBeTruthy();
+  expect(screen.getAllByText('¥1.00').length).toBeGreaterThanOrEqual(1);
   await userEvent.click(screen.getByRole('button', {name: '设置 CNY 余额提醒'}));
   await userEvent.click(screen.getByRole('checkbox', {name: '启用'}));
   const threshold = screen.getByLabelText(/提醒金额/);
@@ -689,7 +689,7 @@ it('localizes funding, recovery and warning drafts reactively without changing s
   expect(screen.getByRole('heading', {name: 'Low balance warning'})).toBeTruthy();
   expect((screen.getByLabelText(/Threshold/) as HTMLInputElement).value).toBe('2');
   await userEvent.click(screen.getByRole('button', {name: 'Cancel'}));
-  expect(screen.getByText('¥1.00')).toBeTruthy();
+  expect(screen.getAllByText('¥1.00').length).toBeGreaterThanOrEqual(1);
 });
 
 it('separates pending settlement and missing rates headlines with direct action links on workspace Billing', async () => {

@@ -30,3 +30,10 @@ it('does not apply a late response from the previous credential',async()=>{
   await screen.findByText('No active cooldown');finish(Response.json({data:{...state,active:true,cooldown_until:'2099-01-01T00:00:00Z'}}));
   await waitFor(()=>expect(screen.queryByText('New requests temporarily paused by circuit breaker')).toBeNull());
 });
+it('shows active upstream Retry-After wait without exposing manual clear button',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:{...state,policy_revision:'gateway-safe-cooldown-v3',active:true,cooling_down:true,awaiting_verification:false,cooldown_until:'2099-01-01T02:00:00Z',retry_after_until:'2099-01-01T02:00:00Z',retry_after_remaining_seconds:7200,qualifying_failures:1}})));
+  render(<CredentialCooldown token="member" vendorId="credential"/>);
+  await screen.findByText(/Isolated while upstream Retry-After wait is active/i);
+  expect(screen.getByText(/2h/i)).toBeTruthy();
+  expect(screen.queryByRole('button',{name:/Clear cooldown/i})).toBeNull();
+});

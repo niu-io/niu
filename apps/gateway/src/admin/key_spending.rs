@@ -365,7 +365,12 @@ pub async fn write(
         Ok(revision) => revision,
         Err(err) => {
             ensure_key_exists().await?;
-            return Err(ApiError::from_store(err));
+            return Err(match err {
+                niu_storage::StoreError::BudgetExceeded => {
+                    ApiError::spending_limit_below_committed()
+                }
+                other => ApiError::from_store(other),
+            });
         }
     };
     Ok(Json(json!({"data":{"revision":revision.to_string()}})))

@@ -24,5 +24,6 @@ export type ProviderCredential = {
         id: string;
         name: string;
     } | null;
+    identity?: VendorCredentialIdentity | null;
 };
 ```
