@@ -90,6 +90,7 @@ impl Store {
                         | "qiniu"
                         | "deepseek"
                         | "google"
+                        | "typesafe"
                         | "openai"
                         | "anthropic"
                         | "qwen"
