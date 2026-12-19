@@ -4180,55 +4180,58 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 expected_revision: None,
             });
         }
-        if !to_import.is_empty()
-            && let Err(err) = state
+        if !to_import.is_empty() {
+            match state
                 .store
-                .import_discovered_vendor_models(vendor.id, vendor.revision, to_import)
+                .import_vendor_models_with_aliases(vendor.id, vendor.revision, to_import)
                 .await
-        {
-            tracing::warn!(
-                vendor_id = %vendor.id,
-                job_id = %job.id,
-                error = ?err,
-                "failed to persist discovered model candidates; aborting before bounded probe"
-            );
-            let msg = "Could not persist discovered model candidates; aborted before spending probe budget.";
-            let _ = state
-                .store
-                .update_vendor_verification_summary_fenced(
-                    job.id,
-                    &lease_owner,
-                    claim_gen,
-                    vendor.id,
-                    vendor.revision,
-                    "partial",
-                    Some(msg),
-                )
-                .await;
-            let _ = state
-                .store
-                .update_vendor_onboarding_job(
-                    job.id,
-                    &lease_owner,
-                    claim_gen,
-                    "failed",
-                    "done",
-                    discovered_count,
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some("model_import_failed"),
-                    Some("unknown"),
-                    Some(msg),
-                    None,
-                    None,
-                )
-                .await;
-            return;
+            {
+                Ok((_, aliases)) => alias_by_upstream.extend(aliases),
+                Err(err) => {
+                    tracing::warn!(
+                        vendor_id = %vendor.id,
+                        job_id = %job.id,
+                        error = ?err,
+                        "failed to persist discovered model candidates; aborting before bounded probe"
+                    );
+                    let msg = "Could not persist discovered model candidates; aborted before spending probe budget.";
+                    let _ = state
+                        .store
+                        .update_vendor_verification_summary_fenced(
+                            job.id,
+                            &lease_owner,
+                            claim_gen,
+                            vendor.id,
+                            vendor.revision,
+                            "partial",
+                            Some(msg),
+                        )
+                        .await;
+                    let _ = state
+                        .store
+                        .update_vendor_onboarding_job(
+                            job.id,
+                            &lease_owner,
+                            claim_gen,
+                            "failed",
+                            "done",
+                            discovered_count,
+                            0,
+                            0,
+                            0,
+                            0,
+                            Some("model_import_failed"),
+                            Some("unknown"),
+                            Some(msg),
+                            None,
+                            None,
+                        )
+                        .await;
+                    return;
+                }
+            }
         }
     }
-
     // Phase 4: Lease-fenced, ledger-guarded bounded probes (reclaiming NEVER duplicates paid probes!).
     if state
         .store

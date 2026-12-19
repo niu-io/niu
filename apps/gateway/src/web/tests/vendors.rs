@@ -9397,3 +9397,164 @@ async fn public_catalog_publishes_qualified_commercial_and_shared_models_without
         );
     }
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn import_models_disambiguates_existing_provider_and_pool_aliases_idempotently(pool: PgPool) {
+    let fixture = CatalogFixture::default();
+    *fixture.response.lock().unwrap() = Some((
+        StatusCode::OK,
+        json!({"data":[
+            {"id":"gpt-4.1-mini"},
+            {"id":"gpt-4.1-mini-2"},
+            {"id":"gpt-5"},
+            {"id":"gpt-4o"}
+        ]}),
+        None,
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream = Router::new()
+        .route("/v1/models", axum::routing::get(fixture_model_catalog))
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+
+    let mut state = test_state(Some(base.clone()), pool.clone());
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER).unwrap(),
+    ));
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    let store = state.store.clone();
+    let app = router(state);
+
+    // Existing aggregator Provider already owns `openai/gpt-4.1-mini`, and a route pool
+    // already owns `openai/gpt-5` (exact scenario seen when adding OpenAI Official to
+    // a deployment that already serves OpenAI models via OpenRouter/Qiniu/etc.).
+    let (status, agg_vendor) = call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        ADMIN,
+        json!({
+            "name": "Existing Aggregator",
+            "adapter": "openrouter",
+            "api_base": "https://openrouter.ai/api/v1",
+            "api_key": "fixture-aggregator-secret-key",
+            "create_supplier": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{agg_vendor}");
+    let agg_id: Uuid = agg_vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let (status, agg_model) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{agg_id}/models"),
+        ADMIN,
+        json!({
+            "alias": "openai/gpt-4.1-mini",
+            "upstream_model": "openai/gpt-4.1-mini",
+            "enabled": true,
+            "public_catalog": true,
+            "capabilities": {"supports_tool_calls": true},
+            "pricing": {
+                "currency": "USD",
+                "api_prompt_rate": 400000000,
+                "api_completion_rate": 1600000000,
+                "cash_prompt_rate": 400000000,
+                "cash_completion_rate": 1600000000,
+                "max_input_tokens": 128000,
+                "max_output_tokens": 16384
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{agg_model}");
+
+    let (status, pool_created) = call(
+        &app,
+        Method::PUT,
+        "/api/v1/admin/routing",
+        ADMIN,
+        json!({
+            "alias": "openai/gpt-5",
+            "organization_id": null,
+            "public_catalog": true,
+            "billing_mode": "candidate_tariff",
+            "enabled": true,
+            "expected_revision": 0,
+            "candidates": [{"alias": "openai/gpt-4.1-mini", "priority": 100, "weight": 100, "enabled": true}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pool_created}");
+
+    // Connect OpenAI Official (`slug = openai`) and import models whose preferred
+    // aliases collide with both `vendor_models` (`openai/gpt-4.1-mini`) and
+    // `model_route_pools` (`openai/gpt-5`).
+    let (status, openai_vendor) = call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        ADMIN,
+        json!({
+            "name": "OpenAI",
+            "adapter": "openai",
+            "api_base": base,
+            "api_key": "fixture-openai-official-key",
+            "create_supplier": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{openai_vendor}");
+    let openai_id: Uuid = openai_vendor["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let import_path = format!("/api/v1/admin/providers/connections/{openai_id}/import");
+    let (status, first) = call(&app, Method::POST, &import_path, ADMIN, json!({})).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "import must disambiguate collisions instead of 409: {first}"
+    );
+    assert_eq!(first["data"]["discovered"], 4, "{first}");
+    assert_eq!(first["data"]["imported"], 4, "{first}");
+
+    let imported_models = store.vendor_models(openai_id).await.unwrap();
+    let by_upstream: std::collections::BTreeMap<&str, &str> = imported_models
+        .iter()
+        .map(|m| (m.upstream_model.as_str(), m.alias.as_str()))
+        .collect();
+    // Uncolliding preferred aliases in the batch keep their exact clean names.
+    assert_eq!(by_upstream.get("gpt-4o"), Some(&"openai/gpt-4o"));
+    assert_eq!(
+        by_upstream.get("gpt-4.1-mini-2"),
+        Some(&"openai/gpt-4.1-mini-2")
+    );
+    // Colliding aliases are deterministically disambiguated without stealing `openai/gpt-4.1-mini-2`.
+    assert_eq!(
+        by_upstream.get("gpt-4.1-mini"),
+        Some(&"openai/gpt-4.1-mini-3")
+    );
+    assert_eq!(by_upstream.get("gpt-5"), Some(&"openai/gpt-5-2"));
+
+    // Repeating import is idempotent and does not allocate duplicate aliases.
+    let (status, second) = call(&app, Method::POST, &import_path, ADMIN, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["data"]["discovered"], 4, "{second}");
+    assert_eq!(second["data"]["imported"], 0, "{second}");
+    assert_eq!(store.vendor_models(openai_id).await.unwrap().len(), 4);
+
+    // Existing aggregator route and route pool remain completely untouched.
+    assert_eq!(
+        store.vendor_models(agg_id).await.unwrap()[0].alias,
+        "openai/gpt-4.1-mini"
+    );
+    server.abort();
+}
