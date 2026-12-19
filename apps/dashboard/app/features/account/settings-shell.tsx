@@ -88,7 +88,7 @@ export function SettingsContent({context, section}: {context: DashboardContext; 
           <span>{import.meta.env.VITE_NIU_VERSION ? `${t('Version', '版本')} ${import.meta.env.VITE_NIU_VERSION}` : t('Development build', '开发版')}</span>
           {import.meta.env.VITE_NIU_RELEASE_DATE && <><span aria-hidden="true">·</span><span>{t('Released', '发布')} {import.meta.env.VITE_NIU_RELEASE_DATE}</span></>}
           <span aria-hidden="true">·</span>
-          <span><IconLicense size={14} aria-hidden="true" />{t('License', '许可证')} <a href="https://github.com/niu-io/niu/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a></span>
+          <span><IconLicense size={14} aria-hidden="true" />{t('License', '许可证')} <a href="https://github.com/niu-io/niu/blob/main/LICENSING.md" target="_blank" rel="noopener noreferrer">{t('AGPL-3.0-only or commercial', 'AGPL-3.0-only 或商业许可')}</a></span>
         </p>
       </header>
       <section className="settings-about-resources" aria-labelledby="settings-about-resources-title">

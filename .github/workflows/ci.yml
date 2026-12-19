@@ -63,6 +63,15 @@ jobs:
           cache: pnpm
       - name: Install JavaScript workspace
         run: pnpm install --frozen-lockfile
+      - name: Verify distribution licenses and attribution
+        run: |
+          cmp LICENSE apps/catalog/LICENSE
+          cmp LICENSE branding/rounded/LICENSE.txt
+          for package in sdks/javascript sdks/agent-connect sdks/mcp; do
+            cmp LICENSE "$package/LICENSE"
+            cmp NOTICE "$package/NOTICE"
+            jq -e '.license == "AGPL-3.0-only" and (.files | contains(["LICENSE", "NOTICE"]))' "$package/package.json"
+          done
       - name: Check JavaScript dependency licenses
         env:
           NIU_JS_LICENSE_REPORT: ${{ runner.temp }}/niu-js-license-report.json
@@ -169,6 +178,9 @@ jobs:
           destination=$(mktemp -d)
           trap 'docker rm "$container" >/dev/null' EXIT
           docker cp "$container:/app" "$destination/app"
+          cmp LICENSE "$destination/app/licenses/LICENSE"
+          cmp LICENSING.md "$destination/app/licenses/LICENSING.md"
+          cmp NOTICE "$destination/app/licenses/NOTICE"
           python3 scripts/check-public-boundary.py --root . "$destination/app"
       - name: Smoke test the packaged application with PostgreSQL (fixture diagnostic only)
         continue-on-error: true

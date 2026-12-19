@@ -66,6 +66,12 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=gateway-build /workspace/niu-gateway /usr/local/bin/niu-gateway
 COPY LICENSE /app/licenses/LICENSE
+# The upgrade workflow also rebuilds historical MIT releases with this recipe.
+# Copy both transition notices when present, preserving the historical license.
+RUN --mount=type=bind,source=.,target=/source,ro \
+    if [ -f /source/LICENSING.md ] || [ -f /source/NOTICE ]; then \
+        cp /source/LICENSING.md /source/NOTICE /app/licenses/; \
+    fi
 COPY THIRD-PARTY-NOTICES.md /app/licenses/THIRD-PARTY-NOTICES.md
 COPY vendor/litellm-rust/LICENSE /app/licenses/litellm-MIT.txt
 COPY vendor/litellm-rust/SOURCE-MANIFEST.json /app/licenses/litellm-source-manifest.json

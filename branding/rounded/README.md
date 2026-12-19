@@ -73,7 +73,7 @@ does not replace the shared product theme tokens in `../tokens.css`.
   copyright and SIL Open Font License notices for historical Maple lettering and Chinese lettering, retained verbatim. Current Latin outline provenance is recorded in `sources/ARIAL-ROUNDED-NOTICE.txt`. The distributable
   logos contain vector outlines, not font binaries, and need no installed fonts.
 - `sources/SOURCE-LICENSE.txt`: original artwork attribution, retained verbatim.
-- `LICENSE.txt`: repository MIT notice for the kit tooling and original contributions.
+- `LICENSE.txt`: repository AGPL-3.0-only notice for the kit tooling and original contributions.
   Retain the artwork attribution and both upstream font notices when distributing
   the complete package. The original source notice continues to apply to the mark.
 

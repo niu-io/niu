@@ -2,7 +2,7 @@
   "name": "@niu-io/agent-connect",
   "version": "0.4.14",
   "description": "Workspace-scoped coding-agent connectors for Niu",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "homepage": "https://niu.io",
   "bugs": {
     "url": "https://github.com/niu-io/niu/issues"
@@ -45,6 +45,7 @@
     "dist",
     "bin",
     "LICENSE",
+    "NOTICE",
     "README.md",
     "src/auth"
   ],

@@ -27,3 +27,65 @@ name = "webpki-root-certs"
 [[licenses.exceptions]]
 allow = ["CDLA-Permissive-2.0"]
 name = "webpki-roots"
+
+# Only Niu workspace crates may use the public core license.
+
+[[licenses.exceptions]]
+name = "niu-benchmark"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-cost"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-execution"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-gateway"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-media"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-metered-cost"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-payments"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-plugin-api"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-plugin-hello-echo"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-plugin-request-tagger"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-plugin-sdk"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-plugin-webhook-audit"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-reference-extension"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-storage"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "niu-upstream"
+allow = ["AGPL-3.0-only"]
