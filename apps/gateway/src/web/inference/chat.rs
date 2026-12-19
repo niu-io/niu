@@ -988,9 +988,6 @@ pub(super) async fn execute_chat_attempt(
             "Provider is not supported by this gateway",
         ));
     }
-    if model.endpoint_base().is_some_and(crate::typesafe::matches) {
-        crate::typesafe::request(&body, stream)?;
-    }
     let route_requirements = validate_chat_capabilities_with_requirements(&body, model, stream)?;
     let caller_completion_bound = body
         .get("max_completion_tokens")
@@ -1032,7 +1029,7 @@ pub(super) async fn execute_chat_attempt(
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
     let upstream_client = if protocol.is_openai_compatible() {
         let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
-        let endpoint = crate::typesafe::chat_endpoint(base);
+        let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
         let client_future = if stream {
             tokio::time::timeout(
                 timeout,
@@ -1334,10 +1331,7 @@ async fn complete_openai_compatible(
         managed,
     } = execution;
     let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
-    let endpoint = crate::typesafe::chat_endpoint(base);
-    if crate::typesafe::matches(base) {
-        body = crate::typesafe::request(&body, false)?;
-    }
+    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
     let Some(object) = body.as_object_mut() else {
         return Err(ApiError::invalid_request(
             "The request body must be a JSON object",
@@ -1378,9 +1372,6 @@ async fn complete_openai_compatible(
         state.failures.fetch_add(1, Ordering::Relaxed);
         ApiError::upstream_invalid_response()
     })?;
-    if crate::typesafe::matches(base) {
-        value = crate::typesafe::completion(value);
-    }
     if !value
         .get("choices")
         .and_then(Value::as_array)
@@ -1561,7 +1552,7 @@ async fn stream_openai_compatible(
         managed,
     } = execution;
     let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
-    let endpoint = crate::typesafe::chat_endpoint(base);
+    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
     if let Some(object) = body.as_object_mut() {
         object.insert("model".to_owned(), json!(model.upstream_model));
         strip_server_control_fields(object);

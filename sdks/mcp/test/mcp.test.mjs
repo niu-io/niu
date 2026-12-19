@@ -654,10 +654,11 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
     },
   };
 
-  assert.equal(toolDefinitions.length, 57);
+  assert.equal(toolDefinitions.length, 58);
   assert.ok(coreToolDefinitions.length <= 16, `expected <= 16 core tools, got ${coreToolDefinitions.length}`);
   assert.equal(coreToolDefinitions.length, 14);
   assert.ok(toolDefinitions.some((tool) => tool.name === 'create_image'));
+  assert.ok(toolDefinitions.some((tool) => tool.name === 'create_systemone'));
   assert.ok(coreToolDefinitions.some((tool) => tool.name === 'connect_guide'));
   assert.ok(coreToolDefinitions.some((tool) => tool.name === 'get_credits'));
   assert.equal(resourceDefinitions.length, 8);
@@ -1247,11 +1248,69 @@ test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and -
   assert.equal(defaultNames.includes('list_evaluations'), false);
   assert.equal(defaultNames.includes('list_event_subscriptions'), false);
 
-  // toolsets: all exposes full catalog (57 tools)
+  // toolsets: all exposes full catalog (58 tools)
   const allClient = { ...coreClient, toolsets: ALL_TOOLSET_GROUPS };
   const listedAll = JSON.parse(await dispatch(allClient, rpc('tools/list', {})));
-  assert.equal(listedAll.result.tools.length, 57);
+  assert.equal(listedAll.result.tools.length, 58);
   assert.equal(getToolDefinitions(['core', 'video']).length, 26);
+});
+
+test('create_systemone validates typed question objects, rejects bare strings, and forwards TypeSafe headers', async () => {
+  const calls = [];
+  const client = {
+    baseURL: 'https://niu.io/v1',
+    apiKey: 'workspace-key',
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+      return json({
+        model: 'typesafe/jev-1.14',
+        answers: { is_ok: { type: 'noul', answer: true } },
+        usage: { prompt_tokens: 18, completion_tokens: 4 },
+      });
+    },
+  };
+
+  const bareErr = JSON.parse(
+    await dispatch(
+      client,
+      rpc('tools/call', {
+        name: 'create_systemone',
+        arguments: {
+          model: 'typesafe/jev-1.14',
+          state: 'hello',
+          questions: { is_ok: 'Is it ok?' },
+        },
+      }),
+    ),
+  );
+  assert.equal(bareErr.result.isError, true);
+  assert.equal(calls.length, 0);
+
+  const ok = JSON.parse(
+    await dispatch(
+      client,
+      rpc('tools/call', {
+        name: 'create_systemone',
+        arguments: {
+          model: 'typesafe/jev-1.14',
+          state: { ticket: 'duplicate charge' },
+          questions: {
+            is_ok: { type: 'noul', instructions: 'Is the state non-empty?' },
+            tier: { type: 'choice', criteria: { billing: 'Billing', tech: 'Tech' } },
+            risk: { type: 'score', criteria: ['low', 'high'] },
+          },
+          danger_zone_images: true,
+          danger_zone_long_context: '1',
+        },
+      }),
+    ),
+  );
+  assert.equal(ok.result.isError, undefined);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://niu.io/v1/systemone');
+  assert.equal(calls[0].headers['TypeSafe-Danger-Zone-Images'], 'true');
+  assert.equal(calls[0].headers['TypeSafe-Danger-Zone-Long-Context'], '1');
+  assert.equal(calls[0].body.questions.is_ok.type, 'noul');
 });
 
 test('get_credits, niu://credits, inspect_key, models, and generations provide human-readable pricing, balances, and charge labels', async () => {
@@ -1408,12 +1467,19 @@ test('get_credits, niu://credits, inspect_key, models, and generations provide h
   assert.equal(gpt5Pricing.prompt_per_million, '2.50');
   assert.equal(gpt5Pricing.completion_per_million, '10.00');
   assert.equal(gpt5Pricing.cached_prompt_per_million, '0.25');
+  assert.equal(gpt5Pricing.cached_prompt_rate_source, 'explicit');
   assert.equal(gpt5Pricing.prompt_rate, '2500000000');
 
   const catalogResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'list_catalog_models', arguments: {} })));
   const catalogPricing = JSON.parse(catalogResp.result.content[0].text).data[0].customer_pricing;
   assert.equal(catalogPricing.prompt_per_million, '2.50');
   assert.equal(catalogPricing.completion_per_million, '10.00');
+  assert.equal(catalogPricing.cached_prompt_per_million, '2.50');
+  assert.equal(catalogPricing.cached_prompt_rate_source, 'inherits_prompt');
+  assert.equal(catalogPricing.cache_write_prompt_per_million, '2.50');
+  assert.equal(catalogPricing.cache_write_prompt_rate_source, 'inherits_prompt');
+  assert.equal(catalogPricing.reasoning_completion_per_million, '10.00');
+  assert.equal(catalogPricing.reasoning_completion_rate_source, 'inherits_completion');
 
   // get_generation and list_recent_requests label owner_funded clearly and format decimals
   const genResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'get_generation', arguments: { id: SAMPLE_UUID } })));

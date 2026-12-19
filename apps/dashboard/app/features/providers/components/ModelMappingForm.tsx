@@ -1,3 +1,5 @@
+import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
+import { alternateSources, inventory } from '../model-inventory';
 import { DialogFooter } from '@/components/ui/dialog';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
@@ -11,7 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import ProviderLogo from '@/components/ProviderLogo';
 import { modelIdentity } from '@/lib/providers';
-import { defaultCapabilitiesForAdapter, emptyCapabilities, type ModelCapabilities, type ModelWrite, type ProviderAdapter, type ProviderCatalogModel, type VendorModel } from '../api';
+import { defaultCapabilitiesForAdapter, type ModelCapabilities, type ModelWrite, type ProviderAdapter, type ProviderCatalogModel, type VendorModel } from '../api';
 
 type CapabilityKey = Exclude<keyof ModelCapabilities, 'catalog' | 'video_schema'>;
 
@@ -33,7 +35,7 @@ const capabilityChoices: Array<{ key: CapabilityKey; label: string; help: string
 
 function choiceVisible(key: CapabilityKey, adapter?: ProviderAdapter) {
   if (!adapter) return true;
-  if (key.startsWith('supports_messages')) return adapter === 'openrouter' || adapter === 'anthropic';
+  if (key.startsWith('supports_messages')) return adapter === 'openrouter' || adapter === 'anthropic' || adapter === 'openai';
   if (key.startsWith('supports_generate_content')) return adapter === 'gemini';
   if (key === 'supports_responses' || key.startsWith('supports_embedding')) {
     return adapter === 'openrouter' || adapter === 'openai' || adapter === 'ark';
@@ -41,7 +43,42 @@ function choiceVisible(key: CapabilityKey, adapter?: ProviderAdapter) {
   return adapter === 'openrouter' || adapter === 'openai' || adapter === 'ark' || adapter === 'gemini';
 }
 
-export default function ModelMappingForm({ connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog }: {
+export type NativeProtocolCheckOutcome = {
+  verified: boolean;
+  streaming_verified?: boolean;
+  http_status: number | null;
+  has_native_structure: boolean;
+  has_usage: boolean;
+  settlement_status: 'settled' | 'reconciliation_required' | 'released_not_executed';
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  detail: string | null;
+};
+
+export type NativeProtocolQualificationResponse = {
+  job_id: string;
+  replayed: boolean;
+  currency: string;
+  probe_payer: 'platform' | 'owner_account';
+  probe_budget_cap_nanos: number;
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  has_uncertain_expense: boolean;
+  applied: boolean;
+  model_revision: number;
+  results: {
+    messages?: NativeProtocolCheckOutcome;
+    responses?: NativeProtocolCheckOutcome;
+  };
+  capabilities: Partial<ModelCapabilities>;
+};
+
+export default function ModelMappingForm({ apiBase, callableId, renameDraft, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+  apiBase?: string;
+  callableId?: string;
+  renameDraft?: string;
+  impactToken?: string;
+  activeOffer?: boolean;
   connectionField?: ReactNode;
   ownerFunded?: boolean;
   accessScope?: 'commercial' | 'personal' | 'internal';
@@ -56,7 +93,8 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   onSubViewChange?: (active: boolean) => void;
   onCancel: () => void;
   onRetryCatalog?: () => void;
-  onSave: (input: ModelWrite) => Promise<void>;
+  onQualifyProtocols?: (limit:ProbeLimit) => Promise<NativeProtocolQualificationResponse>;
+  onSave: (input: ModelWrite, nameOnly?: boolean) => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const personal = accessScope === 'personal'
@@ -66,13 +104,16 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   function suggestAlias(id: string) {
     if (!model && !customAlias) setAlias(id.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 200));
   }
+  const [confirmedTarget, setConfirmedTarget] = useState('');
   const [alias, setAlias] = useState(model?.alias ?? initialAlias);
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
+  const [stopConfirmed,setStopConfirmed]=useState(false);
   const [enabled, setEnabled] = useState(model?.enabled ?? true);
   const [capabilities, setCapabilities] = useState<ModelCapabilities>(() =>
-    model ? { ...emptyCapabilities(), ...model.capabilities } : defaultCapabilitiesForAdapter(adapter),
+    model?.capabilities ?? defaultCapabilitiesForAdapter(adapter),
   );
+  const originalCatalog = useRef(model?.capabilities.catalog);
   const [catalogQuery, setCatalogQuery] = useState('');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const catalogSearch = useRef<HTMLInputElement>(null);
@@ -88,32 +129,66 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
+  const { capLabel,budgetFields,probeCurrency,capNanos } = useProbeBudget(apiBase);
+  const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
+  const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
+  const [protocolError, setProtocolError] = useState('');
   const visibleCatalog = catalog
     .filter(item => !catalogQuery || `${item.name} ${item.id}`.toLowerCase().includes(catalogQuery.toLowerCase()))
     .slice(0, 12);
 
   useEffect(() => {
+    originalCatalog.current = model?.capabilities.catalog;
     setAlias(model?.alias ?? initialAlias);
+    setConfirmedTarget('');
     setUpstreamModel(model?.upstream_model ?? '');
     setPublicCatalog(model?.public_catalog ?? internalShared);
     setEnabled(model?.enabled ?? true);
-    setCapabilities({
-      ...(model?.capabilities ? emptyCapabilities() : defaultCapabilitiesForAdapter(adapter)),
-      ...model?.capabilities,
+    // Adding absent capability flags changes qualification even on a route-only edit.
+    const current = model?.capabilities ?? defaultCapabilitiesForAdapter(adapter);
+    setCapabilities(renameDraft === undefined ? current : {
+      ...current, catalog: { ...current.catalog, name: renameDraft || null },
     });
     setCatalogQuery('');
     setCatalogOpen(false);
-  }, [model?.alias, model?.revision, internalShared, adapter]);
+    setProtocolResult(null);
+    setProtocolError('');
+  }, [model?.alias, model?.revision, internalShared, adapter, renameDraft]);
 
-  function chooseProviderModel(item: ProviderCatalogModel) {
-    setUpstreamModel(item.id);
-    setCapabilities(current =>
-      model
-        ? { ...current, catalog: item.catalog }
-        : { ...defaultCapabilitiesForAdapter(adapter, item.id, item.catalog), catalog: item.catalog },
-    );
-    suggestAlias(item.id);
-    setCatalogQuery(item.name);
+  async function runProtocolQualification() {
+    if (!onQualifyProtocols || qualifyingProtocols) return;
+    setQualifyingProtocols(true);
+    setProtocolError('');
+    try {
+      const outcome = await onQualifyProtocols({probeCurrency,capNanos});
+      setProtocolResult(outcome);
+      if (outcome.capabilities) {
+        setCapabilities(current => ({ ...current, ...outcome.capabilities }));
+      }
+    } catch (err) {
+      setProtocolError(
+        err instanceof Error && err.message
+          ? uiT(err.message)
+          : uiT('Native protocol verification failed.', '原生协议实测失败。'),
+      );
+    } finally {
+      setQualifyingProtocols(false);
+    }
+  }
+
+  function chooseTarget(id: string, item?: ProviderCatalogModel) {
+    if (model && upstreamModel === model.upstream_model) originalCatalog.current = capabilities.catalog;
+    const catalogEntry = model && id === model.upstream_model ? originalCatalog.current : item?.catalog;
+    setConfirmedTarget('');
+    setUpstreamModel(id);
+    setCapabilities(current => {
+      const next = model ? { ...current } : defaultCapabilitiesForAdapter(adapter, id, catalogEntry);
+      if (catalogEntry !== undefined) next.catalog = catalogEntry;
+      else delete next.catalog;
+      return next;
+    });
+    suggestAlias(id);
+    setCatalogQuery(item?.name ?? id);
     setCatalogOpen(false);
   }
 
@@ -172,9 +247,39 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     });
   }
 
+  const changingTarget = !!model && upstreamModel.trim() !== model.upstream_model;
+  const capabilitiesChanged = !!model && JSON.stringify(capabilities) !== JSON.stringify(model.capabilities);
+  const unchanged = !!model && !changingTarget && !capabilitiesChanged && alias.trim() === model.alias &&
+    publicCatalog === model.public_catalog && enabled === model.enabled;
+  function withoutName(value: ModelCapabilities) {
+    const {catalog, ...rest} = value;
+    const {name: _name, name_pinned: _pin, ...metadata} = catalog ?? {};
+    return JSON.stringify([rest, metadata]);
+  }
+  const nameOnly = model && !changingTarget && enabled === model.enabled && publicCatalog === model.public_catalog &&
+    capabilities.catalog?.name !== model.capabilities.catalog?.name &&
+    withoutName(capabilities) === withoutName(model.capabilities);
+  const priceAtRisk = model && activeOffer && enabled && !nameOnly && (changingTarget || capabilitiesChanged);
+  const targetNeedsReview = changingTarget && confirmedTarget !== upstreamModel.trim();
+  const stopping = Boolean(model?.enabled && !enabled);
+  const [impact,setImpact]=useState<ReturnType<typeof alternateSources>|null>(null);
+  useEffect(()=>{
+    setImpact(null);
+    setStopConfirmed(false);
+    if(!stopping||!model||personal||!impactToken) return;
+    const controller=new AbortController();
+    inventory(impactToken,false,controller.signal)
+      .then(rows=>{if(!controller.signal.aborted)setImpact(alternateSources(rows,model))})
+      .catch(()=>{if(!controller.signal.aborted)setImpact({names:[],incomplete:true})});
+    return ()=>controller.abort();
+  },[stopping,model,personal,impactToken]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || !alias.trim() || !upstreamModel.trim()) return;
+    if (unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
+    if (model && capabilities.catalog?.name && !capabilities.catalog.name.trim()) {
+      setSaveError(uiT('Enter a name or clear the field to use the model ID.', '请输入显示名称，或清空后使用模型 ID。'));
+      return;
+    }
     setSaveError('');
     await onSave({
       alias: alias.trim(),
@@ -184,7 +289,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
       capabilities: capabilities.video_schema ? { ...capabilities, video_schema: { ...capabilities.video_schema, ...(capabilities.video_schema.model_alias !== alias.trim() || capabilities.video_schema.upstream_model !== upstreamModel.trim() ? {revision:crypto.randomUUID()} : {}), model_alias: alias.trim(), upstream_model: upstreamModel.trim() } } : capabilities,
       ...(model ? {} : { pricing: null }),
       expected_revision: model?.revision ?? null,
-    });
+    }, !!nameOnly);
   }
 
   const outputs = capabilities.catalog?.output_modalities;
@@ -193,6 +298,13 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   return <><form hidden={withinModal && videoEditing} className={withinModal && videoEditing ? "hidden" : "flex min-h-0 flex-col gap-4"} onSubmit={event => void submit(event).catch(reason => setSaveError(reason instanceof Error ? reason.message : 'Unable to save this model route.'))}>
     <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
     {saveError && <p role="alert" className="error-text">{uiT(saveError)}</p>}
+    {renameDraft !== undefined && model && (
+      <p className="break-all text-sm" role="status">
+        {uiT('This model changed. Your draft is here. Review the latest name before saving again.',
+          '模型资料已更新，已保留你输入的名称。请核对当前名称后再保存。')}
+        {' '}{uiT('Current name', '当前名称')} · {model.capabilities.catalog?.name || model.upstream_model}
+      </p>
+    )}
     {connectionField}
     <div className={model ? "grid" : "model-form-fields"}>
       <div className="min-w-0 space-y-2">
@@ -219,7 +331,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
                 }
               }} placeholder={catalogLoading ? uiT("Loading provider models…") : uiT("Search models or enter an ID")} />
             </div>
-            <DropdownMenuRadioGroup className="max-h-64 overflow-y-auto" value={upstreamModel} onValueChange={id => { const item = catalog.find(item => item.id === id); if (item) chooseProviderModel(item); }}>
+            <DropdownMenuRadioGroup className="max-h-64 overflow-y-auto" value={upstreamModel} onValueChange={id => { const item = catalog.find(item => item.id === id); if (item) chooseTarget(id, item); }}>
               {visibleCatalog.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>
                 <ProviderLogo provider={modelIdentity({ id: item.id, catalog: item.catalog ?? { name: item.name } })} size="small" />
                 <span className="min-w-0"><strong className="block truncate">{item.name}</strong><small className="block truncate text-muted-foreground">{item.id}</small></span>
@@ -228,10 +340,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
             {catalogQuery.trim() && !catalog.some(item => item.id === catalogQuery.trim()) && <>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => {
-                setUpstreamModel(catalogQuery.trim());
-                suggestAlias(catalogQuery.trim());
-                setCapabilities(current => ({ ...current, catalog: undefined }));
-                setCatalogOpen(false);
+                chooseTarget(catalogQuery.trim());
               }}><span className="min-w-0 truncate">{uiT("Use model ID “")}{catalogQuery.trim()}”</span></DropdownMenuItem>
             </>}
             {visibleCatalog.length === 0 && <p role="status" className="p-2 text-sm text-muted-foreground">{catalogLoading ? uiT("Loading provider models…") : catalogError ? uiT("Catalog unavailable. Enter a model ID above.") : uiT("No matching models. You can enter a model ID above.")}</p>}
@@ -245,10 +354,52 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
       </div>}
 
     </div>
+    {changingTarget && model && <div className="space-y-2 break-all border-l-2 border-amber-500 pl-3 text-sm">
+      <p>{uiT('Current model', '当前型号')} · {model.upstream_model}</p>
+      <p>{uiT('New model', '新型号')} · {upstreamModel}</p>
+      <p>{uiT('Callers keep the same model ID. Check the new model’s cost and capabilities before using it. To keep both versions, add a separate model.', '调用方仍使用原模型 ID。请核对新型号的成本和能力。如需保留两个版本，请另行添加模型。')}</p>
+      <Button variant="outline" size="sm" type="button" disabled={disabled} onClick={() => chooseTarget(model.upstream_model)}>
+        {uiT('Keep original model', '保留原型号')}
+      </Button>
+      <Label><Checkbox checked={!targetNeedsReview} disabled={disabled} onCheckedChange={v => setConfirmedTarget(v === true ? upstreamModel.trim() : '')} />
+        {uiT('Replace the model for this source', '确认更换此来源的实际型号')}
+      </Label>
+    </div>}
+    {model && <div className="min-w-0 space-y-1.5">
+      <Label htmlFor="model-display-name">{uiT('Catalog display name', '目录显示名称')}</Label>
+      <Input id="model-display-name" disabled={disabled} maxLength={120} value={capabilities.catalog?.name ?? ''}
+        placeholder={upstreamModel} onChange={event => {
+          const name = event.target.value;
+          setCapabilities(current => {
+            if (!name && !model.capabilities.catalog?.name && !changingTarget) {
+              const next = { ...current };
+              if (model.capabilities.catalog) next.catalog = model.capabilities.catalog;
+              else delete next.catalog;
+              return next;
+            }
+            return { ...current, catalog: { ...current.catalog, name: name || null } };
+          });
+        }} />
+      <p className="break-all text-xs text-muted-foreground">{uiT('Renaming keeps the model ID and price. Clear the name to follow the upstream catalog on the next sync.', '只改名称不影响调用和价格。清空后，下次同步将使用上游名称。')}</p>
+      <p className="break-all font-mono text-xs">{callableId || model.public_model_id || model.alias}</p>
+    </div>}
+    {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
+      {uiT('Changing the upstream model or its capabilities can pause this price until you review it.', '更换实际型号或修改模型能力可能暂停报价。核对并重新启用前，此来源可能无法接收新请求。')}
+    </p>}
     <div className="model-route-switches">
-      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => setEnabled(value === true)} /><span><strong>{uiT("Enable route", "启用路由")}</strong><small>{uiT("Disabled mappings remain in the directory.")}</small></span></Label>
-      {personal ? <p className="text-sm text-muted-foreground">{uiT("Private model. Available only to the account that owns this API key.")}</p> : <Label className="model-switch"><Checkbox checked={publicCatalog} disabled={disabled} onCheckedChange={value => setPublicCatalog(value === true)} /><span><strong>{uiT("Show in public catalog")}</strong><small>{internalShared ? uiT("Shared with internal workspaces; also publish this alias in the unauthenticated model list.") : uiT("Publish this alias in the unauthenticated model list once pricing is ready.")}</small></span></Label>}
+      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => {setEnabled(value === true);setStopConfirmed(false)}} /><span><strong>{uiT("Use this source", "启用此来源")}</strong><small>{uiT("Turn off to stop new calls through this key for this model.", "关闭后，此模型不再通过这把密钥接收新请求。")}</small></span></Label>
+      {personal ? <p className="text-sm text-muted-foreground">{uiT("Private model. Available only to the account that owns this API key.")}</p> : <Label className="model-switch"><Checkbox checked={publicCatalog} disabled={disabled} onCheckedChange={value => setPublicCatalog(value === true)} /><span><strong>{uiT("Show in public catalog")}</strong><small>{uiT("Visitors can see the listing once priced. This does not grant workspace access.", "定价后访客可见。此选项不改变工作空间的调用权限。")}</small></span></Label>}
     </div>
+    {model&&stopping&&<div className="space-y-2 rounded-lg border p-3 text-sm">
+      <p className="break-all font-medium">{model.public_model_id||model.alias} · {model.upstream_model}</p>
+      <p>{uiT('This route will stop accepting new requests. Without a verified alternative, callers will lose access. You can re-enable the route here.', '这条渠道将停止接受新请求。如果没有已验证的备用渠道，调用此模型的用户将无法继续使用。可在这里重新启用。')}</p>
+      {impactToken&&!personal&&<p role="status">{!impact ? uiT('Checking other sources…','正在查询其他渠道…') : <>
+        {impact.names.length ? uiT('Other verified sources','其他已验证渠道') : uiT('No verified alternative found.','未找到已验证的备用渠道。')} {impact.names.join(' / ')}
+        {impact.incomplete&&uiT(' Some sources could not be checked.',' 部分渠道未能核实。')}
+      </>}</p>}
+      <Label><Checkbox checked={stopConfirmed} disabled={disabled} onCheckedChange={v=>setStopConfirmed(v===true)}/>{uiT('Confirm stopping this route','确认停用这条渠道')}</Label>
+    </div>}
+    {model&&publicCatalog!==model.public_catalog&&!personal&&<p className="text-sm">{uiT('Catalog visibility does not grant or revoke workspace access.','这里只改变公开目录展示，不会授予或撤销工作空间权限。')}</p>}
     <details className="space-y-3"><summary className="cursor-pointer text-sm font-medium">{uiT("Advanced settings", "高级设置")}</summary>
     {capabilities.catalog && <div className="space-y-1 text-sm text-muted-foreground">
       <h3 className="font-medium text-foreground">{uiT("Catalog metadata to save")}</h3>
@@ -264,6 +415,63 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     <fieldset className="model-capabilities" disabled={disabled}>
       <legend>{uiT("Model capabilities & overrides", "模型能力与覆盖开关")}</legend>
       <p>{uiT("Standard Chat capabilities (function tools, streaming tools, structured output) are enabled by default for OpenAI-compatible Chat models. Uncheck only to disable a broken or unsupported upstream feature.", "OpenAI 兼容对话模型默认启用标准能力（函数工具、流式工具与结构化输出）；仅在上游不支持或存在故障时取消勾选以主动关闭。")}</p>
+      {changingTarget && onQualifyProtocols && <p>{uiT("Save the new model before testing its protocols.", "请先保存新型号，再验证它支持的协议。")}</p>}
+      {model && !changingTarget && onQualifyProtocols && (adapter === 'openai' || adapter === 'openrouter' || adapter === 'anthropic') && !capabilities.supports_embeddings && !capabilities.video_schema && (
+        <div className="space-y-2 rounded-md border border-border/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
+              {budgetFields(qualifyingProtocols || !!disabled,'protocol')}
+              <p className="text-xs text-muted-foreground">{uiT(`Platform pays up to ${capLabel} for this check. Existing prices and verified protocols stay unchanged.`, `由平台支付本次验证费用，最多 ${capLabel}。已有报价和已验证协议不变。`)}</p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || qualifyingProtocols}
+              onClick={() => void runProtocolQualification()}
+            >
+              {qualifyingProtocols
+                ? uiT("Verifying…", "实测中…")
+                : uiT("Authorize & verify Messages / Responses", "确认费用上限并实测 Messages 与 Responses")}
+            </Button>
+          </div>
+          {protocolError && <p role="alert" className="text-xs text-destructive">{protocolError}</p>}
+          {protocolResult && (
+            <div role="status" className="space-y-1 text-xs text-muted-foreground">
+              {protocolResult.results.messages && (
+                <p>
+                  <strong className="text-foreground">{uiT("Messages API:", "Messages 协议：")}</strong>{' '}
+                  {protocolResult.results.messages.verified
+                    ? protocolResult.results.messages.streaming_verified
+                      ? uiT("Verified (buffered and streaming)", "已验证（支持非流式与流式）")
+                      : uiT("Verified (buffered only)", "已验证（仅支持非流式）")
+                    : (protocolResult.results.messages.detail || uiT("Not verified", "未通过验证"))}
+                </p>
+              )}
+              {protocolResult.results.responses && (
+                <p>
+                  <strong className="text-foreground">{uiT("Responses API:", "Responses 协议：")}</strong>{' '}
+                  {protocolResult.results.responses.verified
+                    ? uiT("Verified", "已验证")
+                    : (protocolResult.results.responses.detail || uiT("Not verified", "未通过验证"))}
+                </p>
+              )}
+              <p>
+                {protocolResult.has_uncertain_expense
+                  ? uiT("Probe expense pending reconciliation (upstream usage or execution uncertain; not retried automatically).", "本次实测费用待核对（上游执行或用量不确定，系统未自动重发）。")
+                  : uiT(
+                      `Recorded probe expense: ${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency} (cap ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}).`,
+                      `已记入平台验证费用：${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency}（上限 ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}）。`,
+                    )}
+              </p>
+              {protocolResult.applied && (
+                <p className="text-foreground">{uiT("Verified protocols saved and active across routing pools without re-signing procurement.", "已保存已验证协议并在路由池即时生效，既有采购约定保持有效。")}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div className="model-capability-grid">
         {capabilityChoices.filter(choice => choiceVisible(choice.key, adapter)).map(choice => {
           const dependent = (choice.key === 'supports_streaming_tool_calls' && (!capabilities.supports_tool_calls || (adapter === 'gemini' && !capabilities.supports_generate_content_streaming)))
@@ -283,7 +491,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     </div>
     <DialogFooter className="shrink-0">
         <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{uiT("Cancel")}</Button>
-        <Button type="submit" disabled={disabled || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : model ? uiT("Save changes") : uiT("Add model")}</Button>
+        <Button type="submit" disabled={disabled || unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : nameOnly ? uiT("Save name", "保存名称") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
     </DialogFooter>
   </form>
   {videoEditing && <VideoSchemaEditor inline={withinModal} modelAlias={alias.trim()} upstreamModel={upstreamModel.trim()} schema={capabilities.video_schema} onClose={() => setVideoEditing(false)} onApply={schema => { setCapabilities(current => { const next = {...current}; if (schema) next.video_schema = schema; else delete next.video_schema; return next; }); setVideoEditing(false); }} />}

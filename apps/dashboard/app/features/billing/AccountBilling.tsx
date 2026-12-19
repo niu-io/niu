@@ -259,19 +259,42 @@ export default function AccountBilling({
               </dl>
             </div>;
           })()}
+          {(unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' && platformCurrency && accounts && accounts.length > 0 && !accounts.some(acc => acc.currency === platformCurrency) && (
+            <Alert variant="destructive" className="w-full" data-testid="account-billing-currency-mismatch">
+              <AlertTitle>{t(`No ${platformCurrency} account configured yet`, `当前组织尚未开通 ${platformCurrency} 账本`)}</AlertTitle>
+              <AlertDescription>
+                {t(
+                  `This platform currently bills in ${platformCurrency}. Existing accounts (${accounts.map(a => a.currency).join(', ')}) cannot pay for ${platformCurrency} model calls.`,
+                  `当前平台按 ${platformCurrency} 计费，现有币种账户（${accounts.map(a => a.currency).join('、')}）无法用于抵扣 ${platformCurrency} 调用。`,
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
           {(unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' && accounts?.map(account => {
             const unlimited = Boolean(account.unlimited_credit);
+            const isPlatformCurrencyAccount = !platformCurrency || account.currency === platformCurrency;
             return <div className="billing-account" key={account.currency}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-muted-foreground">{(unitSnapshot?.billing_mode ?? platformBillingMode) === 'credits' ? t(`Preserved monetary balance (${account.currency})`, `保留的货币余额（${account.currency}）`) : account.currency === platformCurrency ? (unlimited ? t("Balance", "账面余额") : t("Available to spend", "可用余额")) : t("Recorded balance (original currency)")}</span>
-              {unlimited && <Badge variant="secondary">{t("Unlimited credit", "无限授信")}</Badge>}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {platformCurrency && (
+                  <Badge variant={isPlatformCurrencyAccount ? 'secondary' : 'outline'} className="font-normal">
+                    {isPlatformCurrencyAccount
+                      ? t(`Billing currency: ${account.currency}`, `当前计费币种：${account.currency}`)
+                      : t(`Not spendable in ${platformCurrency}`, `不可用于 ${platformCurrency} 扣费`)}
+                  </Badge>
+                )}
+                {unlimited && <Badge variant="secondary">{t("Unlimited credit", "无限授信")}</Badge>}
+              </div>
             </div>
             <strong className="billing-available">{money(unlimited ? account.balance_nanos : account.available_nanos, account.currency)}</strong>
-            {(unlimited || account.balance_nanos !== account.available_nanos || BigInt(account.credit_limit_nanos) > 0n || BigInt(account.reserved_nanos) > 0n) && <dl className="billing-account-details">
-              {!unlimited && account.balance_nanos !== account.available_nanos && <div><dt>{t("Balance", "账面余额")}</dt><dd>{money(account.balance_nanos, account.currency)}</dd></div>}
-              {unlimited ? <div><dt>{t("Approved credit")}</dt><dd>{t("Unlimited", "无限授信")}</dd></div> : BigInt(account.credit_limit_nanos) > 0n && <div><dt>{t("Approved credit")}</dt><dd>{money(account.credit_limit_nanos, account.currency)}</dd></div>}
-              {BigInt(account.reserved_nanos) > 0n && <div><dt>{t("Reserved for requests", "请求预留")}</dt><dd>{money(account.reserved_nanos, account.currency)}</dd></div>}
-            </dl>}
+            <dl className="billing-account-details">
+              <div><dt>{t("Balance", "账面余额")}</dt><dd className="tabular-nums">{money(account.balance_nanos, account.currency)}</dd></div>
+              {unlimited
+                ? <div><dt>{t("Approved credit", "信用额度")}</dt><dd>{t("Unlimited", "无限授信")}</dd></div>
+                : <div><dt>{t("Approved credit", "信用额度")}</dt><dd className="tabular-nums">{money(account.credit_limit_nanos, account.currency)}</dd></div>}
+              <div><dt>{t("Reserved for requests", "请求预留")}</dt><dd className="tabular-nums">{money(account.reserved_nanos, account.currency)}</dd></div>
+            </dl>
             <div className="flex items-center justify-between gap-3 py-3">
               <div><h3 className="font-medium">{t("Low balance warning", "余额提醒")}</h3><p className="text-sm text-muted-foreground">{account.warning_threshold_nanos === null ? t("Disabled", "已关闭") : t(`Below ${money(account.warning_threshold_nanos,account.currency)} · In app`, `低于 ${money(account.warning_threshold_nanos,account.currency)}`)}</p></div>
               {canConfigure && account.currency === platformCurrency && <Button variant="outline" size="sm" className="shrink-0" aria-label={t(`Configure ${account.currency} low balance warning`, `设置 ${account.currency} 余额提醒`)} onClick={event=>{warningOpener.current=event.currentTarget;editWarning(account);}}>{t("Configure")}</Button>}

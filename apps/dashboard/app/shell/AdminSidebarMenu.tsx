@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { IconCheck, IconChevronRight } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -119,31 +119,41 @@ export function AdminSidebarMenu({
     <SidebarGroup className="px-1 py-1 group-data-[collapsible=icon]:px-0">
       <SidebarGroupContent>
         <SidebarMenu className={menuClassName}>
-          {groups.map(group => {
+          {groups.map((group, groupIndex) => {
             if (!group.labelEn) {
-              return group.items.map(item => {
-                const label = isZh ? item.labelZh : item.labelEn;
-                const active = isAdminNavItemActive(item, pathname);
-                const badgeCount = badgeCountFor(item.badgeKey);
-                return (
-                  <SidebarMenuItem key={item.to}>
-                    <SidebarMenuButton asChild isActive={active} tooltip={label}>
-                      <ProductRailLink to={item.to} end={item.end} aria-label={label}>
-                        <item.icon aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate">{label}</span>
-                        {badgeCount > 0 && (
-                          <Badge
-                            variant="default"
-                            className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[11px] group-data-[collapsible=icon]:hidden"
-                          >
-                            {badgeCount}
-                          </Badge>
-                        )}
-                      </ProductRailLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              });
+              return (
+                <Fragment key={group.id}>
+                  {groupIndex > 0 && (
+                    <li
+                      aria-hidden="true"
+                      className="my-1.5 list-none border-t border-sidebar-border/60 group-data-[collapsible=icon]:mx-1"
+                    />
+                  )}
+                  {group.items.map(item => {
+                    const label = isZh ? item.labelZh : item.labelEn;
+                    const active = isAdminNavItemActive(item, pathname);
+                    const badgeCount = badgeCountFor(item.badgeKey);
+                    return (
+                      <SidebarMenuItem key={item.to}>
+                        <SidebarMenuButton asChild isActive={active} tooltip={label}>
+                          <ProductRailLink to={item.to} end={item.end} aria-label={label}>
+                            <item.icon aria-hidden="true" />
+                            <span className="min-w-0 flex-1 truncate">{label}</span>
+                            {badgeCount > 0 && (
+                              <Badge
+                                variant="default"
+                                className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[11px] group-data-[collapsible=icon]:hidden"
+                              >
+                                {badgeCount}
+                              </Badge>
+                            )}
+                          </ProductRailLink>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </Fragment>
+              );
             }
 
             const groupLabel = isZh ? (group.labelZh ?? group.labelEn) : group.labelEn;

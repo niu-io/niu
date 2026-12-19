@@ -13,11 +13,15 @@ it('keeps Admin sections independent of the Provider directory', () => {
   render(<MemoryRouter initialEntries={['/admin/providers']}><SidebarProvider><ProviderNav context={context}/></SidebarProvider></MemoryRouter>);
   expect(screen.queryByRole('button', {name:'Switch provider'})).toBeNull();
   for (const [name, href] of [
+    ['Overview', '/admin'],
     ['Providers', '/admin/providers'],
-    ['Standard pricing', '/admin/pricing'],
+    ['Models', '/admin/routing'],
+    ['Pricing', '/admin/pricing'],
     ['Customers', '/admin/customers'],
-    ['Reports', '/admin/reports'],
-    ['Audit logs', '/admin/audit'],
+    ['Finance', '/admin/reports'],
+    ['Requests', '/admin/requests'],
+    ['Incidents', '/admin/incidents'],
+    ['Audit', '/admin/audit'],
     ['Settings', '/admin/settings'],
   ]) {
     expect(screen.getByRole('link', {name}).getAttribute('href')).toBe(href);
@@ -34,11 +38,11 @@ it('keeps Admin navigation available on Provider detail routes', () => {
   expect(screen.queryByText('Example provider')).toBeNull();
   expect(screen.getByRole('link', {name:'Providers'}).getAttribute('href')).toBe('/admin/providers');
   expect(screen.getByRole('link', {name:'Providers'}).getAttribute('aria-current')).toBe('page');
-  expect(screen.getByRole('link', {name:'Standard pricing'}).getAttribute('href')).toBe('/admin/pricing');
-  expect(screen.getByRole('link', {name:'Standard pricing'}).hasAttribute('aria-current')).toBe(false);
+  expect(screen.getByRole('link', {name:'Pricing'}).getAttribute('href')).toBe('/admin/pricing');
+  expect(screen.getByRole('link', {name:'Pricing'}).hasAttribute('aria-current')).toBe(false);
   const adminLinks=screen.getByRole('navigation',{name:'Admin navigation'}).querySelectorAll('a');
   expect(adminLinks[adminLinks.length-1].getAttribute('href')).toBe('/admin/settings');
-  for (const name of ['All providers','Connections','Keys','Models','Usage','Settlements','Members']) {
+  for (const name of ['All providers','Connections','Keys','Usage','Settlements','Members']) {
     expect(screen.queryByRole('link', {name})).toBeNull();
   }
 });
@@ -74,9 +78,12 @@ it('keeps unified Admin navigation with Settings as the final link regardless of
   expect([...links].map(a => a.getAttribute('href'))).toEqual([
     '/admin',
     '/admin/providers',
+    '/admin/routing',
     '/admin/pricing',
     '/admin/customers',
     '/admin/reports',
+    '/admin/requests',
+    '/admin/incidents',
     '/admin/audit',
     '/admin/settings',
   ]);

@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe('CredentialCooldown', () => {
-  it('renders generalized gateway-safe-cooldown-v2 active state and clears cooldown via DELETE', async () => {
+  it('renders generalized gateway-safe-cooldown-v2 active state without manual clear bypass', async () => {
     const calls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal(
       'fetch',
@@ -23,22 +23,6 @@ describe('CredentialCooldown', () => {
         const url = String(input);
         const method = init?.method ?? 'GET';
         calls.push({ url, method });
-        if (method === 'DELETE') {
-          return new Response(
-            JSON.stringify({
-              data: {
-                policy_revision: 'gateway-safe-cooldown-v2',
-                failure_threshold: 3,
-                window_seconds: 60,
-                cooldown_seconds: 60,
-                active: false,
-                cooldown_until: null,
-                qualifying_failures: 0,
-              },
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } },
-          );
-        }
         return new Response(
           JSON.stringify({
             data: {
@@ -47,7 +31,11 @@ describe('CredentialCooldown', () => {
               window_seconds: 60,
               cooldown_seconds: 60,
               active: true,
+              cooling_down: false,
+              awaiting_verification: true,
+              recovery_required: true,
               cooldown_until: '2026-12-02T14:00:00Z',
+              auto_recheck_state: 'budget_required',
               qualifying_failures: 3,
             },
           }),
@@ -56,18 +44,14 @@ describe('CredentialCooldown', () => {
       }),
     );
 
-    const onChanged = vi.fn();
     render(
-      <CredentialCooldown token="admin-token" vendorId="vendor-123" onChanged={onChanged} />,
+      <CredentialCooldown token="admin-token" vendorId="vendor-123" />,
     );
 
-    await screen.findByText(/New requests temporarily paused by circuit breaker/i);
-    const clearButton = screen.getByRole('button', { name: /Clear cooldown/i });
-    fireEvent.click(clearButton);
-
-    await screen.findByText(/No active cooldown/i);
-    expect(onChanged).toHaveBeenCalledTimes(1);
-    expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/vendor-123/cooldown'))).toBe(true);
+    await screen.findByText(/Cooldown elapsed — awaiting fresh valid execution evidence to recover/i);
+    expect(screen.queryByRole('button', { name: /Clear cooldown/i })).toBeNull();
+    expect(screen.getByText(/explicit one-time budget authorization/i)).toBeTruthy();
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
   });
 });
 

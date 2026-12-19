@@ -88,14 +88,15 @@ Content type: `application/json`.
             "qiniu",
             "deepseek",
             "google",
+            "typesafe",
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
             "minimax-cn",
-            "typesafe",
             "custom",
             null
           ]
@@ -111,14 +112,15 @@ Content type: `application/json`.
             "qiniu",
             "deepseek",
             "google",
+            "typesafe",
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
             "minimax-cn",
-            "typesafe",
             "custom"
           ]
         },

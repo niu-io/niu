@@ -73,6 +73,7 @@ pub struct PaidCheckout {
     event_id: String,
     session_id: String,
     amount_nanos: i64,
+    payment_intent: Option<String>,
 }
 impl PaidCheckout {
     pub fn event_id(&self) -> &str {
@@ -84,6 +85,27 @@ impl PaidCheckout {
     pub fn amount_nanos(&self) -> i64 {
         self.amount_nanos
     }
+    pub fn payment_intent(&self) -> Option<&str> {
+        self.payment_intent.as_deref()
+    }
+}
+
+pub(crate) fn valid_payment_intent(value: &str) -> bool {
+    value.starts_with("pi_")
+        && value.len() > 3
+        && value.len() <= 255
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub(crate) fn valid_charge_id(value: &str) -> bool {
+    (value.starts_with("ch_") || value.starts_with("py_"))
+        && value.len() > 3
+        && value.len() <= 255
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Verify a signed, completed one-time Checkout payment against saved intent.
@@ -121,9 +143,16 @@ pub fn verify_paid_checkout(
         mode: String,
         status: String,
         payment_status: String,
+        #[serde(default)]
+        payment_intent: Option<String>,
     }
     let event: Event = serde_json::from_slice(body).map_err(|_| AuthenticationError)?;
     let session = event.data.object;
+    if let Some(ref pi) = session.payment_intent
+        && !valid_payment_intent(pi)
+    {
+        return Err(AuthenticationError);
+    }
     let amount = session
         .amount_total
         .checked_mul(10_000_000)
@@ -158,6 +187,146 @@ pub fn verify_paid_checkout(
         event_id: event.id,
         session_id: session.id,
         amount_nanos: amount,
+        payment_intent: session.payment_intent,
+    })
+}
+
+/// Trusted saved reversal intent + real upstream payment transaction binding
+/// captured from the verified original payment (never from refund metadata).
+pub struct ExpectedRefund<'a> {
+    pub payment_intent: &'a str,
+    pub charge_id: Option<&'a str>,
+    pub currency: &'a str,
+    pub amount_nanos: i64,
+    pub live_mode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedRefundOutcome {
+    Succeeded,
+    Failed { failure_reason: String },
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedRefund {
+    pub event_id: String,
+    pub event_type: String,
+    pub refund_id: String,
+    pub payment_intent: String,
+    pub charge_id: Option<String>,
+    pub amount_nanos: i64,
+    pub outcome: VerifiedRefundOutcome,
+}
+
+/// Verify a signed Stripe refund webhook (`refund.created` / `refund.updated` /
+/// `refund.failed`) verbatim against the independently stored original payment
+/// transaction (`payment_intent` / `charge`), currency, and exact refund amount.
+/// Caller-writable metadata can NEVER prove original-order binding, and
+/// payment-success notifications are strictly rejected.
+pub fn verify_refund_event(
+    body: &[u8],
+    header: &str,
+    endpoint_secret: &str,
+    now_seconds: u64,
+    expected: &ExpectedRefund<'_>,
+) -> Result<VerifiedRefund, AuthenticationError> {
+    verify_webhook(body, header, endpoint_secret, now_seconds)?;
+    #[derive(serde::Deserialize)]
+    struct Event {
+        id: String,
+        object: String,
+        #[serde(rename = "type")]
+        kind: String,
+        livemode: bool,
+        account: Option<String>,
+        data: Data,
+    }
+    #[derive(serde::Deserialize)]
+    struct Data {
+        object: RefundObject,
+    }
+    #[derive(serde::Deserialize)]
+    struct RefundObject {
+        id: String,
+        object: String,
+        amount: i64,
+        currency: String,
+        status: String,
+        #[serde(default)]
+        payment_intent: Option<String>,
+        #[serde(default)]
+        charge: Option<String>,
+        #[serde(default)]
+        failure_reason: Option<String>,
+    }
+    let event: Event = serde_json::from_slice(body).map_err(|_| AuthenticationError)?;
+    let refund = event.data.object;
+    let amount = refund
+        .amount
+        .checked_mul(10_000_000)
+        .ok_or(AuthenticationError)?;
+    let payment_intent = refund.payment_intent.ok_or(AuthenticationError)?;
+    if let Some(ref charge) = refund.charge
+        && !valid_charge_id(charge)
+    {
+        return Err(AuthenticationError);
+    }
+    if !matches!(expected.currency, "usd" | "cny")
+        || expected.amount_nanos <= 0
+        || expected.amount_nanos % 10_000_000 != 0
+        || !valid_payment_intent(expected.payment_intent)
+        || !valid_payment_intent(&payment_intent)
+        || payment_intent != expected.payment_intent
+        || expected
+            .charge_id
+            .is_some_and(|exp_ch| refund.charge.as_deref() != Some(exp_ch))
+        || event.id.len() > 255
+        || !event.id.starts_with("evt_")
+        || event.object != "event"
+        || event.account.is_some()
+        || !matches!(
+            event.kind.as_str(),
+            "refund.created" | "refund.updated" | "refund.failed"
+        )
+        || event.livemode != expected.live_mode
+        || refund.object != "refund"
+        || !refund.id.starts_with("re_")
+        || refund.id.len() > 200
+        || refund.currency != expected.currency
+        || amount != expected.amount_nanos
+    {
+        return Err(AuthenticationError);
+    }
+    let outcome = match (event.kind.as_str(), refund.status.as_str()) {
+        ("refund.created" | "refund.updated", "succeeded") => VerifiedRefundOutcome::Succeeded,
+        (_, "failed" | "canceled") | ("refund.failed", _) => {
+            let reason = refund
+                .failure_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty() && s.chars().count() <= 500 && !s.chars().any(char::is_control)
+                })
+                .unwrap_or("External payment channel rejected or canceled refund")
+                .to_owned();
+            VerifiedRefundOutcome::Failed {
+                failure_reason: reason,
+            }
+        }
+        ("refund.created" | "refund.updated", "pending" | "requires_action") => {
+            VerifiedRefundOutcome::Pending
+        }
+        _ => return Err(AuthenticationError),
+    };
+    Ok(VerifiedRefund {
+        event_id: event.id,
+        event_type: event.kind,
+        refund_id: refund.id,
+        payment_intent,
+        charge_id: refund.charge,
+        amount_nanos: amount,
+        outcome,
     })
 }
 
@@ -306,7 +475,7 @@ mod tests {
         };
         let fixture = serde_json::json!({"id":"evt_fixture", "object":"event", "type":"checkout.session.completed", "livemode":false, "data":{"object":{
             "id":"cs_test_fixture", "object":"checkout.session", "client_reference_id":"fixture-order", "amount_total":1234, "currency":"cny", "livemode":false,
-            "mode":"payment", "status":"complete", "payment_status":"paid"
+            "mode":"payment", "status":"complete", "payment_status":"paid", "payment_intent":"pi_fixture_paid_001"
         }}});
         let verify = |value: &serde_json::Value| {
             let body = serde_json::to_vec(value).unwrap();
@@ -330,6 +499,7 @@ mod tests {
         let paid = verify(&fixture).unwrap();
         assert_eq!(paid.amount_nanos(), expected.amount_nanos);
         assert_eq!(paid.event_id(), "evt_fixture");
+        assert_eq!(paid.payment_intent(), Some("pi_fixture_paid_001"));
         for (field, value) in [
             ("amount_total", serde_json::json!(1233)),
             ("currency", serde_json::json!("usd")),
@@ -399,5 +569,138 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn verifies_refund_events_against_immutable_payment_intent() {
+        let expected = ExpectedRefund {
+            payment_intent: "pi_order_alpha_001",
+            charge_id: Some("ch_order_alpha_001"),
+            currency: "usd",
+            amount_nanos: 12_340_000_000,
+            live_mode: false,
+        };
+        let sign = |value: &serde_json::Value| {
+            let body = serde_json::to_vec(value).unwrap();
+            let mut mac = Hmac::<Sha256>::new_from_slice(b"whsec_fixture_only").unwrap();
+            mac.update(b"1700000000.");
+            mac.update(&body);
+            let hex: String = mac
+                .finalize()
+                .into_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            verify_refund_event(
+                &body,
+                &format!("t=1700000000,v1={hex}"),
+                "whsec_fixture_only",
+                1700000000,
+                &expected,
+            )
+        };
+
+        // refund.created with immediate succeeded status is a valid sole terminal confirmation.
+        let created_succeeded = serde_json::json!({
+            "id": "evt_ref_created_ok",
+            "object": "event",
+            "type": "refund.created",
+            "livemode": false,
+            "data": {
+                "object": {
+                    "id": "re_alpha_001",
+                    "object": "refund",
+                    "amount": 1234,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_order_alpha_001",
+                    "charge": "ch_order_alpha_001"
+                }
+            }
+        });
+        let verified = sign(&created_succeeded).unwrap();
+        assert_eq!(verified.event_id, "evt_ref_created_ok");
+        assert_eq!(verified.event_type, "refund.created");
+        assert_eq!(verified.refund_id, "re_alpha_001");
+        assert_eq!(verified.payment_intent, "pi_order_alpha_001");
+        assert_eq!(verified.charge_id.as_deref(), Some("ch_order_alpha_001"));
+        assert_eq!(verified.amount_nanos, 12_340_000_000);
+        assert_eq!(verified.outcome, VerifiedRefundOutcome::Succeeded);
+
+        // refund.updated pending stays pending, never succeeds.
+        let mut pending = created_succeeded.clone();
+        pending["id"] = serde_json::json!("evt_ref_pending");
+        pending["type"] = serde_json::json!("refund.updated");
+        pending["data"]["object"]["status"] = serde_json::json!("pending");
+        assert_eq!(
+            sign(&pending).unwrap().outcome,
+            VerifiedRefundOutcome::Pending
+        );
+
+        // refund.failed maps to Failed with failure reason.
+        let mut failed = created_succeeded.clone();
+        failed["id"] = serde_json::json!("evt_ref_failed");
+        failed["type"] = serde_json::json!("refund.failed");
+        failed["data"]["object"]["status"] = serde_json::json!("failed");
+        failed["data"]["object"]["failure_reason"] = serde_json::json!("expired_or_canceled_card");
+        let verified_failed = sign(&failed).unwrap();
+        assert_eq!(
+            verified_failed.outcome,
+            VerifiedRefundOutcome::Failed {
+                failure_reason: "expired_or_canceled_card".to_string()
+            }
+        );
+
+        // Same merchant and exact same amount, but different payment_intent (even with forged metadata!) MUST be rejected.
+        let mut wrong_pi = created_succeeded.clone();
+        wrong_pi["data"]["object"]["payment_intent"] = serde_json::json!("pi_other_order_999");
+        wrong_pi["data"]["object"]["metadata"] = serde_json::json!({
+            "order_reference": "fixture-order",
+            "payment_intent": "pi_order_alpha_001"
+        });
+        assert!(sign(&wrong_pi).is_err());
+
+        // Missing payment_intent MUST be rejected even if metadata claims an order.
+        let mut missing_pi = created_succeeded.clone();
+        missing_pi["data"]["object"]["payment_intent"] = serde_json::Value::Null;
+        assert!(sign(&missing_pi).is_err());
+
+        // Mismatched charge_id when expected charge_id is set MUST be rejected.
+        let mut wrong_charge = created_succeeded.clone();
+        wrong_charge["data"]["object"]["charge"] = serde_json::json!("ch_other_order_999");
+        assert!(sign(&wrong_charge).is_err());
+
+        // Payment-success event can NEVER prove a refund.
+        let payment_success = serde_json::json!({
+            "id": "evt_paid_not_refund",
+            "object": "event",
+            "type": "checkout.session.completed",
+            "livemode": false,
+            "data": {
+                "object": {
+                    "id": "re_alpha_001",
+                    "object": "refund",
+                    "amount": 1234,
+                    "currency": "usd",
+                    "status": "succeeded",
+                    "payment_intent": "pi_order_alpha_001",
+                    "charge": "ch_order_alpha_001"
+                }
+            }
+        });
+        assert!(sign(&payment_success).is_err());
+
+        // Mismatched amount, currency, or livemode MUST be rejected.
+        for (field, val) in [
+            ("amount", serde_json::json!(1233)),
+            ("currency", serde_json::json!("cny")),
+        ] {
+            let mut mutated = created_succeeded.clone();
+            mutated["data"]["object"][field] = val;
+            assert!(sign(&mutated).is_err());
+        }
+        let mut wrong_mode = created_succeeded.clone();
+        wrong_mode["livemode"] = serde_json::json!(true);
+        assert!(sign(&wrong_mode).is_err());
     }
 }

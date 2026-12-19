@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-14
+
+### Added
+
+- **MiniMax official Provider presets (`0476`)**: Add built-in `minimax` (`api.minimax.io/v1`) and `minimax-cn` (`api.minimaxi.com/v1`) Provider presets across gateway, storage, OpenAPI contracts, JavaScript SDK, and Dashboard Providers UI (`#468`).
+
+### Fixed
+
+- **Global Provider `Edit key` vs `Edit endpoint` separation**: Split key editing (`Edit key`, compact `sm:max-w-md` dialog scoped strictly to API key name and optional key replacement) from endpoint/protocol configuration (`Edit endpoint`) across every Provider, collapse scoped `Add API key` endpoint overrides behind `Endpoint settings`, normalize official brand slugs, and repair Provider UI test coverage (`#467`).
+- **`/connect` approval for `activity:read` & 0.4 protocol/agent docs sync**: Recognize `activity:read` in the `/connect` browser authorization flow and OpenAPI schemas so agents requesting activity visibility are no longer blocked as unsupported, and align Gemini `v1beta`, Messages SSE, MCP, and agent connection docs with `0.4` runtime behavior (`#469`).
+
 ## [0.4.13] - 2026-12-13
 
 ### Changed
@@ -804,7 +815,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.11...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.14...HEAD
+[0.4.14]: https://github.com/niu-io/niu/compare/v0.4.13...v0.4.14
 [0.4.11]: https://github.com/niu-io/niu/compare/v0.4.10...v0.4.11
 [0.4.10]: https://github.com/niu-io/niu/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/niu-io/niu/compare/v0.4.8...v0.4.9

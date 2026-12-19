@@ -42,8 +42,30 @@ pub struct ChatEvidence {
     provider_model: Option<String>,
     conflicting_provider_model: bool,
     completion_id: Option<String>,
+    conflicting_completion_id: bool,
     finish_choices: BTreeMap<u32, Option<niu_storage::RequestFinishReason>>,
     ambiguous_finish: bool,
+}
+
+pub(super) fn sanitize_upstream_completion_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    (!trimmed.is_empty() && trimmed.len() <= 200 && !trimmed.chars().any(char::is_control))
+        .then(|| trimmed.to_owned())
+}
+
+pub(super) fn observe_completion_id_slot(
+    slot: &mut Option<String>,
+    conflicting: &mut bool,
+    raw: Option<&str>,
+) {
+    let Some(id) = sanitize_upstream_completion_id(raw) else {
+        return;
+    };
+    match slot.as_deref() {
+        None => *slot = Some(id),
+        Some(existing) if existing == id => {}
+        Some(_) => *conflicting = true,
+    }
 }
 
 impl ChatEvidence {
@@ -54,6 +76,16 @@ impl ChatEvidence {
             .ok_or("Responses event has no type")?;
         if matches!(kind, "error" | "response.failed") {
             return Err("upstream returned a Responses error event");
+        }
+        // Capture real upstream `response.id` as soon as it arrives (e.g.
+        // `response.created` / `response.in_progress` / `response.completed`)
+        // and refuse to bind conflicting IDs across events in one stream.
+        if let Some(response_obj) = value.get("response").and_then(Value::as_object) {
+            observe_completion_id_slot(
+                &mut self.completion_id,
+                &mut self.conflicting_completion_id,
+                response_obj.get("id").and_then(Value::as_str),
+            );
         }
         if matches!(
             kind,
@@ -111,13 +143,11 @@ impl ChatEvidence {
             .map(str::trim)
             .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
             .map(str::to_owned);
-        if self.completion_id.is_none() {
-            self.completion_id = response["id"]
-                .as_str()
-                .map(str::trim)
-                .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
-                .map(str::to_owned);
-        }
+        observe_completion_id_slot(
+            &mut self.completion_id,
+            &mut self.conflicting_completion_id,
+            response["id"].as_str(),
+        );
         if let Some(choices) = niu_storage::RequestChoiceFinish::from_responses_response(response) {
             for choice in choices {
                 self.finish_choices
@@ -228,7 +258,15 @@ impl ChatEvidence {
     }
 
     pub fn completion_id(&self) -> Option<&str> {
-        self.completion_id.as_deref()
+        if self.conflicting_completion_id {
+            None
+        } else {
+            self.completion_id.as_deref()
+        }
+    }
+
+    pub fn has_conflicting_completion_id(&self) -> bool {
+        self.conflicting_completion_id
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
@@ -321,15 +359,11 @@ impl ChatEvidence {
             if !value.is_object() || value.get("error").is_some() {
                 return Err("invalid upstream chat event");
             }
-            if self.completion_id.is_none()
-                && let Some(id) = value
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
-            {
-                self.completion_id = Some(id.to_owned());
-            }
+            observe_completion_id_slot(
+                &mut self.completion_id,
+                &mut self.conflicting_completion_id,
+                value.get("id").and_then(Value::as_str),
+            );
             if let Some(reported) = value.get("model") {
                 match reported.as_str().map(str::trim).filter(|model| {
                     !model.is_empty()
@@ -412,7 +446,9 @@ pub struct StreamAttempt {
 struct StreamCompletion {
     usage: Option<(u64, u64)>,
     provider_model: Option<String>,
+    completion_id: Option<String>,
     token_categories: Option<niu_storage::RequestTokenCategories>,
+    modality_details: Vec<niu_storage::ModalityTokenDetail>,
     finish_reasons: Option<Vec<niu_storage::RequestChoiceFinish>>,
     invalid_output: bool,
 }
@@ -422,7 +458,9 @@ impl From<&ChatEvidence> for StreamCompletion {
         Self {
             usage: evidence.usage(),
             provider_model: evidence.provider_model().map(str::to_owned),
+            completion_id: evidence.completion_id().map(str::to_owned),
             token_categories: evidence.token_categories(),
+            modality_details: Vec::new(),
             finish_reasons: evidence.finish_reasons(),
             invalid_output: false,
         }
@@ -436,38 +474,21 @@ impl StreamAttempt {
     /// (after `PendingStreamAttempt::take()` has already consumed the drop guard),
     /// the database write runs to completion instead of being cancelled mid-flight.
     async fn complete(self, observation: impl Into<StreamCompletion>) {
-        self.complete_with_completion_id(observation, None).await;
+        self.complete_observation(observation.into()).await;
     }
 
-    async fn complete_with_completion_id(
-        self,
-        observation: impl Into<StreamCompletion>,
-        completion_id: Option<String>,
-    ) {
-        self.complete_observation(observation.into(), completion_id)
-            .await;
-    }
-
-    async fn complete_observation(
-        self,
-        observation: StreamCompletion,
-        completion_id: Option<String>,
-    ) {
+    async fn complete_observation(self, observation: StreamCompletion) {
         let writes = self.diagnostic_writes.clone();
-        let _ = writes
-            .spawn(self.persist_observation(observation, completion_id))
-            .await;
+        let _ = writes.spawn(self.persist_observation(observation)).await;
     }
 
-    async fn persist_observation(
-        self,
-        observation: StreamCompletion,
-        completion_id: Option<String>,
-    ) {
+    async fn persist_observation(self, observation: StreamCompletion) {
         let StreamCompletion {
             usage,
             provider_model,
+            completion_id,
             token_categories,
+            modality_details,
             finish_reasons,
             invalid_output,
         } = observation;
@@ -479,6 +500,15 @@ impl StreamAttempt {
                 .is_err()
         {
             tracing::warn!(attempt_id = %self.id, "stream completion_id could not be saved");
+        }
+        if !modality_details.is_empty()
+            && self
+                .store
+                .save_request_modality_token_details(self.id, &modality_details)
+                .await
+                .is_err()
+        {
+            tracing::warn!(attempt_id = %self.id, "stream modality token details could not be saved before settlement");
         }
         let result = if self.priced {
             self.gateway_writes
@@ -541,21 +571,70 @@ impl StreamAttempt {
 struct PendingStreamAttempt {
     attempt: Option<StreamAttempt>,
     observed: Option<StreamCompletion>,
+    observed_completion_id: Option<String>,
+    conflicting_completion_id: bool,
 }
 impl PendingStreamAttempt {
     fn new(attempt: StreamAttempt) -> Self {
         Self {
             attempt: Some(attempt),
             observed: None,
+            observed_completion_id: None,
+            conflicting_completion_id: false,
         }
     }
 
     fn take(&mut self) -> Option<StreamAttempt> {
         self.observed = None;
+        self.observed_completion_id = None;
+        self.conflicting_completion_id = false;
         self.attempt.take()
     }
 
-    fn record_partial_usage(&mut self, observation: StreamCompletion) {
+    fn take_for_failure(&mut self) -> Option<(StreamAttempt, Option<String>)> {
+        let completion_id = if self.conflicting_completion_id {
+            None
+        } else {
+            self.observed_completion_id.take()
+        };
+        self.observed = None;
+        self.conflicting_completion_id = false;
+        self.attempt.take().map(|ctx| (ctx, completion_id))
+    }
+
+    fn sync_completion_id(&mut self, completion_id: Option<&str>, conflicting: bool) {
+        if conflicting {
+            self.conflicting_completion_id = true;
+            self.observed_completion_id = None;
+            if let Some(obs) = self.observed.as_mut() {
+                obs.completion_id = None;
+            }
+            return;
+        }
+        if let Some(cid) = completion_id {
+            observe_completion_id_slot(
+                &mut self.observed_completion_id,
+                &mut self.conflicting_completion_id,
+                Some(cid),
+            );
+            if self.conflicting_completion_id {
+                self.observed_completion_id = None;
+                if let Some(obs) = self.observed.as_mut() {
+                    obs.completion_id = None;
+                }
+            }
+        }
+    }
+
+    fn record_partial_usage(&mut self, mut observation: StreamCompletion) {
+        if let Some(cid) = observation.completion_id.as_deref() {
+            self.sync_completion_id(Some(cid), false);
+        }
+        if self.conflicting_completion_id {
+            observation.completion_id = None;
+        } else if observation.completion_id.is_none() {
+            observation.completion_id = self.observed_completion_id.clone();
+        }
         if observation.usage.is_some() {
             self.observed = Some(observation);
         }
@@ -565,29 +644,56 @@ impl Drop for PendingStreamAttempt {
     fn drop(&mut self) {
         if let Some(context) = self.attempt.take() {
             let writes = context.diagnostic_writes.clone();
-            if let Some(observation) = self.observed.take() {
-                writes.spawn(context.persist_observation(observation, None));
+            let completion_id = if self.conflicting_completion_id {
+                None
+            } else {
+                self.observed_completion_id.take()
+            };
+            if let Some(mut observation) = self.observed.take() {
+                observation.completion_id = if self.conflicting_completion_id {
+                    None
+                } else {
+                    completion_id.or(observation.completion_id)
+                };
+                writes.spawn(context.persist_observation(observation));
             } else {
                 writes.spawn(persist_stream_failure_inner(
                     context,
                     niu_storage::RequestFailureKind::ResponseStreamCancelled,
+                    completion_id,
                 ));
             }
         }
     }
 }
 
-async fn persist_stream_failure(context: StreamAttempt, kind: niu_storage::RequestFailureKind) {
+async fn persist_stream_failure(
+    context: StreamAttempt,
+    kind: niu_storage::RequestFailureKind,
+    completion_id: Option<String>,
+) {
     let writes = context.diagnostic_writes.clone();
     let _ = writes
-        .spawn(persist_stream_failure_inner(context, kind))
+        .spawn(persist_stream_failure_inner(context, kind, completion_id))
         .await;
 }
 
 async fn persist_stream_failure_inner(
     context: StreamAttempt,
     kind: niu_storage::RequestFailureKind,
+    completion_id: Option<String>,
 ) {
+    // Preserve any verified real upstream completion_id already delivered
+    // before mid-stream disconnect/failure without affecting failure billing.
+    if let Some(cid) = completion_id.as_deref()
+        && context
+            .store
+            .save_attempt_completion_id(context.scope, context.id, cid)
+            .await
+            .is_err()
+    {
+        tracing::warn!(attempt_id = %context.id, "stream failure completion_id could not be saved");
+    }
     // This helper runs only after upstream response headers were accepted.
     // A body timeout is therefore a request-phase failure, never a connect one.
     let transport_phase = (kind == niu_storage::RequestFailureKind::UpstreamTimeout)
@@ -734,16 +840,17 @@ where
                     } else {
                         niu_storage::RequestFailureKind::UpstreamTransportError
                     };
-                    if let Some(context) = pending.take() {
-                        persist_stream_failure(context, kind).await;
+                    if let Some((context, cid)) = pending.take_for_failure() {
+                        persist_stream_failure(context, kind, cid).await;
                     }
                     return Err(io::Error::other("upstream stream interrupted"));
                 }
                 None => {
-                    if let Some(context) = pending.take() {
+                    if let Some((context, cid)) = pending.take_for_failure() {
                         persist_stream_failure(
                             context,
                             niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                            cid,
                         )
                         .await;
                     }
@@ -755,15 +862,24 @@ where
             // Usage/terminal evidence has its existing independently bounded
             // parser. Policy collection reuses CustomerSse's sanitized events.
             if let Err(reason) = evidence.feed(&bytes) {
-                if let Some(context) = pending.take() {
+                pending.sync_completion_id(
+                    evidence.completion_id(),
+                    evidence.has_conflicting_completion_id(),
+                );
+                if let Some((context, cid)) = pending.take_for_failure() {
                     persist_stream_failure(
                         context,
                         niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                        cid,
                     )
                     .await;
                 }
                 return Err(io::Error::other(reason));
             }
+            pending.sync_completion_id(
+                evidence.completion_id(),
+                evidence.has_conflicting_completion_id(),
+            );
             if evidence.usage().is_some() {
                 pending.record_partial_usage(StreamCompletion::from(&evidence));
             }
@@ -780,21 +896,17 @@ where
             if let Err(reason) = collected {
                 // A terminal generation remains chargeable even when its
                 // content cannot be inspected. Earlier interruption is unknown.
-                if let Some(context) = pending.take() {
-                    if evidence.done {
-                        context
-                            .complete_with_completion_id(
-                                &evidence,
-                                evidence.completion_id().map(str::to_owned),
-                            )
-                            .await;
-                    } else {
-                        persist_stream_failure(
-                            context,
-                            niu_storage::RequestFailureKind::UpstreamInvalidResponse,
-                        )
-                        .await;
+                if evidence.done {
+                    if let Some(context) = pending.take() {
+                        context.complete(&evidence).await;
                     }
+                } else if let Some((context, cid)) = pending.take_for_failure() {
+                    persist_stream_failure(
+                        context,
+                        niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                        cid,
+                    )
+                    .await;
                 }
                 let error = if reason.contains("limit exceeded") {
                     crate::guardrails::input::InspectionError::ResourceLimit
@@ -805,12 +917,7 @@ where
             }
             if evidence.done {
                 if let Some(context) = pending.take() {
-                    context
-                        .complete_with_completion_id(
-                            &evidence,
-                            evidence.completion_id().map(str::to_owned),
-                        )
-                        .await;
+                    context.complete(&evidence).await;
                 }
                 break customer
                     .finish_terminal_with_observer(&mut |value| collector.observe(value))
@@ -906,10 +1013,18 @@ where
             let output = match item {
                 Some(Ok(bytes)) => match evidence.feed(&bytes) {
                     Err(reason) => {
+                        attempt.sync_completion_id(
+                            evidence.completion_id(),
+                            evidence.has_conflicting_completion_id(),
+                        );
                         stopped = true;
                         Err(io::Error::other(reason))
                     }
                     Ok(()) => {
+                        attempt.sync_completion_id(
+                            evidence.completion_id(),
+                            evidence.has_conflicting_completion_id(),
+                        );
                         if evidence.usage().is_some() {
                             attempt.record_partial_usage(StreamCompletion::from(&evidence));
                         }
@@ -924,8 +1039,10 @@ where
                                     match customer_output.finish_terminal() {
                                         Ok(tail) => bytes.extend(tail),
                                         Err(reason) => {
-                                            if let Some(context) = attempt.take() {
-                                                persist_stream_failure(context, failure_kind).await;
+                                            if let Some((context, cid)) = attempt.take_for_failure()
+                                            {
+                                                persist_stream_failure(context, failure_kind, cid)
+                                                    .await;
                                             }
                                             return Some((
                                                 Err(io::Error::other(reason)),
@@ -947,8 +1064,8 @@ where
                                 Bytes::from(bytes)
                             }
                             Err(reason) => {
-                                if let Some(context) = attempt.take() {
-                                    persist_stream_failure(context, failure_kind).await;
+                                if let Some((context, cid)) = attempt.take_for_failure() {
+                                    persist_stream_failure(context, failure_kind, cid).await;
                                 }
                                 return Some((
                                     Err(io::Error::other(reason)),
@@ -969,12 +1086,7 @@ where
                         if evidence.done {
                             stopped = true;
                             if let Some(context) = attempt.take() {
-                                context
-                                    .complete_with_completion_id(
-                                        &evidence,
-                                        evidence.completion_id().map(str::to_owned),
-                                    )
-                                    .await;
+                                context.complete(&evidence).await;
                             }
                             customer_output.finish_observation();
                             Ok(bytes)
@@ -1000,9 +1112,9 @@ where
                 }
             };
             if output.is_err()
-                && let Some(context) = attempt.take()
+                && let Some((context, cid)) = attempt.take_for_failure()
             {
-                persist_stream_failure(context, failure_kind).await;
+                persist_stream_failure(context, failure_kind, cid).await;
             }
             Some((
                 output,
@@ -1304,5 +1416,86 @@ mod tests {
                 ])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn chat_and_responses_streams_capture_real_completion_ids_and_reject_conflicts() {
+        // Chat SSE: real ID captured, carried into StreamCompletion, never fabricated when absent.
+        let mut chat = ChatEvidence::default();
+        chat.feed(
+            concat!(
+                "data: {\"id\":\"chatcmpl-991\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                "data: {\"id\":\"chatcmpl-991\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+                "data: [DONE]\n\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(chat.completion_id(), Some("chatcmpl-991"));
+        assert_eq!(
+            StreamCompletion::from(&chat).completion_id.as_deref(),
+            Some("chatcmpl-991")
+        );
+
+        let mut chat_missing_id = ChatEvidence::default();
+        chat_missing_id
+            .feed(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        assert_eq!(chat_missing_id.completion_id(), None);
+        assert_eq!(StreamCompletion::from(&chat_missing_id).completion_id, None);
+
+        let mut chat_conflict = ChatEvidence::default();
+        chat_conflict
+            .feed(
+                concat!(
+                    "data: {\"id\":\"chatcmpl-a\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\n",
+                    "data: {\"id\":\"chatcmpl-b\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert!(chat_conflict.has_conflicting_completion_id());
+        assert_eq!(chat_conflict.completion_id(), None);
+        assert_eq!(StreamCompletion::from(&chat_conflict).completion_id, None);
+
+        // Responses SSE: captured immediately on `response.created` (survives mid-stream disconnect),
+        // confirmed on `response.completed`, and cleared on conflicting IDs.
+        let mut resp = ChatEvidence {
+            responses: true,
+            ..Default::default()
+        };
+        resp.feed(
+            b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_early_1\",\"object\":\"response\",\"status\":\"in_progress\"}}\n\n",
+        )
+        .unwrap();
+        assert!(!resp.done);
+        assert_eq!(resp.completion_id(), Some("resp_early_1"));
+        resp.feed(
+            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_early_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}\n\n",
+        )
+        .unwrap();
+        assert!(resp.done);
+        assert_eq!(
+            StreamCompletion::from(&resp).completion_id.as_deref(),
+            Some("resp_early_1")
+        );
+
+        let mut resp_conflict = ChatEvidence {
+            responses: true,
+            ..Default::default()
+        };
+        resp_conflict
+            .feed(
+                concat!(
+                    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_one\",\"object\":\"response\",\"status\":\"in_progress\"}}\n\n",
+                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_two\",\"object\":\"response\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}\n\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert!(resp_conflict.has_conflicting_completion_id());
+        assert_eq!(resp_conflict.completion_id(), None);
+        assert_eq!(StreamCompletion::from(&resp_conflict).completion_id, None);
     }
 }

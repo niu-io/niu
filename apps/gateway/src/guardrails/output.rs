@@ -94,7 +94,7 @@ pub fn inspect(
             "user",
             "billing",
         ],
-        Protocol::Embeddings | Protocol::VideoText => {
+        Protocol::Embeddings | Protocol::Decisions | Protocol::VideoText => {
             return Err(InspectionError::UnsupportedContent);
         }
     };
@@ -387,7 +387,7 @@ pub fn inspect(
                 }
             }
         }
-        Protocol::Embeddings | Protocol::VideoText => {
+        Protocol::Embeddings | Protocol::Decisions | Protocol::VideoText => {
             return Err(InspectionError::UnsupportedContent);
         }
     }

@@ -1,10 +1,11 @@
+import { type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { useEffect, useRef, useState } from 'react';
 import { IconChevronDown } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
-import ModelMappingForm from '@/features/providers/components/ModelMappingForm';
+import ModelMappingForm, { type NativeProtocolQualificationResponse } from '@/features/providers/components/ModelMappingForm';
 import {
   request,
   type ModelWrite,
@@ -18,6 +19,9 @@ export type ModelEditorTarget = {
   connectionId: string;
   model: ProviderModel | null;
   initialAlias?: string;
+  activeOfferId?: string;
+  callableId?: string;
+  renameDraft?: string;
 };
 
 export function ProviderModelEditorDialog({
@@ -31,6 +35,7 @@ export function ProviderModelEditorDialog({
   onChangeConnection,
   onClose,
   onSave,
+  onProtocolsQualified,
 }: {
   token: string;
   canManage: boolean;
@@ -41,9 +46,11 @@ export function ProviderModelEditorDialog({
   inline?: boolean;
   onChangeConnection: (connectionId: string) => void;
   onClose: () => void;
-  onSave: (input: ModelWrite) => Promise<void>;
+  onSave: (input: ModelWrite, nameOnly?: boolean) => Promise<void>;
+  onProtocolsQualified?: () => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
+
   const [videoSubViewOpen, setVideoSubViewOpen] = useState(false);
   const [catalog, setCatalog] = useState<ProviderCatalogModel[]>([]);
   const [catalogError, setCatalogError] = useState('');
@@ -60,6 +67,35 @@ export function ProviderModelEditorDialog({
   }, [editor?.connectionId, editor?.model?.alias]);
 
   const selectedConnection = connections.find(connection => connection.id === editor?.connectionId);
+
+  async function qualifyProtocols({probeCurrency,capNanos}:ProbeLimit): Promise<NativeProtocolQualificationResponse> {
+    if (!editor?.model || !selectedConnection) {
+      throw new Error('Select a saved model first.');
+    }
+    const protocols = selectedConnection.adapter === 'anthropic' ? ['messages'] : ['messages', 'responses'];
+    const idempotencyKey = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : '00000000-0000-4000-8000-000000000000';
+    const result = await request<{ data: NativeProtocolQualificationResponse }>(
+      token,
+      `/api/v1/admin/providers/connections/${encodeURIComponent(selectedConnection.id)}/protocols`,
+      'POST',
+      {
+        alias: editor.model.alias,
+        protocols,
+        apply_verified: true,
+        expected_revision: editor.model.revision,
+        probe_budget_authorized: true,
+        probe_budget_currency: probeCurrency,
+        probe_budget_cap_nanos: capNanos,
+        idempotency_key: idempotencyKey,
+      },
+    );
+    if (result.data.applied) {
+      onProtocolsQualified?.();
+    }
+    return result.data;
+  }
 
   async function loadCatalog() {
     if (!editor || !canManage || catalogLoading) return;
@@ -96,7 +132,7 @@ export function ProviderModelEditorDialog({
           <h3 className="text-base font-semibold">{editor.model ? uiF('Edit {0}', [editor.model.alias]) : uiT('Add model')}</h3>
           <p className="text-sm text-muted-foreground">{editor.model ? uiF('API key: {0}', [selectedConnection.name || uiT('Unnamed API key')]) : uiT('Choose a saved API key and upstream model.', '选择 API 密钥和上游模型。')}</p>
         </div>
-        <ModelMappingForm
+        <ModelMappingForm renameDraft={editor.renameDraft} callableId={editor.callableId} apiBase={selectedConnection.api_base} impactToken={token} activeOffer={Boolean(editor.activeOfferId)}
           key={`${selectedConnection.id}:${editor.model?.alias ?? 'new'}`}
           connectionField={!editor.model && <div className="grid gap-2"><Label htmlFor="mapping-connection">{uiT('Provider API key')}</Label>
               <DropdownMenu>
@@ -129,6 +165,7 @@ export function ProviderModelEditorDialog({
           catalogLoading={catalogLoading}
           catalogError={catalogError}
           onRetryCatalog={() => void loadCatalog()}
+          onQualifyProtocols={editor.model && canManage ? qualifyProtocols : undefined}
           disabled={busy}
           onCancel={() => { setVideoSubViewOpen(false); onClose(); }}
           onSave={onSave}
@@ -152,7 +189,7 @@ export function ProviderModelEditorDialog({
           <DialogDescription>{editor?.model ? uiF('API key: {0}', [selectedConnection?.name || uiT('Unnamed API key')]) : uiT('Choose a saved API key and upstream model.', '选择 API 密钥和上游模型。')}</DialogDescription>
         </DialogHeader>
         {editor && selectedConnection && (
-            <ModelMappingForm
+            <ModelMappingForm renameDraft={editor.renameDraft} callableId={editor.callableId} apiBase={selectedConnection.api_base} impactToken={token} activeOffer={Boolean(editor.activeOfferId)}
               key={`${selectedConnection.id}:${editor.model?.alias ?? 'new'}`}
               connectionField={!editor.model && <div className="grid gap-2"><Label htmlFor="mapping-connection">{uiT('Provider API key')}</Label>
                   <DropdownMenu>
@@ -185,6 +222,7 @@ export function ProviderModelEditorDialog({
               catalogLoading={catalogLoading}
               catalogError={catalogError}
               onRetryCatalog={() => void loadCatalog()}
+              onQualifyProtocols={editor.model && canManage ? qualifyProtocols : undefined}
               disabled={busy}
               onCancel={() => { setVideoSubViewOpen(false); onClose(); }}
               onSave={onSave}

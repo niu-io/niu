@@ -2101,14 +2101,15 @@ async fn provider_service_registry_and_native_identity_preserve_unknown_prices(p
             "qiniu",
             "deepseek",
             "google",
+            "typesafe",
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
-            "minimax-cn",
-            "typesafe"
+            "minimax-cn"
         ]
     );
     let (status, created) = call(

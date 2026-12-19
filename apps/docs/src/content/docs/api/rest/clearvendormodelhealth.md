@@ -1,5 +1,5 @@
 ---
-title: "Clear per-model upstream health exclusions for a Provider connection"
+title: "Manual health-flag bypass rejected (verification evidence required)"
 description: "DELETE /api/v1/admin/providers/connections/{id}/health"
 ---
 
@@ -7,7 +7,7 @@ description: "DELETE /api/v1/admin/providers/connections/{id}/health"
 
 `DELETE /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.
+Platform administration required. Manual clearing of per-model health isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a budgeted verification probe via POST /api/v1/admin/providers/connections/{id}/health or wait for automatic bounded recovery.
 
 Operation: `clearVendorModelHealth`.
 
@@ -63,35 +63,6 @@ No request body is declared.
 
 ## Responses
 
-### HTTP 200
-
-Count of cleared per-model health entries wrapped in data.
-
-Content type: `application/json`.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "data"
-  ],
-  "properties": {
-    "data": {
-      "type": "object",
-      "required": [
-        "cleared"
-      ],
-      "properties": {
-        "cleared": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    }
-  }
-}
-```
-
 ### HTTP 401
 
 Invalid or expired administrative credential.
@@ -104,8 +75,12 @@ Platform administration permission required.
 
 Provider connection does not exist.
 
+### HTTP 409
+
+Manual health-flag clearing without new valid execution evidence is rejected.
+
 ## Behavior and supported scope
 
-Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.
+Platform administration required. Manual clearing of per-model health isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a budgeted verification probe via POST /api/v1/admin/providers/connections/{id}/health or wait for automatic bounded recovery.
 
 **Supported scope:** implemented

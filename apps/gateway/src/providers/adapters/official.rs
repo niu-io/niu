@@ -47,15 +47,6 @@ const CAPS: &[&str] = &[
     "no_machine_readable_prices",
 ];
 
-pub static GOOGLE: Official = Official {
-    id: "google",
-    name: "Google AI Studio",
-    protocol: "gemini",
-    api_base: "https://generativelanguage.googleapis.com/v1beta",
-    website: "https://aistudio.google.com/apikey",
-    price_source: "https://ai.google.dev/gemini-api/docs/pricing",
-    capabilities: CAPS,
-};
 pub static OPENAI: Official = Official {
     id: "openai",
     name: "OpenAI",
@@ -74,15 +65,26 @@ pub static ANTHROPIC: Official = Official {
     price_source: "https://docs.anthropic.com/en/docs/about-claude/pricing",
     capabilities: CAPS,
 };
-/// Alibaba Cloud Model Studio (DashScope), China (Beijing) region OpenAI-compatible endpoint.
-/// International accounts replace the host with `dashscope-intl.aliyuncs.com`.
+/// Qianwen AI Platform (Alibaba Qwen), mainland China pay-as-you-go OpenAI-compatible endpoint.
+/// Existing Alibaba Cloud Model Studio (`dashscope.aliyuncs.com` / `*.maas.aliyuncs.com`)
+/// connections remain supported. Subscription Token Plan keys (`sk-sp-`) require their own endpoint.
 pub static QWEN: Official = Official {
     id: "qwen",
-    name: "Qwen (Alibaba Cloud Model Studio)",
+    name: "Qwen (Qianwen AI)",
     protocol: "openai",
-    api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    website: "https://bailian.console.aliyun.com/?tab=model#/api-key",
-    price_source: "https://help.aliyun.com/zh/model-studio/models",
+    api_base: "https://maas.qianwenaiapi.com/compatible-mode/v1",
+    website: "https://platform.qianwenai.com/api-key",
+    price_source: "https://www.qianwenai.com/pricing",
+    capabilities: CAPS,
+};
+/// QwenCloud (Alibaba Qwen), international pay-as-you-go OpenAI-compatible endpoint.
+pub static QWEN_INTL: Official = Official {
+    id: "qwen-intl",
+    name: "Qwen (QwenCloud)",
+    protocol: "openai",
+    api_base: "https://maas.qwencloudapi.com/compatible-mode/v1",
+    website: "https://www.qwencloud.com/api-key",
+    price_source: "https://www.qwencloud.com/pricing",
     capabilities: CAPS,
 };
 /// Zhipu AI (Z.ai) open platform, mainland endpoint. International accounts use `https://api.z.ai/api/paas/v4`.
@@ -124,16 +126,6 @@ pub static MINIMAX_CN: Official = Official {
     capabilities: CAPS,
 };
 
-pub static TYPESAFE: Official = Official {
-    id: "typesafe",
-    name: "TypeSafe",
-    protocol: "openai",
-    api_base: crate::typesafe::BASE,
-    website: "https://console.typesafe.ai/keys",
-    price_source: "https://typesafe.ai/pricing",
-    capabilities: CAPS,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,15 +133,14 @@ mod tests {
     #[test]
     fn official_endpoints_never_infer_prices() {
         for adapter in [
-            &GOOGLE,
             &OPENAI,
             &ANTHROPIC,
             &QWEN,
+            &QWEN_INTL,
             &GLM,
             &VOLCENGINE,
             &MINIMAX,
             &MINIMAX_CN,
-            &TYPESAFE,
         ] {
             let descriptor = adapter.descriptor();
             assert!(
@@ -167,7 +158,6 @@ mod tests {
             assert_eq!(quote.recovery, Some("qualify_monetary_basis"));
             assert!(quote.prices.is_empty());
         }
-        assert_eq!(GOOGLE.descriptor().protocol, "gemini");
         assert_eq!(ANTHROPIC.descriptor().protocol, "anthropic");
         assert_eq!(VOLCENGINE.descriptor().protocol, "ark");
     }

@@ -54,9 +54,19 @@ The platform-administrator authorization boundary remains in force. End-user BYO
 
 Distinguish credential saved, upstream authentication/catalog discovery, selected model routes, pool readiness, and actual inference verification. A saved key alone does not make a model usable. The explicit “Connect and import models” action imports the bounded catalog as private owner-funded mappings. This does not publish a public catalog, grant access to unrelated accounts or keys, configure resale, or initiate paid inference. Existing disabled routes and user edits survive repeated imports.
 
-Default readiness should explain the next connection or model action. Commercial approval and offer readiness belong to the optional commercial workflow, not the primary Internal use status. Missing or expired credentials, depleted balances, missing model entitlement, catalog failures and unavailable prices need distinct, recoverable states where evidence permits. Otherwise state that the upstream cause is unknown.
+When an administrator enters a missing procurement cost, **Verify only** saves the cost and checks the selected model. **Verify and publish at cost** uses the same check to publish a missing standard price on success. Neither action replaces existing selling prices or grants customer access. Each check has a platform budget of 0.002 in the agreement currency (USD or CNY). API clients must explicitly set both `verify_model` and `publish_at_cost_consent` for this combined action. Both default to false.
+
+Readiness should explain the next connection or model action. Missing or expired credentials, depleted balances, missing model entitlement, catalog failures and unavailable prices need distinct, recoverable states where evidence permits. Otherwise state that the upstream cause is unknown.
 
 Allow people and agents to revisit, replace or disable a key without losing historical requests or their original ownership and cost attribution. Keep secrets write-only and out of URLs, logs, browser persistence and evidence artifacts.
+
+## Quoted and settlement currencies
+
+On a previously imported route, **Look up rates** requests pricing without a paid inference or publication. When a price is missing, enter the source rates per million tokens. A context tier applies to the entire request starting at its inclusive input threshold. Each tier has its own input, output and optional cache or reasoning rates.
+
+If the source currency differs from the platform currency, use **Confirm settlement** only when the Provider accepts settlement at a fixed rate in the platform currency. Enter the number of platform currency units per source unit, review the converted costs and confirm. Niu keeps the original quote and rate on the agreement. It rounds each converted unit price up to the next whole nano when needed. The verification budget, procurement payables and new selling price use the platform currency. Niu never fetches an exchange rate or revalues existing payables.
+
+For a fixed schedule, send `settlement_quote` instead of `terms` on an active, single-model `custom_net` agreement with `verify_model` enabled. Set the agreement currency to the platform currency. Supply `currency`, `rate` as a positive decimal string with up to nine fractional digits, `confirmed` as true and `bands` as complete token rates in source nanos per million. The first band starts at zero. Use rate `"1"` for same-currency tiers. Publication requires separate consent.
 
 ## Cost evidence
 
@@ -79,3 +89,35 @@ The 2026-11-01 implementation adds the prepared directory, key-first setup with 
 Acceptance requires a fresh account with no configured Providers, preset selection and cancellation, ownership-safe save and uncertain-write recovery, model selection and pool use without resale setup, account isolation, usage/cost provenance, and unchanged commercial behavior. Inspect the actual desktop and narrow workflows and verify agent readback contracts before declaring this journey delivered.
 
 Price-source evidence and unverified adapters are documented in [Provider price discovery](../reference/provider-price-discovery.md).
+
+### Reviewing direct channel prices
+
+Use **Import and review prices** to bring in a model without paying for a probe or publishing a sale price. This is the default for cross-currency quotes. Review the original schedule at 100%, apply a purchase discount or edit individual rates. Confirm the fixed settlement conversion before authorizing verification. Existing imports can look up prices from the model list.
+
+Qiniu's public model directory quotes CNY per thousand tokens. Niu uses complete continuous input bands and displays prices per million tokens. A band following (0, 32000] starts at 32001. Conditional, incomplete and ambiguous schedules require review. The OpenRouter comparison stays separate from the direct quote. A missing comparison does not establish that a model is profitable.
+
+### First connection and additional keys
+
+Check the destination shown next to the API key. Quick add uses the provider preset, or the shared endpoint and protocol of an unambiguous custom provider. Use **Custom endpoint** to specify another destination. This path saves the key and checks the catalog without paying for a probe.
+
+When the platform currency is missing or differs from the channel currency, **Connect and review prices** saves the key and runs discovery with no verification budget or publication consent. Open **Models & Costs** and select **Review quotes** to find models with rates. Search and status filters keep the key selected. Confirm the settlement terms for the models you want to verify. A saved key and a discovered model do not establish access to inference.
+
+### Shared model routes
+
+A matching provider, protocol, endpoint and funding scope can make another key a candidate for an existing model. The gateway checks the exact upstream model, alias, credential revision, verified pricing and successful probe before sending requests to a sibling key. Pause impact counts eligible alternatives only. The route owner manages the shared offer. Open another key to confirm its own purchase terms and run a bounded verification without changing the owner's price. If the shared route is inactive, follow the owner link to activate it first.
+
+### Price precision and request charges
+
+OpenRouter token quotes retain the original decimal in the source snapshot. The working rate rounds up to the next billionth of a currency unit per million tokens when necessary. Models & Costs marks this rounding and shows the applicable cache and reasoning rates. A saved price still requires verification.
+
+A request or song charge remains visible after discovery. A zero token price does not cover this charge. Song generation and unresolved conditional charges stay in review. Their units and verification protocols differ from completed text requests.
+
+OpenRouter reference prices can cover text while leaving image, audio, web search or other charges unquantified. Discovery and bulk activation hold these new prices for individual review. Review the listed exclusions in Models & Costs before authorizing a bounded check on a single model. A successful text check establishes no settlement coverage for those extra units. Existing explicit purchase terms and credential rotations retain their own qualification rules.
+
+### Fixed fees for completed text requests
+
+In **Edit rates**, set the fee per completed request in the quote currency. Enter zero for token-only billing or zero token rates for a flat charge. The fee applies once per completed provider attempt, independent of the selected context band. Discount and agreed currency conversion round up separately, just as for token rates. The provider payable breakdown includes a request line. Attempts lacking required usage evidence remain pending reconciliation.
+
+The provider API uses `purchase_request_fee_nanos` for the fee on a text offer or a source `settlement_quote`. A revision with an existing positive fee requires explicit resubmission, including an explicit zero to remove it. The separate customer field is `request_fee_nanos`. Publishing at cost includes the fee when creating a missing price. Editing a purchase never rewrites a customer price or historical attempt.
+
+A probe reserves the fee plus a bounded token estimate in the authorized currency. If that exceeds the cap, the quote remains available for manual verification. The operator can choose a higher cap within the platform limit. No automatic retry increases the authorized amount.

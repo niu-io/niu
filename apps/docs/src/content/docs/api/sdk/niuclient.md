@@ -252,6 +252,19 @@ getPoolSelections(slug: string, options?: RequestOptions): Promise<{
 createDecision(request: DecisionRequest, options?: RequestOptions): Promise<DecisionResult>;
 ```
 
+### createSystemOne
+
+```typescript
+/**
+ * Native TypeSafe / Jev System One (`POST /v1/systemone`) structured judgment.
+ * Evaluates one or more named typed questions (`noul`, `choice`, `score`, `box`)
+ * against a shared `state` payload in a single upstream call so shared input is
+ * billed once. Preserves faithful upstream pass-through including HTTP 451 and
+ * native extension fields.
+ */
+createSystemOne(request: SystemOneRequest, options?: RequestOptions): Promise<SystemOneResponse>;
+```
+
 ### getPublicBranding
 
 ```typescript

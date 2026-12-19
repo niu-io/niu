@@ -249,7 +249,15 @@ impl Store {
         {
             return Err(StoreError::InvalidKey);
         }
-        let result=sqlx::query("UPDATE agent_authorizations SET state='approved',organization_id=$2,project_id=$3,approved_by=$4,approved_models=$5,credential_ttl_seconds=$6,invocation_allowed=$7,invocation_protocols=$8,approved_capabilities=$9 WHERE user_code=$1 AND state='pending' AND expires_at>clock_timestamp() AND EXISTS(SELECT 1 FROM admin_operators o WHERE o.id=$4 AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=$2 AND (o.project_id IS NULL OR o.project_id=$3))")
+        let result = sqlx::query(
+            "UPDATE agent_authorizations \
+             SET state='approved', organization_id=$2, project_id=$3, approved_by=$4, \
+                 approved_models=$5, credential_ttl_seconds=$6, invocation_allowed=$7, \
+                 invocation_protocols=$8, approved_capabilities=$9 \
+             WHERE user_code=$1 AND state='pending' AND expires_at>clock_timestamp() \
+               AND EXISTS(SELECT 1 FROM organizations org JOIN projects prj ON prj.organization_id=org.id WHERE org.id=$2 AND prj.id=$3 AND org.deactivated_at IS NULL AND prj.deactivated_at IS NULL) \
+               AND EXISTS(SELECT 1 FROM admin_operators o WHERE o.id=$4 AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=$2 AND (o.project_id IS NULL OR o.project_id=$3))",
+        )
             .bind(user_code).bind(scope.organization_id).bind(scope.project_id).bind(actor).bind(models).bind(ttl_seconds).bind(invocation_allowed).bind(invocation_protocols).bind(capabilities).execute(&self.pool).await?;
         if result.rows_affected() != 1 {
             return Err(StoreError::Conflict);
@@ -306,6 +314,20 @@ impl Store {
             organization_id: organization.ok_or(StoreError::Unauthorized)?,
             project_id: project.ok_or(StoreError::Unauthorized)?,
         };
+        let scope_active: Option<bool> = sqlx::query_scalar(
+            "SELECT (o.deactivated_at IS NULL AND p.deactivated_at IS NULL) \
+             FROM organizations o \
+             JOIN projects p ON p.organization_id = o.id AND p.id = $2 \
+             WHERE o.id = $1 \
+             FOR SHARE OF o, p",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if scope_active != Some(true) {
+            return Err(StoreError::Unauthorized);
+        }
         if !valid_invocation_protocols(&protocols) {
             return Err(StoreError::InvalidKey);
         }
@@ -340,7 +362,7 @@ impl Store {
         key_id: Uuid,
         capability: &str,
     ) -> Result<bool, StoreError> {
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_key_capabilities c JOIN api_keys k ON k.id=c.key_id JOIN agent_authorizations a ON a.id=c.authorization_id JOIN admin_operators o ON o.id=a.approved_by WHERE c.key_id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND c.capability=$4 AND k.revoked_at IS NULL AND k.expires_at>clock_timestamp() AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=k.organization_id AND (o.project_id IS NULL OR o.project_id=k.project_id))")
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_key_capabilities c JOIN api_keys k ON k.id=c.key_id JOIN organizations org ON org.id=k.organization_id JOIN projects prj ON prj.organization_id=k.organization_id AND prj.id=k.project_id JOIN agent_authorizations a ON a.id=c.authorization_id JOIN admin_operators o ON o.id=a.approved_by WHERE c.key_id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND c.capability=$4 AND org.deactivated_at IS NULL AND prj.deactivated_at IS NULL AND k.revoked_at IS NULL AND k.expires_at>clock_timestamp() AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=k.organization_id AND (o.project_id IS NULL OR o.project_id=k.project_id))")
             .bind(key_id).bind(scope.organization_id).bind(scope.project_id).bind(capability).fetch_one(&self.pool).await?)
     }
     pub async fn agent_key_capabilities(
@@ -348,7 +370,7 @@ impl Store {
         scope: TenantScope,
         key_id: Uuid,
     ) -> Result<Vec<String>, StoreError> {
-        Ok(sqlx::query_scalar("SELECT c.capability FROM agent_key_capabilities c JOIN api_keys k ON k.id=c.key_id JOIN agent_authorizations a ON a.id=c.authorization_id JOIN admin_operators o ON o.id=a.approved_by WHERE c.key_id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND k.revoked_at IS NULL AND k.expires_at>clock_timestamp() AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=k.organization_id AND (o.project_id IS NULL OR o.project_id=k.project_id) ORDER BY c.capability")
+        Ok(sqlx::query_scalar("SELECT c.capability FROM agent_key_capabilities c JOIN api_keys k ON k.id=c.key_id JOIN organizations org ON org.id=k.organization_id JOIN projects prj ON prj.organization_id=k.organization_id AND prj.id=k.project_id JOIN agent_authorizations a ON a.id=c.authorization_id JOIN admin_operators o ON o.id=a.approved_by WHERE c.key_id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND org.deactivated_at IS NULL AND prj.deactivated_at IS NULL AND k.revoked_at IS NULL AND k.expires_at>clock_timestamp() AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=k.organization_id AND (o.project_id IS NULL OR o.project_id=k.project_id) ORDER BY c.capability")
             .bind(key_id).bind(scope.organization_id).bind(scope.project_id).fetch_all(&self.pool).await?)
     }
 }

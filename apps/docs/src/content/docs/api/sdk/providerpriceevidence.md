@@ -19,7 +19,7 @@ export type ProviderPriceEvidence = {
     observed_at_ms: number | null;
     status: 'available' | 'partial' | 'unavailable';
     source: string;
-    basis: 'advertised' | 'native_ratios_not_money';
+    basis: 'advertised' | 'official_list' | 'native_ratios_not_money';
     reason: string | null;
     prices: Array<{
         model: string;

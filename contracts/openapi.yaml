@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.13
+  version: 0.4.14
   description: |
     Model inference and management APIs for Niu. Browse the resource groups in the sidebar,
     search by operation or path, and expand the request and response schemas for exact fields.
@@ -111,6 +111,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1units~1charges~1{attempt}~1refunds'
   /api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1units~1purchases~1{order}~1reversals'
+  /api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/receipt:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1units~1purchases~1{order}~1reversals~1{reversal}~1receipt'
+  /api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/unfreeze:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1units~1purchases~1{order}~1reversals~1{reversal}~1unfreeze'
   /api/v1/organizations/{organization}/billing/units:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1units'
   /api/v1/admin/units/tariffs:
@@ -139,6 +143,12 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1integration'
   /api/v1/admin/providers/connections/{id}/integration:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1integration'
+  /api/v1/admin/overview:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1overview'
+  /api/v1/admin/requests:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1requests'
+  /api/v1/admin/requests/{reference}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1requests~1{reference}'
   /api/v1/admin/currency:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1currency'
   /api/v1/public/currency:
@@ -205,6 +215,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1sessions~1{session}~1turns~1{turn}~1intent'
   /api/v1/workspaces/{workspace}/billing:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1billing'
+  /api/v1/admin/workspaces/{workspace}/limits:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1workspaces~1{workspace}~1limits'
+  /api/v1/admin/workspaces/{workspace}/limits/{currency}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1workspaces~1{workspace}~1limits~1{currency}'
   /api/v1/workspaces/{workspace}/spending-limit:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1spending-limit'
   /api/v1/workspaces/{workspace}/spending-limit/{currency}:
@@ -287,8 +301,12 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1accounts~1{currency}~1grants~1prepared~1{key}'
   /api/v1/admin/customers:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1customers'
+  /api/v1/admin/customers/availability:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1customers~1availability'
   /api/v1/admin/customers/{customer}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1customers~1{customer}'
+  /api/v1/admin/customers/{customer}/status:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1customers~1{customer}~1status'
   /api/v1/admin/customers/{customer}/pricing:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1customers~1{customer}~1pricing'
   /api/v1/admin/customers/{customer}/pricing/{price}:
@@ -345,6 +363,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1guardrails~1media-detectors'
   /api/v1/workspaces/{workspace}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}'
+  /api/v1/workspaces/{workspace}/status:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1status'
   /api/v1/workspaces/{workspace}/guardrails/dispatch-denials:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1guardrails~1dispatch-denials'
   /api/v1/guardrails/detectors/{detector}/preview:
@@ -920,12 +940,46 @@ paths:
     $ref: './billing.openapi.yaml#/paths/~1api~1v1~1workspaces~1{workspace}~1billing~1invoices~1{invoice}~1payment'
   /api/v1/admin/providers/memberships:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1memberships'
+  /api/v1/admin/payments/bank:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1payments~1bank'
+  /api/v1/organizations/{organization}/billing/bank:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1bank'
   /api/v1/admin/payments/epay:
     $ref: './platform-configuration.openapi.yaml#/paths/~1api~1v1~1admin~1payments~1epay'
   /api/v1/admin/providers/{provider}:
     $ref: './provider-business.openapi.yaml#/paths/~1api~1v1~1admin~1providers~1{provider}'
   /api/v1/admin/providers:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers'
+  /api/v1/admin/providers/agreements/parse:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1agreements~1parse'
+  /api/v1/admin/providers/openrouter/endpoints:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1openrouter~1endpoints'
+  /api/v1/admin/providers/attempts/{attempt_id}/reconcile:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1attempts~1{attempt_id}~1reconcile'
+  /api/v1/admin/providers/{id}/agreements:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{id}~1agreements'
+  /api/v1/admin/providers/{id}/agreements/{agreement_id}/cancel:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{id}~1agreements~1{agreement_id}~1cancel'
+  /api/v1/admin/providers/{id}/breakdowns:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{id}~1breakdowns'
+  /api/v1/admin/providers/connections/onboard:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1onboard'
+  /api/v1/admin/providers/connections/{id}/onboarding:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1onboarding'
+  /api/v1/admin/providers/connections/{id}/verify:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1verify'
+  /api/v1/admin/providers/connections/{id}/rotate:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1rotate'
+  /api/v1/admin/providers/connections/{id}/rotate/{job_id}/confirm:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1rotate~1{job_id}~1confirm'
+  /api/v1/admin/providers/connections/{id}/rotate/{job_id}/cancel:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1rotate~1{job_id}~1cancel'
+  /api/v1/admin/providers/connections/{id}/impact:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1impact'
+  /api/v1/admin/providers/connections/{id}/pause:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1pause'
+  /api/v1/admin/providers/connections/{id}/resume:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1resume'
   /api/v1/admin/providers/{provider}/members/{operator}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1members~1{operator}'
   /api/v1/admin/providers/{provider}/media-rates/{revision}/retire:
@@ -993,6 +1047,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1chat~1completions'
   /v1/decisions:
     $ref: './generated/handler-operations.json#/paths/~1v1~1decisions'
+  /v1/systemone:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1systemone'
   /v1/embeddings:
     $ref: './generated/handler-operations.json#/paths/~1v1~1embeddings'
   /v1/images/generations:
@@ -1927,6 +1983,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1check'
   /api/v1/admin/providers/connections/{id}/health:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1health'
+  /api/v1/admin/providers/connections/{id}/recovery:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1recovery'
+  /api/v1/admin/providers/connections/{id}/protocols:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1protocols'
   /api/v1/session:
     get:
       operationId: getAdminSessionIdentity

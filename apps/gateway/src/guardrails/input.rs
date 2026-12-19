@@ -23,6 +23,7 @@ pub enum Protocol {
     GenerateContent,
     Responses,
     Embeddings,
+    Decisions,
     VideoText,
 }
 
@@ -139,6 +140,9 @@ impl CompiledInputPolicy {
             }
             Protocol::Embeddings => {
                 inspect_embeddings(body, &self.rules).map(std::borrow::Cow::Owned)
+            }
+            Protocol::Decisions => {
+                inspect_decisions(body, &self.rules).map(std::borrow::Cow::Owned)
             }
             Protocol::VideoText => self.inspect_video_text(body).map(std::borrow::Cow::Owned),
         }
@@ -720,6 +724,67 @@ pub fn inspect_embeddings(
     } else {
         return Err(InspectionError::UnsupportedContent);
     }
+    inspect_paths_cow(body, &paths, rules).map(std::borrow::Cow::into_owned)
+}
+
+fn collect_decisions_value_paths(
+    value: &serde_json::Value,
+    prefix: &str,
+    depth: usize,
+    paths: &mut Vec<String>,
+) -> Result<(), InspectionError> {
+    if depth > MAX_JSON_WALK_DEPTH {
+        return Err(InspectionError::ResourceLimit);
+    }
+    match value {
+        serde_json::Value::String(_) => push_path(paths, prefix.to_owned())?,
+        serde_json::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                collect_decisions_value_paths(item, &format!("{prefix}/{idx}"), depth + 1, paths)?;
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                let escaped = escape_pointer_segment(key);
+                collect_decisions_value_paths(
+                    child,
+                    &format!("{prefix}/{escaped}"),
+                    depth + 1,
+                    paths,
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn collect_decisions_paths(
+    body: &serde_json::Value,
+    paths: &mut Vec<String>,
+) -> Result<(), InspectionError> {
+    let Some(obj) = body.as_object() else {
+        return Err(InspectionError::UnsupportedContent);
+    };
+    if let Some(state) = obj.get("state")
+        && !state.is_null()
+    {
+        collect_decisions_value_paths(state, "/state", 1, paths)?;
+    }
+    if let Some(questions) = obj.get("questions")
+        && !questions.is_null()
+    {
+        collect_decisions_value_paths(questions, "/questions", 1, paths)?;
+    }
+    Ok(())
+}
+
+pub fn inspect_decisions(
+    body: &serde_json::Value,
+    rules: &[TextRule],
+) -> Result<serde_json::Value, InspectionError> {
+    let mut paths = Vec::new();
+    collect_decisions_paths(body, &mut paths)?;
     inspect_paths_cow(body, &paths, rules).map(std::borrow::Cow::into_owned)
 }
 
@@ -1504,6 +1569,7 @@ pub fn detector_text(
                 return Err(InspectionError::UnsupportedContent);
             }
         }
+        Protocol::Decisions => collect_decisions_paths(body, &mut paths)?,
         Protocol::VideoText => unreachable!(),
     }
     let mut texts = Vec::with_capacity(paths.len());

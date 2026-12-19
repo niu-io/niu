@@ -10,27 +10,34 @@ beforeEach(() => {
   vi.mocked(request).mockReset().mockResolvedValue({ data: [{ id: 'fixture', name: 'Example', members: 0, api_keys: 0, models: 0 }, { id: 'active', name: 'Active provider', members: 0, api_keys: 1, models: 25 }] });
 });
 
-it('keeps the connection dialog and saved key recovery visible when discovery fails during a directory refresh', async () => {
-  let writes = 0;
+it('keeps the connection dialog visible on error and searches presets bilingually (including Chinese aliases)', async () => {
   vi.mocked(request).mockImplementation(async (_token, path, method = 'GET') => {
-    if (path === '/api/v1/admin/providers/presets') return {data:[{id:'babelark',name:'BabelArk',protocol:'openai',api_base:'https://api.babelark.ai/v1',website:'https://api.babelark.ai'}]};
-    if (path === '/api/v1/admin/providers') return {data:[]};
-    if (path === '/api/v1/admin/providers/connections' && method === 'POST') { writes++; return {data:{id:'saved-key',revision:1}}; }
-    if (path.endsWith('/supplier')) return {data:{id:'provider'}};
-    if (path.endsWith('/integration')) return {data:{effective_type:'babelark',revision:0}};
-    if (path.endsWith('/import')) throw new ProviderRequestError('Catalog unavailable.', 502);
+    if (path === '/api/v1/admin/providers/presets') {
+      return {
+        data: [
+          { id: 'google', name: 'Google AI Studio', protocol: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', website: 'https://aistudio.google.com/apikey' },
+          { id: 'babelark', name: 'BabelArk', protocol: 'openai', api_base: 'https://api.babelark.ai/v1', website: 'https://api.babelark.ai' },
+        ],
+      };
+    }
+    if (path === '/api/v1/admin/providers') return { data: [] };
+    if (path === '/api/v1/admin/providers/connections/onboard' && method === 'POST') {
+      throw new ProviderRequestError('Invalid API key.', 400);
+    }
     throw new Error('Unexpected request');
   });
   const user = userEvent.setup();
   render(<MemoryRouter><ProviderList /></MemoryRouter>);
-  await user.click(await screen.findByRole('button', {name:'Connect BabelArk'}));
+  const search = await screen.findByRole('searchbox', { name: 'Search Providers' });
+  await user.type(search, '谷歌');
+  expect(screen.getByRole('button', { name: 'Connect Google AI Studio' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Connect BabelArk' })).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: 'Connect Google AI Studio' }));
   await user.type(screen.getByLabelText('Provider API key'), 'fixture-key');
-  await user.click(screen.getByRole('button', {name:'Connect and import models'}));
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Catalog unavailable.');
-  expect(screen.getByRole('dialog', {name:'Connect BabelArk'})).toBeTruthy();
-  expect(screen.getByRole('button', {name:'Retry model import'})).toBeTruthy();
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(writes).toBe(1);
+  await user.click(screen.getByRole('button', { name: 'Connect & publish prices' }));
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Invalid API key.');
+  expect(screen.getByRole('dialog', { name: 'Connect Google AI Studio' })).toBeTruthy();
 });
 
 it('opens the newly created Provider directly without refreshing the directory', async () => {
@@ -41,8 +48,7 @@ it('opens the newly created Provider directly without refreshing the directory',
   ], { initialEntries: ['/admin/providers'] });
   render(<RouterProvider router={router} />);
   const user = userEvent.setup();
-  await screen.findByText(/No Providers yet/);
-  await user.click(screen.getByRole('button', { name: 'Add Provider' }));
+  await user.click(await screen.findByRole('button', { name: 'Custom provider' }));
   await user.type(screen.getByLabelText('Provider name'), 'New Provider');
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
   await screen.findByRole('heading', { name: 'New Provider configuration' });
@@ -62,7 +68,7 @@ it('creates the optional profile in one request and opens the returned Provider 
   ], { initialEntries: ['/admin/providers'] });
   render(<RouterProvider router={router} />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'Add Provider' }));
+  await user.click(await screen.findByRole('button', { name: 'Custom provider' }));
   await user.click(screen.getByLabelText('Provider name'));
   await user.paste(' Complete Provider ');
   await user.click(screen.getByLabelText('Website (optional)'));
@@ -86,7 +92,7 @@ it('retains all profile fields after a rejected submission and resets them when 
   });
   render(<MemoryRouter><ProviderList /></MemoryRouter>);
   const user = userEvent.setup();
-  const open = () => user.click(screen.getByRole('button', { name: 'Add Provider', exact: true }));
+  const open = () => user.click(screen.getByRole('button', { name: 'Custom provider', exact: true }));
   await open();
   await user.type(screen.getByLabelText('Provider name'), 'Provider draft');
   await user.type(screen.getByLabelText('Website (optional)'), 'https://example.com');
@@ -112,8 +118,7 @@ it('does not invite duplicate creation when a successful response omits the new 
   });
   render(<MemoryRouter><ProviderList /></MemoryRouter>);
   const user = userEvent.setup();
-  await screen.findByText(/No Providers yet/);
-  await user.click(screen.getByRole('button', { name: 'Add Provider' }));
+  await user.click(await screen.findByRole('button', { name: 'Custom provider' }));
   await user.type(screen.getByLabelText('Provider name'), 'Saved Provider');
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
   await screen.findByText(/Provider was created, but its page could not be opened/);
@@ -127,7 +132,7 @@ it('restores the opening control after cancelling creation and deletion', async 
   const user = userEvent.setup();
   render(<MemoryRouter><ProviderList /></MemoryRouter>);
   await screen.findByRole('link', { name: 'Example' });
-  const add = screen.getByRole('button', { name: 'Add Provider' });
+  const add = screen.getByRole('button', { name: 'Custom provider' });
   await user.click(add);
   let dialog = screen.getByRole('dialog');
   expect(document.activeElement).toBe(within(dialog).getByRole('textbox', { name: 'Provider name' }));
@@ -167,8 +172,7 @@ it.each(['transport','server','timeout'])('reconciles uncertain Provider creatio
   });
   const user=userEvent.setup();
   render(<MemoryRouter><ProviderList/></MemoryRouter>);
-  await screen.findByText(/No Providers yet/);
-  await user.click(screen.getByRole('button',{name:'Add Provider'}));
+  await user.click(await screen.findByRole('button',{name:'Custom provider'}));
   await user.type(screen.getByLabelText('Provider name'),'Saved business');
   await user.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Add Provider'}));
   expect(await screen.findByText(/Provider creation could not be confirmed/)).toBeTruthy();
@@ -187,8 +191,7 @@ it('keeps a rejected Provider name editable without read recovery',async()=>{
   });
   const user=userEvent.setup();
   render(<MemoryRouter><ProviderList/></MemoryRouter>);
-  await screen.findByText(/No Providers yet/);
-  await user.click(screen.getByRole('button',{name:'Add Provider'}));
+  await user.click(await screen.findByRole('button',{name:'Custom provider'}));
   await user.type(screen.getByLabelText('Provider name'),'Existing business');
   await user.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Add Provider'}));
   expect(await screen.findByText('Provider name is already used.')).toBeTruthy();
@@ -254,7 +257,7 @@ it('uses backend connection instructions rather than a bundled endpoint list', a
   const connect = await screen.findByRole('button', { name: 'Connect DeepSeek' });
   connect.focus();
   await user.keyboard('{Enter}');
-  await user.click(screen.getByText('Connection settings'));
+  await user.click(screen.getByText('Details & connection settings'));
   expect((screen.getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com/v1');
   expect(screen.queryByRole('button',{name:'Connect OpenRouter'})).toBeNull();
   await user.keyboard('{Escape}');

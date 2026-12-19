@@ -16,6 +16,7 @@ export type ProviderBusiness = {
     default_discount_bps?: number;
     offers?: number;
     ready_offers?: number;
+    isolated_offers?: number;
     id: string;
     name: string;
     api_keys: number;

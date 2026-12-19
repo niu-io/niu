@@ -35,13 +35,26 @@ impl ProviderAdapter for DeepSeek {
     }
 }
 impl DeepSeek {
-    /// Fail closed on changed units, conditions, columns, missing/duplicate rows or non-USD amounts.
-    /// No rates or calendar dates are hardcoded; the official machine-readable page is the source.
+    /// Parse either the official English USD page (`https://api-docs.deepseek.com/quick_start/pricing.md`)
+    /// or the official Chinese CNY page (`https://api-docs.deepseek.com/zh-cn/quick_start/pricing.md`)
+    /// as completely independent native-currency tables (never dividing CNY/USD as an exchange rate).
+    /// Fail closed on changed units, unknown currencies (e.g. EUR), missing/duplicate rows, or missing
+    /// peak/off-peak holiday rules.
     fn parse(&self, document: &Value) -> Option<Pricing> {
         let text = document.as_str()?;
-        if !text.contains("per 1M tokens") {
-            return None;
+        if text.contains("per 1M tokens") {
+            self.parse_usd(text)
+        } else if text.contains("每百万")
+            || text.contains("百万 tokens")
+            || text.contains("百万tokens")
+        {
+            self.parse_cny(text)
+        } else {
+            None
         }
+    }
+
+    fn parse_usd(&self, text: &str) -> Option<Pricing> {
         let rule = text.lines().find(|line| {
             line.contains("Peak hours are")
                 && line.contains("UTC")
@@ -177,6 +190,148 @@ impl DeepSeek {
             reason: Some("explicit_time_condition_required_search_and_fetch_excluded"),
         })
     }
+
+    /// Independent official Chinese CNY table (`https://api-docs.deepseek.com/zh-cn/quick_start/pricing.md`).
+    /// Preserves native CNY rates (e.g. off-peak 0.02 / 1 / 4 CNY per 1M tokens, peak 2x) without
+    /// ever deriving an FX rate against the USD table. When Chinese public holiday calendar data is
+    /// absent, budgeting uses the conservative `peak` upper bound while actual off-peak billing awaits reconciliation.
+    fn parse_cny(&self, text: &str) -> Option<Pricing> {
+        let rule = text.lines().find(|line| {
+            (line.contains("高峰") || line.contains("标准时段") || line.contains("优惠时段"))
+                && (line.contains("UTC") || line.contains("北京"))
+                && (line.contains("节假日") || line.contains("公休日"))
+        })?;
+        if rule.len() > 2000 {
+            return None;
+        }
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .filter(|line| line.trim_start().starts_with('|'))
+            .map(|line| {
+                line.trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(str::trim)
+                    .collect()
+            })
+            .collect();
+        let header = rows
+            .iter()
+            .find(|row| row.len() >= 4 && row.iter().any(|cell| cell.contains("deepseek-")))?;
+        let model_start = header.iter().position(|cell| cell.contains("deepseek-"))?;
+        let mut prices = Vec::new();
+        for label in &header[model_start..] {
+            let cleaned = label.trim_matches('`').split(['(', '（']).next()?.trim();
+            if !cleaned.starts_with("deepseek-")
+                || cleaned.len() > 200
+                || !cleaned
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                || prices.iter().any(|p: &ModelPrice| p.model == cleaned)
+            {
+                return None;
+            }
+            prices.push(ModelPrice {
+                source_rules: Some(serde_json::json!({
+                    "independent_currency_table": "CNY",
+                    "conservative_budget_condition": "peak",
+                    "holiday_calendar_absent_uses_peak_upper_bound": true,
+                    "no_cross_currency_fx_inference": true,
+                })),
+                model: cleaned.to_owned(),
+                rates: vec![],
+                unsupported_dimensions: vec!["server_side_search_and_fetch_not_included".into()],
+            });
+        }
+        if prices.is_empty() {
+            return None;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for row in &rows {
+            if row.len() != header.len() {
+                continue;
+            }
+            let prefix = row[..model_start].join(" ");
+            let meter = if prefix.contains("缓存命中") {
+                "cached_input_tokens"
+            } else if prefix.contains("缓存未命中") {
+                "input_tokens"
+            } else if prefix.contains("输出") {
+                "output_tokens"
+            } else {
+                continue;
+            };
+            let condition = if prefix.contains("低谷")
+                || prefix.contains("优惠")
+                || prefix.contains("OFF-PEAK")
+            {
+                "off_peak"
+            } else if prefix.contains("高峰") || prefix.contains("标准") || prefix.contains("PEAK")
+            {
+                "peak"
+            } else {
+                return None;
+            };
+            if !seen.insert((meter, condition)) {
+                return None;
+            }
+            for (price, raw) in prices.iter_mut().zip(&row[model_start..]) {
+                let stripped = raw
+                    .trim()
+                    .strip_prefix('¥')
+                    .or_else(|| raw.trim().strip_prefix('￥'))
+                    .or_else(|| raw.trim().strip_suffix("元"))?
+                    .trim();
+                price.rates.push(Rate {
+                    meter,
+                    condition: Some(condition),
+                    amount: decimal(&Value::String(stripped.to_owned()))?,
+                    currency: "CNY",
+                    per_units: 1_000_000,
+                    unit: "token",
+                });
+            }
+        }
+        if seen.len() != 6 {
+            return None;
+        }
+        let ambiguities = vec![
+            Ambiguity {
+                kind: "time_condition",
+                detail: "CNY peak and off-peak rates are published independently from USD. Never divide CNY/USD as an exchange rate; when the Chinese public holiday calendar is unavailable, use peak as the conservative upper bound and mark actual off-peak settlement pending reconciliation.".to_owned(),
+            },
+            Ambiguity {
+                kind: "separate_search_fetch_pricing",
+                detail: "Standalone Search and Fetch are billed per successful request outside token rates; do not double-count built-in search context as external tools.".to_owned(),
+            },
+        ];
+        Some(Pricing {
+            normalization_version: NORMALIZATION_VERSION,
+            source_digest: None,
+            source_version: None,
+            observed_at_ms: None,
+            status: "partial",
+            source: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing.md",
+            basis: "official_list",
+            prices,
+            native_ratios: vec![],
+            group_multipliers: Default::default(),
+            conditions: vec![
+                PriceCondition {
+                    id: "peak",
+                    description: rule.to_owned(),
+                },
+                PriceCondition {
+                    id: "off_peak",
+                    description: rule.to_owned(),
+                },
+            ],
+            discounts: vec![],
+            ambiguities,
+            recovery: Some(recovery::SELECT_CONDITION),
+            reason: Some("explicit_time_condition_required_search_and_fetch_excluded"),
+        })
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -292,6 +447,44 @@ mod tests {
                 .ambiguities
                 .iter()
                 .any(|item| item.kind == "separate_search_fetch_pricing")
+        );
+    }
+
+    #[test]
+    fn independent_cny_table_preserves_native_cny_without_fx_inference() {
+        let cny_doc = r#"# 价格说明（每百万 tokens）
+高峰时段为周一至周五 UTC 01:00–04:00、06:00–10:00（中国法定节假日除外），低谷时段为半价。
+| 计费项 | 时段 | deepseek-chat | deepseek-reasoner |
+| --- | --- | --- | --- |
+| 输入（缓存命中） | 低谷 | ¥0.02 | ¥0.02 |
+| 输入（缓存命中） | 高峰 | ¥0.04 | ¥0.04 |
+| 输入（缓存未命中） | 低谷 | ¥1 | ¥1 |
+| 输入（缓存未命中） | 高峰 | ¥2 | ¥2 |
+| 输出 | 低谷 | ¥4 | ¥4 |
+| 输出 | 高峰 | ¥8 | ¥8 |
+"#;
+        let quote = ADAPTER.pricing(&Value::String(cny_doc.to_owned()));
+        assert_eq!(quote.status, "partial");
+        assert_eq!(quote.basis, "official_list");
+        assert_eq!(quote.prices.len(), 2);
+        let chat = quote
+            .prices
+            .iter()
+            .find(|p| p.model == "deepseek-chat")
+            .unwrap();
+        assert_eq!(chat.rates.len(), 6);
+        assert!(chat.rates.iter().all(|r| r.currency == "CNY"));
+        assert!(chat.rates.iter().any(|r| {
+            r.meter == "cached_input_tokens"
+                && r.condition == Some("off_peak")
+                && r.amount == "0.02"
+        }));
+        assert!(chat.rates.iter().any(|r| {
+            r.meter == "output_tokens" && r.condition == Some("peak") && r.amount == "8"
+        }));
+        assert_eq!(
+            chat.source_rules.as_ref().unwrap()["conservative_budget_condition"],
+            "peak"
         );
     }
 }

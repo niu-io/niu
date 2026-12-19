@@ -19,6 +19,10 @@ WITH lots AS MATERIALIZED (
 ), reversed AS (
     SELECT p.lot_id,sum(p.end_atom-p.first_atom) AS atoms
     FROM customer_unit_purchase_reversal_ranges p JOIN lots l ON l.id=p.lot_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM customer_unit_purchase_reversal_releases rel
+        WHERE rel.reversal_id = p.reversal_id
+    )
     GROUP BY p.lot_id
 ), amounts AS (
     SELECT l.*,COALESCE(h.atoms,0) AS held_atoms,COALESCE(c.atoms,0) AS charged_atoms,

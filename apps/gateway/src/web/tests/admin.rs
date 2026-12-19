@@ -2918,11 +2918,16 @@ async fn customer_workspace_spending_management_requires_owner_and_scope(pool: P
         assert_eq!(status, StatusCode::OK);
         let rows = result["data"].as_array().unwrap();
         let cny = rows.iter().find(|row| row["currency"] == "CNY").unwrap();
-        assert_eq!(
-            cny,
-            &json!({"currency":"CNY","limit_nanos":null,"revision":null,"committed_nanos":"0"})
-        );
-        assert!(rows.iter().all(|row| row.as_object().unwrap().len() == 4));
+        assert_eq!(cny["currency"], "CNY");
+        assert!(cny["limit_nanos"].is_null());
+        assert!(cny["monthly_limit_nanos"].is_null());
+        assert_eq!(cny["monthly_timezone"], "UTC");
+        assert!(cny["monthly_period_start"].is_string());
+        assert!(cny["monthly_resets_at"].is_string());
+        assert!(cny["revision"].is_null());
+        assert_eq!(cny["committed_nanos"], "0");
+        assert_eq!(cny["monthly_committed_nanos"], "0");
+        assert!(rows.iter().all(|row| row.as_object().unwrap().len() == 9));
     }
     let foreign_collection = format!("/api/v1/workspaces/{}/spending-limit", other.project_id);
     assert_eq!(

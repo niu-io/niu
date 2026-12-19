@@ -1,5 +1,5 @@
 ---
-title: "Update one Provider API-key configuration or rotate its credential"
+title: "Update Provider connection metadata or attach a key to a credential-less connection"
 description: "PUT /api/v1/admin/providers/connections/{id}"
 ---
 
@@ -7,7 +7,7 @@ description: "PUT /api/v1/admin/providers/connections/{id}"
 
 `PUT /api/v1/admin/providers/connections/{id}`
 
-Adapter is immutable. Changes affect new requests; already dispatched work can finish using its original configuration. Requires installation administration or an explicitly granted platform administrator. Each configuration has independent credentials and model bindings. Credentials are write-only and never returned.
+Adapter is immutable. Updates metadata (name, api_base, enabled) without clearing upstream health, cooldown, or Retry-After isolation. Direct api_key replacement on an already-configured connection (has_credential=true) is rejected with 409 safe_key_rotation_required; use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover. Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume. Requires installation administration or an explicitly granted platform administrator. Credentials are write-only and never returned.
 
 Operation: `updateVendor`.
 
@@ -81,7 +81,7 @@ Location: **path**. **Required.**
       "writeOnly": true,
       "minLength": 1,
       "maxLength": 8192,
-      "description": "Omit to retain the current credential."
+      "description": "Omit for metadata updates. Only permitted when attaching an initial or reconnected secret to a connection with has_credential=false; connections already holding a key MUST use POST /api/v1/admin/providers/connections/{id}/rotate (otherwise 409 safe_key_rotation_required)."
     },
     "enabled": {
       "type": "boolean"
@@ -93,7 +93,8 @@ Location: **path**. **Required.**
     "preserve_active_offers": {
       "type": "boolean",
       "default": true,
-      "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
+      "deprecated": true,
+      "description": "Deprecated compatibility field (no-op). Direct PUT never clears upstream health/Retry-After isolation or silently re-authorizes commercial offers; use POST /api/v1/admin/providers/connections/{id}/rotate for candidate-verified rotation."
     }
   }
 }
@@ -213,7 +214,7 @@ Content type: `application/json`.
     "reauthorized_offers": {
       "type": "integer",
       "minimum": 0,
-      "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
+      "description": "Always 0 for direct PUT (deprecated compatibility field; verified offer re-authorization occurs only via POST /api/v1/admin/providers/connections/{id}/rotate)."
     }
   }
 }
@@ -237,10 +238,10 @@ Vendor does not exist.
 
 ### HTTP 409
 
-Stale revision or conflicting name.
+Stale revision, conflicting name, direct key overwrite on an active connection (safe_key_rotation_required), paused credential requiring POST /resume (resume_reverification_required), or duplicate secret (duplicate_credential).
 
 ## Behavior and supported scope
 
-Adapter is immutable. Changes affect new requests; already dispatched work can finish using its original configuration. Requires installation administration or an explicitly granted platform administrator. Each configuration has independent credentials and model bindings. Credentials are write-only and never returned.
+Adapter is immutable. Updates metadata (name, api_base, enabled) without clearing upstream health, cooldown, or Retry-After isolation. Direct api_key replacement on an already-configured connection (has_credential=true) is rejected with 409 safe_key_rotation_required; use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover. Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume. Requires installation administration or an explicitly granted platform administrator. Credentials are write-only and never returned.
 
 **Supported scope:** implemented

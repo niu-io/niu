@@ -158,6 +158,15 @@ export const adminRoute: RouteObject = {
       element: <LegacyPathRedirect to="/admin/audit" />,
     },
     {
+      id: 'admin-requests',
+      path: 'requests/:section?',
+      lazy: bindLazy(routeImporters.globalActivity, {
+        destination: 'Administration',
+        navTo: '/admin/requests',
+        title: { en: 'Requests', zh: '请求' },
+      }),
+    },
+    {
       id: 'admin-audit',
       path: 'audit',
       lazy: bindLazy(routeImporters.auditLogs, {

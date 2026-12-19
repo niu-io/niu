@@ -7,9 +7,9 @@ import { useLocale } from '@/shell/ui-locale';
 import { requestOutcomeLabel } from '@/lib/request-status';
 import type { GatewayRequest } from '@/features/executions/components/GatewayRequestDetailSheet';
 import { providerPathSegment } from '@/shell/provider-route';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { IconCoin, IconArrowDownRight, IconArrowUpRight, IconCalendarStats, IconChevronDown, IconFileTypePdf, IconMinus, IconRefresh } from '@tabler/icons-react';
+import { IconCoin, IconArrowDownRight, IconArrowUpRight, IconCalendarStats, IconChevronDown, IconDownload, IconFileTypePdf, IconMinus, IconRefresh } from '@tabler/icons-react';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useBranding } from '@/shell/branding';
 import { request, VendorRequestError } from '@/features/providers/api';
@@ -59,19 +59,26 @@ function ReportRequestDetail({ token, workspace, attempt }: {
   token: string; workspace: string; attempt: string;
 }) {
   const { t } = useLocale();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [record, setRecord] = useState<GatewayRequest>();
   const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
+  const requestRef = useRef<AbortController | null>(null);
+  const loadDetail = useCallback(() => {
+    requestRef.current?.abort();
     const controller = new AbortController();
+    requestRef.current = controller;
     setError('');
-    request<{data: GatewayRequest}>(token, `/api/v1/workspaces/${encodeURIComponent(workspace)}/requests/${encodeURIComponent(attempt)}`, 'GET', undefined, controller.signal)
+    void request<{data: GatewayRequest}>(token, `/api/v1/workspaces/${encodeURIComponent(workspace)}/requests/${encodeURIComponent(attempt)}`, 'GET', undefined, controller.signal)
       .then(result => { if (!controller.signal.aborted) setRecord(result.data); })
-      .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : t('Could not load request', '请求加载失败')); });
-    return () => controller.abort();
-  }, [token, workspace, attempt, retry, t]);
+      .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : tRef.current('Could not load request', '请求加载失败')); });
+  }, [token, workspace, attempt]);
+  useEffect(() => {
+    loadDetail();
+    return () => requestRef.current?.abort();
+  }, [loadDetail]);
   if (error) return <Alert variant="destructive"><AlertDescription>{error}
-    <Button variant="link" onClick={() => setRetry(value => value + 1)}>{t('Retry')}</Button>
+    <Button variant="link" onClick={loadDetail}>{t('Retry')}</Button>
   </AlertDescription></Alert>;
   if (!record) return <TableSkeleton label={t("Loading request", "正在加载请求")} columns={2} rows={2} />;
   const fields = [
@@ -370,9 +377,9 @@ function CommercialStatement({ token }: { token: string }) {
   const { settings: branding, logo } = useBranding();
   const [search, setSearch] = useSearchParams();
   const [refresh, setRefresh] = useState(0);
+  const [asOf, setAsOf] = useState(() => new Date());
   // Tabs and model details inspect the same financial snapshot.
-  const asOf = useMemo(() => new Date(), [refresh]);
-  const months = useMemo(() => buildRecentMonths(12, asOf, locale, uiF), [asOf, locale]);
+  const months = useMemo(() => buildRecentMonths(12, asOf, locale, uiF), [asOf, locale, uiF]);
   const normalizedSearch = useMemo(() => {
     const next = new URLSearchParams(search);
     if (next.get('mode') === 'range') {
@@ -391,7 +398,7 @@ function CommercialStatement({ token }: { token: string }) {
   const {currency:platformCurrency,ready:currencyReady,failed:currencyFailed,reload:reloadCurrency} = usePlatformCurrency();
   const requestedCurrency = search.get('currency');
   const currency = requestedCurrency && /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : platformCurrency;
-  const interval = useMemo(() => resolveInterval(normalizedSearch, months, asOf, locale, uiF), [normalizedSearch, months, asOf, locale]);
+  const interval = useMemo(() => resolveInterval(normalizedSearch, months, asOf, locale, uiF), [normalizedSearch, months, asOf, locale, uiF]);
 
   const scope = token || 'public';
   const currentBundleKey = currency
@@ -450,7 +457,7 @@ function CommercialStatement({ token }: { token: string }) {
       setLoading(true);
     }
 
-    const force = refresh > 0;
+    const force = refresh > 0 || priorAttempt > 0;
     const currentPromise = fetchQuery(
       scope,
       currentBundleKey,
@@ -491,7 +498,7 @@ function CommercialStatement({ token }: { token: string }) {
       });
 
     return () => controller.abort();
-  }, [scope, token, currency, currentBundleKey, priorBundleKey, interval.mode, interval.days, interval.from, interval.until, interval.priorFrom, interval.priorUntil, asOf, refresh, priorAttempt]);
+  }, [scope, token, currency, currentBundleKey, priorBundleKey, interval.from, interval.until, interval.priorFrom, interval.priorUntil, refresh, priorAttempt]);
 
   function updateParams(patch: Record<string, string | null>) {
     setSearch(current => {
@@ -550,6 +557,30 @@ function CommercialStatement({ token }: { token: string }) {
   const netContribution = currentCohort.netContribution;
   const priorNetContribution = priorCohort?.netContribution ?? null;
 
+  const pendingRefundFreeze =
+    summary?.pending_external_refund_freezes_nanos != null
+      ? BigInt(summary.pending_external_refund_freezes_nanos)
+      : null;
+  const priorPendingRefundFreeze =
+    priorSummary?.pending_external_refund_freezes_nanos != null
+      ? BigInt(priorSummary.pending_external_refund_freezes_nanos)
+      : null;
+  const simulatedWithdrawals =
+    summary?.simulated_credit_withdrawals_nanos != null
+      ? BigInt(summary.simulated_credit_withdrawals_nanos)
+      : null;
+  const priorSimulatedWithdrawals =
+    priorSummary?.simulated_credit_withdrawals_nanos != null
+      ? BigInt(priorSummary.simulated_credit_withdrawals_nanos)
+      : null;
+  const unfrozenFailedRefunds =
+    summary?.unfrozen_failed_refund_requests_nanos != null
+      ? BigInt(summary.unfrozen_failed_refund_requests_nanos)
+      : null;
+  const priorUnfrozenFailedRefunds =
+    priorSummary?.unfrozen_failed_refund_requests_nanos != null
+      ? BigInt(priorSummary.unfrozen_failed_refund_requests_nanos)
+      : null;
   const verifiedCashReceipts =
     summary?.verified_cash_receipts_nanos != null ? BigInt(summary.verified_cash_receipts_nanos) : null;
   const priorVerifiedCashReceipts =
@@ -657,6 +688,134 @@ function CommercialStatement({ token }: { token: string }) {
     </EmptyHeader>
     {(currencyFailed || currencyReady !== false) && <EmptyContent>{currencyFailed ? <Button variant="outline" onClick={reloadCurrency}>{uiT("Retry")}</Button> : <Button asChild><Link to="/admin/settings">{uiT("Open platform settings")}</Link></Button>}</EmptyContent>}
   </Empty>;
+
+  function csvCell(value: string | number | bigint | null | undefined): string {
+    const text = value === null || value === undefined ? '' : String(value);
+    const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  }
+
+  function exportFinancialCsv() {
+    if (!position || !currency) return;
+    const browserTz = (() => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      } catch {
+        return 'UTC';
+      }
+    })();
+    const effectiveFrom = position.from ?? interval.from;
+    const effectiveUntil = position.until ?? interval.until;
+    const hasRequests = currentCohort.matchedAttempts > 0n || currentCohort.unresolvedAttempts > 0n;
+    const netContributionStatus = !hasRequests
+      ? 'no_requests_in_period'
+      : netContribution === null
+        ? 'pending_cost_verification'
+        : 'verified';
+    const upstreamCostStatus = !hasRequests
+      ? 'no_requests_in_period'
+      : currentCohort.recordedUpstreamCost === null
+        ? 'cost_evidence_pending'
+        : 'verified';
+
+    const lines: string[] = [
+      ['section', 'metric_or_model', 'provider', 'currency', 'current_nanos', 'prior_nanos', 'status_note']
+        .map(csvCell)
+        .join(','),
+    ];
+    const pushMeta = (key: string, value: string) => {
+      lines.push(['metadata', key, '', currency, '', '', value].map(csvCell).join(','));
+    };
+    pushMeta('period_mode', interval.mode);
+    pushMeta('period_label', interval.periodLabel);
+    pushMeta('period_from_utc', effectiveFrom);
+    pushMeta('period_until_utc', effectiveUntil);
+    pushMeta('comparison_label', interval.comparisonLabel);
+    pushMeta('prior_from_utc', interval.priorFrom);
+    pushMeta('prior_until_utc', interval.priorUntil);
+    pushMeta('reporting_timezone', 'UTC');
+    pushMeta('browser_timezone', browserTz);
+    pushMeta('selected_tab', selectedSection);
+    pushMeta('model_filter', inspectedModel ? `model:${inspectedModel}` : modelFilter);
+    pushMeta('matched_attempts', currentCohort.matchedAttempts.toString());
+    pushMeta('unresolved_attempts', currentCohort.unresolvedAttempts.toString());
+
+    const pushSummary = (metric: string, current: bigint | null, prior: bigint | null, note = '') => {
+      lines.push(
+        ['summary', metric, '', currency, current?.toString() ?? '', prior?.toString() ?? '', note]
+          .map(csvCell)
+          .join(','),
+      );
+    };
+    pushSummary('recognized_revenue_nanos', recognizedRevenue, priorRecognizedRevenue, !hasRequests ? 'no_requests_in_period' : '');
+    pushSummary('nominal_consumption_nanos', nominalConsumption, priorNominalConsumption);
+    pushSummary('customer_refunds_nanos', customerRefunds, priorCustomerRefunds);
+    pushSummary('consumed_gift_allowance_nanos', consumedGifts, priorConsumedGifts, 'noncash_allowance_reduces_revenue');
+    pushSummary(
+      'issued_noncash_gifts_nanos',
+      summary?.issued_gifts_nanos != null ? BigInt(summary.issued_gifts_nanos) : null,
+      priorSummary?.issued_gifts_nanos != null ? BigInt(priorSummary.issued_gifts_nanos) : null,
+      'memo_noncash_gift_not_cash_receipt',
+    );
+    pushSummary(
+      'corrected_unused_gifts_nanos',
+      summary?.corrected_unused_gifts_nanos != null ? BigInt(summary.corrected_unused_gifts_nanos) : null,
+      priorSummary?.corrected_unused_gifts_nanos != null ? BigInt(priorSummary.corrected_unused_gifts_nanos) : null,
+      'memo_noncash_gift_correction',
+    );
+    pushSummary(
+      'verified_external_cash_refunds_nanos',
+      summary?.verified_external_cash_refunds_nanos != null ? BigInt(summary.verified_external_cash_refunds_nanos) : null,
+      priorSummary?.verified_external_cash_refunds_nanos != null ? BigInt(priorSummary.verified_external_cash_refunds_nanos) : null,
+    );
+    pushSummary('pending_external_refund_freezes_nanos', pendingRefundFreeze, priorPendingRefundFreeze, 'frozen_pending_external_verification');
+    pushSummary('unfrozen_failed_refund_requests_nanos', unfrozenFailedRefunds, priorUnfrozenFailedRefunds);
+    pushSummary('simulated_credit_withdrawals_nanos', simulatedWithdrawals, priorSimulatedWithdrawals, 'noncash_simulated');
+    pushSummary('verified_cash_receipts_nanos', verifiedCashReceipts, priorVerifiedCashReceipts);
+    pushSummary('unused_prepaid_cash_wallet_nanos', prepaidCash, null, prepaidCash === null ? 'unavailable_check_simulated_or_uncovered_accounts' : 'point_in_time_wallet_liability');
+    pushSummary('outstanding_customer_credit_nanos', outstandingCredit, null, 'point_in_time_receivable');
+    pushSummary('provider_payable_nanos', currentCohort.providerPayable, priorCohort?.providerPayable ?? null, !hasRequests ? 'no_requests_in_period' : '');
+    pushSummary('settled_provider_payable_nanos', currentCohort.settledPayable, priorCohort?.settledPayable ?? null);
+    pushSummary('unpaid_provider_payable_nanos', currentCohort.unpaidPayable, priorCohort?.unpaidPayable ?? null);
+    pushSummary('known_upstream_cost_subtotal_nanos', currentCohort.recordedUpstreamCost, priorCohort?.recordedUpstreamCost ?? null, upstreamCostStatus);
+    pushSummary(
+      'net_contribution_nanos',
+      hasRequests ? netContribution : null,
+      priorNetContribution,
+      netContributionStatus,
+    );
+    for (const row of displayedRows) {
+      const priorRow = priorRowMap.get(`${row.supplier_id}:${row.model_alias}`);
+      const rowHasRequests = BigInt(row.matched_attempts || '0') > 0n || BigInt(row.unresolved_attempts || '0') > 0n;
+      const rowStatus = !rowHasRequests
+        ? 'no_requests_in_period'
+        : row.net_contribution_nanos === null || BigInt(row.unresolved_attempts || '0') > 0n
+          ? 'pending_cost_verification'
+          : 'verified';
+      lines.push(
+        [
+          'model_unit_economics',
+          row.model_alias,
+          row.supplier_name,
+          row.currency,
+          rowHasRequests ? (row.net_contribution_nanos ?? '') : '',
+          priorRow?.net_contribution_nanos ?? '',
+          rowStatus,
+        ]
+          .map(csvCell)
+          .join(','),
+      );
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `niu-financial-statement-${currency.toLowerCase()}-${effectiveFrom.slice(0, 10)}_to_${effectiveUntil.slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <section className="commercial-statement min-w-0 space-y-6" aria-label={uiT("Financial statements")}>
@@ -841,15 +1000,24 @@ function CommercialStatement({ token }: { token: string }) {
           <span className="text-sm text-muted-foreground">{currency}</span>
         </div>
 
-        {/* Right Actions: Refresh & Export PDF */}
-        <div className="flex items-center gap-2">
+        {/* Right Actions: Refresh, Export CSV & Export PDF */}
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             disabled={loading}
-            onClick={() => setRefresh(value => value + 1)}
+            onClick={() => { setAsOf(new Date()); setRefresh(value => value + 1); }}
           >
             <IconRefresh size={16} />
             <span>{uiT("Refresh")}</span>
+          </Button>
+          <Button
+            variant="outline"
+            disabled={loading || !position}
+            onClick={exportFinancialCsv}
+            aria-label={uiT("Export CSV statement", "导出 CSV 财务明细")}
+          >
+            <IconDownload size={16} />
+            <span>{uiT("Export CSV", "导出 CSV")}</span>
           </Button>
           <Button
             variant="outline"
@@ -884,7 +1052,7 @@ function CommercialStatement({ token }: { token: string }) {
         <Alert variant="destructive">
           <AlertDescription className="flex items-center justify-between gap-3">
             <span>{uiT(error)}</span>
-          <Button variant="outline" size="sm" onClick={() => setRefresh(value => value + 1)}>
+          <Button variant="outline" size="sm" onClick={() => { setAsOf(new Date()); setRefresh(value => value + 1); }}>
               {uiT("Retry")}</Button>
           </AlertDescription>
         </Alert>
@@ -958,10 +1126,13 @@ function CommercialStatement({ token }: { token: string }) {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{uiT("Request contribution", "请求净贡献")}</span>
                 <Badge variant="secondary">
-                  {formatMarginPercent(netContribution, currentCohort.netRevenue)}{" "}{uiT("margin")}</Badge>
+                  {netContribution === null && currentCohort.unresolvedAttempts > 0n
+                    ? uiT("Pending cost verification", "待核采购成本")
+                    : `${formatMarginPercent(netContribution, currentCohort.netRevenue)} ${uiT("margin")}`}
+                </Badge>
               </div>
               <div className="text-xl xl:text-[22px] font-semibold tracking-tight tabular-nums">
-                {netContribution === null ? uiT("Pending reconciliation", "待核定") : <StatementMoney amount={netContribution} currency={currency} />}
+                {netContribution === null ? uiT("Pending cost verification", "待核采购成本") : <StatementMoney amount={netContribution} currency={currency} />}
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 pt-0.5">
                 {formatDeltaBadge(uiT, netContribution, priorNetContribution, currency)}
@@ -1088,7 +1259,9 @@ function CommercialStatement({ token }: { token: string }) {
                   <TableRow className="bg-muted/30 font-medium">
                     <TableCell>{uiT("Effective gross margin (%)")}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatMarginPercent(netContribution, currentCohort.netRevenue)}
+                      {netContribution === null && currentCohort.unresolvedAttempts > 0n
+                        ? uiT("Pending cost verification", "待核采购成本")
+                        : formatMarginPercent(netContribution, currentCohort.netRevenue)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums hidden sm:table-cell text-muted-foreground">
                       {formatMarginPercent(priorNetContribution, priorCohort?.netRevenue ?? null)}
@@ -1096,7 +1269,11 @@ function CommercialStatement({ token }: { token: string }) {
                     <TableCell className="text-right tabular-nums text-xs text-muted-foreground">
                       {currentCohort.unresolvedAttempts > 0n
                         ? uiF("{0} unresolved", [currentCohort.unresolvedAttempts.toString()])
-                        : netContribution === null ? uiT("Pending reconciliation", "待核定") : uiT("Fully resolved")}
+                        : currentCohort.matchedAttempts === 0n
+                          ? uiT("No requests in period", "本期无请求")
+                          : netContribution === null
+                            ? uiT("Pending cost verification", "待核采购成本")
+                            : uiT("Fully resolved")}
                     </TableCell>
                   </TableRow>
                 </TableBody>
@@ -1156,6 +1333,39 @@ function CommercialStatement({ token }: { token: string }) {
                     currency={currency}
                     strong
                   />
+                  {((pendingRefundFreeze !== null && pendingRefundFreeze > 0n) ||
+                    (priorPendingRefundFreeze !== null && priorPendingRefundFreeze > 0n)) && (
+                    <StatementRow
+                      label={t('Memo: Pending external cash refund freezes (not refunded)', '备查：待核现金退款冻结（未计作已退现金）')}
+                      current={pendingRefundFreeze}
+                      prior={priorPendingRefundFreeze}
+                      currency={currency}
+                      indented
+                      muted
+                    />
+                  )}
+                  {((unfrozenFailedRefunds !== null && unfrozenFailedRefunds > 0n) ||
+                    (priorUnfrozenFailedRefunds !== null && priorUnfrozenFailedRefunds > 0n)) && (
+                    <StatementRow
+                      label={t('Memo: Unfrozen failed refund requests', '备查：已解冻失败退款申请')}
+                      current={unfrozenFailedRefunds}
+                      prior={priorUnfrozenFailedRefunds}
+                      currency={currency}
+                      indented
+                      muted
+                    />
+                  )}
+                  {((simulatedWithdrawals !== null && simulatedWithdrawals > 0n) ||
+                    (priorSimulatedWithdrawals !== null && priorSimulatedWithdrawals > 0n)) && (
+                    <StatementRow
+                      label={t('Memo: Simulated credit withdrawals (non-cash)', '备查：模拟额度撤回（非现金）')}
+                      current={simulatedWithdrawals}
+                      prior={priorSimulatedWithdrawals}
+                      currency={currency}
+                      indented
+                      muted
+                    />
+                  )}
                   <StatementRow
                     label={t('Memo: Simulated funding (not cash)', '备查：模拟充值（非现金）')}
                     current={summary?.simulated_funding_receipts_nanos != null ? BigInt(summary.simulated_funding_receipts_nanos) : null}
@@ -1338,7 +1548,7 @@ function CommercialStatement({ token }: { token: string }) {
                           {rowPayable === null ? '—' : <StatementMoney amount={rowPayable} currency={row.currency} />}
                         </TableCell>
                         <TableCell data-label={uiT("Net contribution")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          {rowContrib !== null ? (
+                          {rowContrib !== null && unresolved === 0n && (rowPayable !== null || rowNetRev === null || rowNetRev === 0n) ? (
                             <div>
                               <div className="font-medium">
                                 <StatementMoney amount={rowContrib} currency={row.currency} />
@@ -1347,8 +1557,10 @@ function CommercialStatement({ token }: { token: string }) {
                                 {formatMarginPercent(rowContrib, rowNetRev)}
                               </div>
                             </div>
-                          ) : unresolved > 0n ? (
-                            <span>{uiT("Incomplete data", "数据不全")}</span>
+                          ) : unresolved > 0n || (rowNetRev !== null && rowNetRev > 0n && rowPayable === null) ? (
+                            <span className="text-xs text-amber-700 dark:text-amber-300">
+                              {uiT("Pending cost verification", "待核采购成本")}
+                            </span>
                           ) : (
                             <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
                           )}

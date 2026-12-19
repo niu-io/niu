@@ -51,6 +51,94 @@ function stubVendorApi({ existing = [] }: { existing?: ProviderConnection[] } = 
       vendors.push(created);
       return jsonResponse({ data: created }, 201);
     }
+    if (path.endsWith('/pause') && method === 'POST') {
+      const vendorId = path.slice('/api/v1/admin/providers/connections/'.length).split('/')[0];
+      const index = vendors.findIndex(vendor => vendor.id === vendorId);
+      if (index < 0) return jsonResponse({ error: { message: 'Vendor not found' } }, 404);
+      const previous = vendors[index];
+      const updated: ProviderConnection = { ...previous, enabled: false, revision: previous.revision + 1 };
+      vendors[index] = updated;
+      return jsonResponse({ data: updated });
+    }
+    if (path.endsWith('/resume') && method === 'POST') {
+      const vendorId = path.slice('/api/v1/admin/providers/connections/'.length).split('/')[0];
+      const index = vendors.findIndex(vendor => vendor.id === vendorId);
+      if (index < 0) return jsonResponse({ error: { message: 'Vendor not found' } }, 404);
+      const previous = vendors[index];
+      const updated: ProviderConnection = { ...previous, enabled: true, revision: previous.revision + 1 };
+      vendors[index] = updated;
+      return jsonResponse({ data: updated });
+    }
+    if (path.endsWith('/impact') && method === 'GET') {
+      const vendorId = path.slice('/api/v1/admin/providers/connections/'.length).split('/')[0];
+      const previous = vendors.find(vendor => vendor.id === vendorId);
+      const norm = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '');
+      const remaining = previous
+        ? vendors.filter(
+            v =>
+              v.id !== previous.id &&
+              v.enabled &&
+              v.has_credential &&
+              v.adapter === previous.adapter &&
+              norm(v.api_base) === norm(previous.api_base),
+          ).length
+        : 0;
+      return jsonResponse({
+        data: {
+          vendor_id: vendorId,
+          vendor_name: previous?.name ?? 'Vendor',
+          vendor_revision: previous?.revision ?? 1,
+          enabled: previous?.enabled ?? true,
+          identity: previous?.identity ?? null,
+          affected_models: [{ alias: 'openrouter/gpt-4o', upstream_model: 'openai/gpt-4o', remaining_healthy_sources: remaining, active_offers: 1, loses_all_coverage: remaining === 0 }],
+          affected_model_count: 1,
+          models_losing_all_coverage: remaining === 0 ? 1 : 0,
+        },
+      });
+    }
+    if (path.endsWith('/rotate') && method === 'POST') {
+      const vendorId = path.slice('/api/v1/admin/providers/connections/'.length).split('/')[0];
+      const index = vendors.findIndex(vendor => vendor.id === vendorId);
+      if (index < 0) return jsonResponse({ error: { message: 'Vendor not found' } }, 404);
+      const previous = vendors[index];
+      const updated: ProviderConnection = { ...previous, revision: previous.revision + 1 };
+      vendors[index] = updated;
+      return jsonResponse({
+        data: {
+          id: 'rot-job-1',
+          vendor_id: vendorId,
+          provider_id: null,
+          job_kind: 'rotate_candidate',
+          expected_vendor_revision: previous.revision,
+          candidate_revision: previous.revision + 1,
+          candidate_last4: '9999',
+          candidate_account_scope_key: null,
+          status: 'succeeded',
+          phase: 'done',
+          claim_generation: 1,
+          probe_budget_authorized: true,
+          probe_budget_cap_nanos: 10_000_000,
+          probe_spent_nanos: 2_000,
+          probe_payer: 'platform',
+          auto_publish_standard_price: true,
+          auto_publish_retail_margin_bps: 0,
+          discovered_count: 1,
+          priced_count: 1,
+          verified_count: 1,
+          ready_count: 1,
+          missing_pricing_count: 0,
+          error_code: null,
+          error_category: null,
+          error_message: null,
+          coverage_diff: {},
+          attempt_count: 1,
+          next_retry_at: null,
+          created_at: '2026-12-15T10:00:00Z',
+          updated_at: '2026-12-15T10:00:01Z',
+          completed_at: '2026-12-15T10:00:01Z',
+        },
+      }, 202);
+    }
     if (path.startsWith('/api/v1/admin/providers/connections/') && method === 'PUT') {
       const vendorId = path.slice('/api/v1/admin/providers/connections/'.length).split('/')[0];
       const index = vendors.findIndex(vendor => vendor.id === vendorId);
@@ -160,8 +248,8 @@ describe('provider API key administration workflow', () => {
     await screen.findByRole('heading', { name: 'BabelArk key' });
     await user.click(screen.getByRole('button', { name: 'Enable API key' }));
     await waitFor(() => {
-      const enableCall = api.calls.find(c => c.path === '/api/v1/admin/providers/connections/vendor-disabled' && c.method === 'PUT');
-      expect(enableCall?.body).toMatchObject({ enabled: true, expected_revision: 1 });
+      const enableCall = api.calls.find(c => c.path === '/api/v1/admin/providers/connections/vendor-disabled/resume' && c.method === 'POST');
+      expect(enableCall?.body).toMatchObject({ expected_revision: 1 });
     });
 
     await user.click(screen.getByRole('button', { name: 'Enter API key & enable' }));
@@ -234,29 +322,22 @@ describe('provider API key administration workflow', () => {
     await user.click(within(editDialog).getByRole('button', { name: 'Save changes' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const rotateCall = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter' && call.method === 'PUT');
+    const rotateCall = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter/rotate' && call.method === 'POST');
     expect(rotateCall?.body).toMatchObject({
-      name: 'OpenRouter primary',
-      api_base: 'https://openrouter.ai/api/v1',
-      enabled: true,
       api_key: 'vendor-secret-rotation',
       expected_revision: 1,
+      probe_budget_authorized: true,
     });
 
     await user.click(screen.getByRole('button', { name: `Actions for ${openRouter.name}` }));
     await user.click(screen.getByRole('menuitem', { name: 'Disable' }));
     const disableDialog = await screen.findByRole('dialog', { name: 'Disable this API key?' });
+    expect(await within(disableDialog).findByText('openrouter/gpt-4o')).toBeTruthy();
     await user.click(within(disableDialog).getByRole('button', { name: 'Disable' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const putCalls = api.calls.filter(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter' && call.method === 'PUT');
-    expect(putCalls).toHaveLength(2);
-    expect(putCalls[1]?.body).toMatchObject({
-      name: 'OpenRouter primary',
-      api_base: 'https://openrouter.ai/api/v1',
-      enabled: false,
-      expected_revision: 2,
-    });
+    const pauseCall = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter/pause' && call.method === 'POST');
+    expect(pauseCall?.body).toMatchObject({ expected_revision: 2 });
     expect(refreshWorkspace).toHaveBeenCalledTimes(2);
     expect(localStorage.length).toBe(0);
   }, 20_000);
@@ -374,7 +455,10 @@ describe('provider API key administration workflow', () => {
     api.fetchMock.mockImplementation(async (input, init) => {
       const path = String(input);
       const method = init?.method ?? 'GET';
-      if (path === `/api/v1/admin/providers/connections/${openRouter.id}` && method === 'PUT') {
+      if (
+        (path === `/api/v1/admin/providers/connections/${openRouter.id}` && method === 'PUT') ||
+        (path === `/api/v1/admin/providers/connections/${openRouter.id}/rotate` && method === 'POST')
+      ) {
         return jsonResponse({ error: { message: 'Vendor revision conflict' } }, 409);
       }
       if (path === '/api/v1/admin/providers/connections') return jsonResponse({ data: [openRouter] });
@@ -535,19 +619,19 @@ describe('provider API key administration workflow', () => {
     // Two keys on https://api.deepseek.com/v1 show pooled badge; different api_base does not.
     expect(screen.getAllByText('Pooled · 2 active keys')).toHaveLength(2);
 
-    // Disable dialog on a pooled key tells the truth: 1 remaining key keeps serving traffic.
+    // Disable dialog on a pooled key tells the truth: healthy backup keys keep serving traffic.
     await user.click(screen.getByRole('button', { name: 'Actions for DeepSeek Primary' }));
     await user.click(screen.getByRole('menuitem', { name: 'Disable' }));
     expect(
-      await screen.findByText(/Other enabled API keys on this endpoint \(1 remaining\) will continue serving traffic automatically/),
+      await screen.findByText(/All 1 affected model\(s\) still have healthy backup keys that will continue serving traffic/),
     ).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    // Disable dialog on the isolated endpoint warns it is the last enabled key.
+    // Disable dialog on the isolated endpoint warns affected models will lose all coverage.
     await user.click(screen.getByRole('button', { name: 'Actions for DeepSeek Beta Endpoint' }));
     await user.click(screen.getByRole('menuitem', { name: 'Disable' }));
     expect(
-      await screen.findByText(/This is the last enabled key for this endpoint/),
+      await screen.findByText(/1 active model\(s\) will lose all coverage if this key is paused/),
     ).toBeTruthy();
   });
 

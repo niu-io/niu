@@ -15,7 +15,7 @@ export type PlatformCustomerOnboardingInput = {
     owner?: {
         name?: string | null;
         email: string;
-        password: string;
+        password?: string | null;
     } | null;
     trial_credit_nanos?: string | null;
 };

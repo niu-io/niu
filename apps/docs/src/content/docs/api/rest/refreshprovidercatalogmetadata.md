@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/connections/{id}/catalog"
 
 `POST /api/v1/admin/providers/connections/{id}/catalog`
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 Operation: `refreshProviderCatalogMetadata`.
 
@@ -94,6 +94,6 @@ Provider catalog unavailable or invalid.
 
 ## Behavior and supported scope
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 **Supported scope:** implemented

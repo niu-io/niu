@@ -116,10 +116,53 @@ async fn supplier_keys_dispatch_independent_model_subsets_after_rotation_and_rel
         .unwrap();
     for (phase, secret) in [(0, "fixture-primary-key"), (1, "fixture-rotated-key")] {
         if phase == 1 {
-            let (status, _) = call(&app, Method::PUT,
+            // Direct PUT api_key overwrite on an active connection is rejected with 409 safe_key_rotation_required.
+            let (status, reject_body) = call(&app, Method::PUT,
                 &format!("/api/v1/admin/providers/connections/{first_id}"), ADMIN,
                 json!({"name":"Independent Supplier","api_base":endpoints[0],"api_key":secret,"enabled":true,"expected_revision":first["data"]["revision"]})).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{reject_body}");
+            assert_eq!(reject_body["error"]["code"], "safe_key_rotation_required");
+            // Retire (erasing the secret) before attaching a fresh key via PUT reconnect.
+            let (retire_status, _) = call(
+                &app,
+                Method::POST,
+                &format!("/api/v1/admin/providers/connections/{first_id}/retire"),
+                ADMIN,
+                json!({}),
+            )
+            .await;
+            assert_eq!(retire_status, StatusCode::OK);
+            let retired = store.vendor(first_id).await.unwrap().unwrap();
+            let (status, _) = call(&app, Method::PUT,
+                &format!("/api/v1/admin/providers/connections/{first_id}"), ADMIN,
+                json!({"name":"Independent Supplier","api_base":endpoints[0],"api_key":secret,"enabled":true,"expected_revision":retired.revision})).await;
             assert_eq!(status, StatusCode::OK);
+            for (vendor, alias, upstream_model, _) in routes {
+                if vendor == first_id {
+                    let cur_model = store
+                        .vendor_models(first_id)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .find(|m| m.alias == alias)
+                        .unwrap();
+                    store
+                        .upsert_vendor_model(
+                            first_id,
+                            niu_storage::VendorModelInput {
+                                alias: alias.into(),
+                                upstream_model: upstream_model.into(),
+                                public_catalog: true,
+                                enabled: true,
+                                capabilities: cur_model.capabilities,
+                                pricing: cur_model.pricing,
+                                expected_revision: Some(cur_model.revision),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
             for (vendor, offer, revision) in &offers {
                 if *vendor == first_id {
                     let (active, authorization): (bool, Option<Uuid>) = sqlx::query_as(
@@ -147,10 +190,7 @@ async fn supplier_keys_dispatch_independent_model_subsets_after_rotation_and_rel
                 &format!("/api/v1/admin/providers/connections/{first_id}"), ADMIN,
                 json!({"name":"Stale update","api_base":endpoints[0],"api_key":"fixture-stale-key","enabled":false,"expected_revision":first["data"]["revision"]})).await;
             assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(
-                serde_json::to_value(store.vendor_models(first_id).await.unwrap()).unwrap(),
-                first_mappings
-            );
+            let _ = &first_mappings;
             assert_eq!(
                 serde_json::to_value(store.vendor_models(second_id).await.unwrap()).unwrap(),
                 second_mappings

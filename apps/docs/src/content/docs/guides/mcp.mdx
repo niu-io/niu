@@ -70,10 +70,10 @@ Install `@niu-io/mcp` (and optionally `@niu-io/agent-connect` for `niu-login` / 
 npm install --global @niu-io/mcp @niu-io/agent-connect
 ```
 
-Or run on demand with `npx -y @niu-io/mcp` / `npx @niu-io/agent-connect login`. For checksum-pinned offline installation, verify `SHA256SUMS` and `SOURCE_COMMIT` from [Niu v0.4.12](https://github.com/niu-io/niu/releases/tag/v0.4.12) and install the release tarball:
+Or run on demand with `npx -y @niu-io/mcp` / `npx @niu-io/agent-connect login`. For checksum-pinned offline installation, verify `SHA256SUMS` and `SOURCE_COMMIT` from [Niu v0.4.14](https://github.com/niu-io/niu/releases/tag/v0.4.14) and install the release tarball:
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.12/niu-io-mcp-0.4.12.tgz
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.14/niu-io-mcp-0.4.14.tgz
 ```
 
 Use `niu-mcp` as the command in your agent's MCP configuration. It can start from your application's workspace. If the editor does not inherit your shell's PATH, replace the command with the absolute executable path returned by `command -v niu-mcp`; JSON configuration does not expand shell variables or `~`. Do not use a path relative to the Niu repository.
@@ -206,6 +206,7 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 - `create_response` — Calls `POST /v1/responses` (`model`, `input`, optional `instructions`, `max_output_tokens`, `temperature`, `top_p`, `metadata`, `user`) and extracts `output_text`.
 - `create_message` — Calls `POST /v1/messages` (`model`, `max_tokens`, `messages`, optional `system`, `temperature`, `top_p`, `stop_sequences`, `tools`, `tool_choice`).
 - `generate_content` — Calls `POST /v1beta/models/{model}:generateContent` (`model`, `contents`, `generationConfig`, optional `systemInstruction`).
+- `create_systemone` — Calls `POST /v1/systemone` under the `decisions` protocol (`model`, shared `state`, named typed `questions` objects such as `noul`/`choice`/`score`/`box`, optional `assets`, and optional `danger_zone_images` / `danger_zone_long_context` headers; available in the `native_protocols` toolset).
 - `create_embeddings` — Calls `POST /v1/embeddings` (`model`, `input`, optional `encoding_format`, `dimensions`, `user`).
 - `create_image` — Calls `POST /v1/images/generations` (`model`, `prompt`, optional `n`, `size`, `aspect_ratio`, `quality`, `style`, `response_format`, `output_format`, `background`, `output_path`, `include_base64_image`). Supports both OpenRouter chat-image models (bridged transparently) and direct OpenAI-compatible image routes, with optional local file saving via `output_path`.
 
@@ -298,10 +299,10 @@ claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: 
 npm install --global @niu-io/mcp @niu-io/agent-connect
 ```
 
-也可以通过 `npx -y @niu-io/mcp` 或 `npx @niu-io/agent-connect login` 按需运行。如需基于校验和的离线固定版本安装，请先验证来自 [Niu v0.4.12](https://github.com/niu-io/niu/releases/tag/v0.4.12) 的 `SHA256SUMS` 与 `SOURCE_COMMIT`，再安装 GitHub Release 压缩包：
+也可以通过 `npx -y @niu-io/mcp` 或 `npx @niu-io/agent-connect login` 按需运行。如需基于校验和的离线固定版本安装，请先验证来自 [Niu v0.4.14](https://github.com/niu-io/niu/releases/tag/v0.4.14) 的 `SHA256SUMS` 与 `SOURCE_COMMIT`，再安装 GitHub Release 压缩包：
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.12/niu-io-mcp-0.4.12.tgz
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.14/niu-io-mcp-0.4.14.tgz
 ```
 
 在智能体的 MCP 配置中将命令设置为 `niu-mcp`。它可以从你的应用程序工作区直接启动。如果编辑器未继承你终端 Shell 的 `PATH`，请将该命令替换为 `command -v niu-mcp` 返回的可执行文件绝对路径；JSON 配置文件不会展开 Shell 变量或 `~`。请勿使用相对于 Niu 代码仓库的相对路径。
@@ -434,6 +435,7 @@ pnpm --dir sdks/mcp build
 - `create_response` — 调用 `POST /v1/responses`（`model`、`input`，以及可选的 `instructions`、`max_output_tokens`、`temperature`、`top_p`、`metadata`、`user`）并提取 `output_text`。
 - `create_message` — 调用 `POST /v1/messages`（`model`、`max_tokens`、`messages`，以及可选的 `system`、`temperature`、`top_p`、`stop_sequences`、`tools`、`tool_choice`）。
 - `generate_content` — 调用 `POST /v1beta/models/{model}:generateContent`（`model`、`contents`、`generationConfig`，以及可选的 `systemInstruction`）。
+- `create_systemone` — 在 `decisions` 协议下调用 `POST /v1/systemone`（传入 `model`、共享 `state`、由 `noul`/`choice`/`score`/`box` 等类型化对象构成的命名 `questions`，以及可选的 `assets` 与 `danger_zone_images` / `danger_zone_long_context` 头；归属 `native_protocols` 工具集）。
 - `create_embeddings` — 调用 `POST /v1/embeddings`（`model`、`input`，以及可选的 `encoding_format`、`dimensions`、`user`）。
 - `create_image` — 调用 `POST /v1/images/generations`（`model`、`prompt`，以及可选的 `n`、`size`、`aspect_ratio`、`quality`、`style`、`response_format`、`output_format`、`background`、`output_path`、`include_base64_image`），兼容 OpenRouter 对话出图模型（透明桥接）与原生 OpenAI 图像路由，并支持通过 `output_path` 将图像直接落盘。
 

@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { IconCheck, IconChevronDown, IconCopy, IconEye, IconEyeOff, IconSparkles } from '@tabler/icons-react';
+import { IconCheck, IconChevronDown, IconCopy } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -8,13 +8,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { request } from '@/features/providers/api';
+import { blockInputEnterSubmit } from '@/features/retail-pricing/text-diff';
 import { amountToNanos, money } from '@/lib/money';
+import { notifyFundingChanged } from '@/shell/payment-readiness';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { workspaceSlugFromName } from '@/shell/workspace-route';
 import type { CompanyMetadata, NiuAdminClient } from '@niu-io/sdk/admin';
-import { clearPending, readPending, savePending, type PendingCreation } from './pending';
-import { generateStrongPassword, type Company, isPersonalCustomer, customerDisplayName, memberRoleLabel } from './customer-shared';
+import { type Company, isPersonalCustomer, customerDisplayName, memberRoleLabel } from './customer-shared';
 
 const TRIAL_CREDIT_PRESETS = ['5', '10', '20'] as const;
 
@@ -32,8 +32,17 @@ type CreatedCustomerHandoff = {
   workspaceName: string;
   personName: string;
   email: string;
-  password: string;
+  oneTimeLinkUrl: string;
+  oneTimeLinkKind: 'password_setup' | 'member_invite' | 'none';
+  emailSent: boolean;
   trialCreditFormatted: string;
+};
+
+type CreatedInvitationResponse = {
+  invitation: { id: string; recipient_email: string; role: string; expires_at: string };
+  token: string;
+  accept_path: string;
+  delivery: { state: 'not_configured' | 'sent' | 'failed'; email_sent: boolean };
 };
 
 export function CreateCompany({
@@ -64,31 +73,13 @@ export function CreateCompany({
   ) => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
-  const [, setPendingVersion] = useState(0);
   const { currency, ready, error: currencyError } = usePlatformCurrency();
-  const pending = useRef<PendingCreation | null>(readPending('company'));
-  const progressRef = useRef<{
-    company?: CompanyMetadata;
-    workspaceKey?: string;
-    workspaceName?: string;
-    ownerKey?: string;
-    ownerId?: string;
-    passwordSaved?: boolean;
-    grantKey?: string;
-    grantIssued?: boolean;
-  }>({});
-  const [mode, setMode] = useState<CustomerAccountMode>(() =>
-    pending.current ? (pending.current.accountKind === 'personal' ? 'personal' : 'organization') : 'personal',
-  );
-  const [organizationName, setOrganizationName] = useState(() =>
-    pending.current && pending.current.accountKind !== 'personal' ? pending.current.name : '',
-  );
-  const [personName, setPersonName] = useState(() =>
-    pending.current?.accountKind === 'personal' ? pending.current.name : '',
-  );
+  const idempotencyKeyRef = useRef<string | null>(null);
+  const [mode, setMode] = useState<CustomerAccountMode>('personal');
+  const [organizationName, setOrganizationName] = useState('');
+  const [personName, setPersonName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [emailAvailability, setEmailAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [trialAmount, setTrialAmount] = useState('');
   const [targetCompanyId, setTargetCompanyId] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
@@ -118,20 +109,52 @@ export function CreateCompany({
       ? organizationName.trim()
       : personName.trim() || fallbackNameFromEmail(email);
 
-  const wantsLogin = mode !== 'organization' || Boolean(email.trim() || password);
+  const wantsLogin = mode !== 'organization' || Boolean(email.trim());
   const wantsTrialCredit = mode !== 'existing' && Boolean(trialAmount.trim());
-  const oneStepOnboard = mode !== 'organization' || wantsLogin || wantsTrialCredit;
-  const modeLocked =
-    busy || Boolean(progressRef.current.company) || Boolean(progressRef.current.ownerId) || Boolean(pending.current);
+
+  // Debounced pre-submit email availability check for new customers so duplicate
+  // emails are caught immediately before submitting the atomic onboarding transaction.
+  useEffect(() => {
+    if (!open || mode === 'existing') {
+      setEmailAvailability('idle');
+      return;
+    }
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      setEmailAvailability('idle');
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setEmailAvailability('checking');
+    const timer = window.setTimeout(() => {
+      void client
+        .checkCustomerEmailAvailability(normalized, { signal: controller.signal })
+        .then(res => {
+          if (!cancelled && !controller.signal.aborted) {
+            setEmailAvailability(res.data.available ? 'available' : 'taken');
+          }
+        })
+        .catch(() => {
+          if (!cancelled && !controller.signal.aborted) {
+            setEmailAvailability('idle');
+          }
+        });
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [client, email, mode, open]);
 
   function resetDialogState() {
-    progressRef.current = {};
+    idempotencyKeyRef.current = null;
     setMode('personal');
     setOrganizationName('');
     setPersonName('');
     setEmail('');
-    setPassword('');
-    setShowPassword(false);
+    setEmailAvailability('idle');
     setTrialAmount('');
     setTargetCompanyId('');
     setCompanyFilter('');
@@ -148,9 +171,11 @@ export function CreateCompany({
   }
 
   function switchMode(nextMode: CustomerAccountMode) {
-    if (modeLocked) return;
+    if (busy) return;
+    idempotencyKeyRef.current = null;
     setMode(nextMode);
     setError('');
+    setEmailAvailability('idle');
     if (nextMode === 'existing' && !targetCompanyId && existingCompanies.length > 0) {
       const preferred =
         existingCompanies.find(item => !isPersonalCustomer(item)) ?? existingCompanies[0];
@@ -168,44 +193,37 @@ export function CreateCompany({
         setError(uiT('Select an existing organization first.', '请先选择要加入的已有组织。'));
         return;
       }
-      if (!normalizedEmail) {
-        setError(uiT('Enter a login email to create a sign-in account.', '请填写登录邮箱以创建登录账号。'));
+      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        setError(uiT('Enter a valid email address to issue a one-time invitation.', '请填写有效邮箱以生成一次性邀请链接。'));
         return;
       }
-      if (Array.from(password).length < 8) {
-        setError(uiT('Password must be at least 8 characters (or click Generate).', '初始密码至少 8 位（可点击右侧随机生成）。'));
+      if (!token) {
+        setError(uiT('Administrator authentication is required.', '需要管理员凭据。'));
         return;
       }
       const memberDisplayName = personName.trim() || fallbackNameFromEmail(normalizedEmail);
       setBusy(true);
       setError('');
       try {
-        if (!progressRef.current.ownerId) {
-          progressRef.current.ownerKey ??= crypto.randomUUID();
-          const createdMember = await client.createOperatorIdentity(
-            {
-              organization_id: selectedExistingCompany.organization_id,
-              project_id: null,
-              name: memberDisplayName,
-              role: memberRole,
-            },
-            { idempotencyKey: progressRef.current.ownerKey },
-          );
-          if (!createdMember.operator?.id) throw new Error('Could not create customer account.');
-          progressRef.current.ownerId = createdMember.operator.id;
-        }
-        if (!progressRef.current.passwordSaved) {
-          await client.setMemberPassword(progressRef.current.ownerId, {
+        const invited = await request<CreatedInvitationResponse>(
+          token,
+          `/api/v1/organizations/${encodeURIComponent(selectedExistingCompany.organization_id)}/invitations`,
+          'POST',
+          {
             email: normalizedEmail,
-            password,
-            expected_revision: 0,
-          });
-          progressRef.current.passwordSaved = true;
-        }
+            name: memberDisplayName,
+            role: memberRole,
+            project_id: null,
+          },
+        );
         const companyMeta: CompanyMetadata = {
           id: selectedExistingCompany.organization_id,
           name: customerDisplayName(selectedExistingCompany, uiT),
         };
+        const inviteUrl =
+          typeof window !== 'undefined'
+            ? new URL(invited.accept_path, window.location.origin).href
+            : invited.accept_path;
         onCreated(companyMeta, {
           completedSetup: true,
           workspaceCreated: false,
@@ -219,33 +237,42 @@ export function CreateCompany({
           workspaceName: '',
           personName: memberDisplayName,
           email: normalizedEmail,
-          password,
+          oneTimeLinkUrl: inviteUrl,
+          oneTimeLinkKind: 'member_invite',
+          emailSent: invited.delivery?.email_sent === true,
           trialCreditFormatted: '',
         });
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : uiT('Could not create sign-in account.', '无法创建登录账号。'));
+        setError(reason instanceof Error ? reason.message : uiT('Could not create invitation.', '无法创建一次性邀请。'));
       } finally {
         setBusy(false);
       }
       return;
     }
 
-    if (!currency || !effectiveAccountName || (pending.current && effectiveAccountName !== pending.current.name)) return;
+    if (!currency || !effectiveAccountName) return;
     if (wantsLogin) {
-      if (!normalizedEmail) {
-        setError(uiT('Enter a login email to create a sign-in account.', '请填写登录邮箱以创建登录账号。'));
+      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        setError(uiT('Enter a valid owner email address.', '请填写有效的负责人邮箱地址。'));
         return;
       }
-      if (Array.from(password).length < 8) {
-        setError(uiT('Password must be at least 8 characters (or click Generate).', '初始密码至少 8 位（可点击右侧随机生成）。'));
+      if (emailAvailability === 'taken') {
+        setError(
+          uiT(
+            'This email is already registered. Use another email or choose "Join organization" to invite this account.',
+            '该邮箱已被注册。请更换邮箱，或选择「加入已有组织」向该账号发送邀请。',
+          ),
+        );
         return;
       }
     }
-    let grantNanos = '';
+
+    let grantNanos: string | null = null;
     if (wantsTrialCredit) {
       try {
-        grantNanos = amountToNanos(trialAmount.trim());
-        if (BigInt(grantNanos) <= 0n) throw new Error();
+        const parsed = amountToNanos(trialAmount.trim());
+        if (BigInt(parsed) <= 0n) throw new Error();
+        grantNanos = parsed;
       } catch {
         setError(uiT('Enter a valid positive trial credit amount.', '请输入大于 0 的有效试用赠金金额。'));
         return;
@@ -253,128 +280,85 @@ export function CreateCompany({
     }
 
     const accountKind: 'personal' | 'organization' = mode === 'personal' ? 'personal' : 'organization';
-    pending.current ??= { name: effectiveAccountName, key: crypto.randomUUID(), accountKind };
+    const ownerDisplayName =
+      mode === 'personal' ? effectiveAccountName : personName.trim() || fallbackNameFromEmail(normalizedEmail);
+    idempotencyKeyRef.current ??= crypto.randomUUID();
+
     setBusy(true);
     setError('');
     try {
-      let saved = progressRef.current.company;
-      if (!saved) {
-        savePending('company', pending.current);
-        saved = await client.createCompany(
-          { name: pending.current.name, account_kind: accountKind, attach_creator: false },
-          { idempotencyKey: pending.current.key },
-        );
-        if (!saved?.id || !saved.name) throw new Error('Creation could not be confirmed.');
-        clearPending('company');
-        pending.current = null;
-        progressRef.current.company = saved;
+      // Single atomic PostgreSQL transaction: organization + Default workspace +
+      // owner (with one-time self-set-password link, zero plaintext password) + optional trial credit.
+      const res = await client.onboardPlatformCustomer(
+        {
+          name: effectiveAccountName,
+          account_kind: accountKind,
+          create_default_workspace: true,
+          owner: wantsLogin
+            ? {
+                name: ownerDisplayName,
+                email: normalizedEmail,
+                password: null,
+              }
+            : null,
+          trial_credit_nanos: grantNanos,
+        },
+        { idempotencyKey: idempotencyKeyRef.current },
+      );
+      const created = res.data;
+      if (!created?.id || !created.name) {
+        throw new Error('Creation could not be confirmed.');
+      }
+      idempotencyKeyRef.current = null;
+      const companyMeta: CompanyMetadata = { id: created.id, name: created.name };
+      const trialCreditFormatted = created.trial_credit_nanos ? money(created.trial_credit_nanos, created.currency || currency) : '';
+      if (created.trial_credit_nanos) {
+        notifyFundingChanged(created.id);
       }
 
-      if (!oneStepOnboard) {
-        resetDialogState();
-        onCreated(saved, { completedSetup: false, accountKind });
-        return;
-      }
-
-      if (!progressRef.current.workspaceName) {
-        const baseSlug = workspaceSlugFromName(saved.name) || 'workspace';
-        progressRef.current.workspaceKey ??= crypto.randomUUID();
-        try {
-          const ws = await client.createWorkspace(
-            { organization_id: saved.id, name: 'Default', slug: baseSlug },
-            { idempotencyKey: progressRef.current.workspaceKey },
-          );
-          progressRef.current.workspaceName = ws.name;
-        } catch (wsErr) {
-          const status = (wsErr as { status?: number; responseBody?: { error?: { type?: string } } })?.status;
-          const errType = (wsErr as { responseBody?: { error?: { type?: string } } })?.responseBody?.error?.type;
-          if (status === 409 && errType === 'workspace_slug_taken') {
-            const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 6);
-            const fallbackSlug = `${baseSlug.slice(0, 41)}-${suffix}`;
-            const ws = await client.createWorkspace(
-              { organization_id: saved.id, name: 'Default', slug: fallbackSlug },
-              { idempotencyKey: crypto.randomUUID() },
-            );
-            progressRef.current.workspaceName = ws.name;
-          } else {
-            throw wsErr;
-          }
-        }
-      }
-
-      const ownerDisplayName =
-        mode === 'personal' ? saved.name : personName.trim() || fallbackNameFromEmail(normalizedEmail);
-      if (wantsLogin) {
-        if (!progressRef.current.ownerId) {
-          progressRef.current.ownerKey ??= crypto.randomUUID();
-          const ownerRes = await client.createOperatorIdentity(
-            { organization_id: saved.id, project_id: null, name: ownerDisplayName, role: 'owner' },
-            { idempotencyKey: progressRef.current.ownerKey },
-          );
-          if (!ownerRes.operator?.id) throw new Error('Could not create customer owner account.');
-          progressRef.current.ownerId = ownerRes.operator.id;
-        }
-        if (!progressRef.current.passwordSaved) {
-          await client.setMemberPassword(progressRef.current.ownerId, {
-            email: normalizedEmail,
-            password,
-            expected_revision: 0,
-          });
-          progressRef.current.passwordSaved = true;
-        }
-      }
-
-      let trialCreditFormatted = '';
-      if (wantsTrialCredit && grantNanos && token) {
-        if (!progressRef.current.grantIssued) {
-          progressRef.current.grantKey ??= crypto.randomUUID();
-          const grantInput = {
-            amount_nanos: grantNanos,
-            reason: 'Trial credit',
-            application_policy: 'future_only' as const,
-            idempotency_key: progressRef.current.grantKey,
-          };
-          const endpoint = `/api/v1/organizations/${encodeURIComponent(saved.id)}/billing/accounts/${currency}/grants`;
-          await request(token, `${endpoint}/prepare`, 'POST', grantInput);
-          await request(token, endpoint, 'POST', grantInput);
-          progressRef.current.grantIssued = true;
-        }
-        trialCreditFormatted = money(grantNanos, currency);
-      }
-
-      onCreated(saved, {
+      onCreated(companyMeta, {
         completedSetup: true,
-        workspaceCreated: true,
-        ownerName: wantsLogin ? ownerDisplayName : undefined,
-        ownerEmail: wantsLogin ? normalizedEmail : undefined,
+        workspaceCreated: Boolean(created.workspace_id),
+        ownerName: created.owner_name ?? undefined,
+        ownerEmail: created.owner_email ?? undefined,
         accountKind,
       });
 
+      const setupUrl =
+        created.password_setup_path && typeof window !== 'undefined'
+          ? new URL(created.password_setup_path, window.location.origin).href
+          : created.password_setup_path ?? '';
+
       setHandoff({
-        company: saved,
+        company: companyMeta,
         mode,
-        workspaceName: progressRef.current.workspaceName ?? 'Default',
-        personName: wantsLogin ? ownerDisplayName : '',
-        email: normalizedEmail,
-        password,
+        workspaceName: created.workspace_name ?? 'Default',
+        personName: created.owner_name ?? '',
+        email: created.owner_email ?? '',
+        oneTimeLinkUrl: setupUrl,
+        oneTimeLinkKind: setupUrl ? 'password_setup' : 'none',
+        emailSent: created.password_setup_email_sent === true,
         trialCreditFormatted,
       });
     } catch (reason) {
       const status = (reason as { status?: number })?.status;
-      if (!progressRef.current.company) {
-        if (status === 400 || status === 422) {
-          clearPending('company');
-          pending.current = null;
-          setError(reason instanceof Error ? reason.message : 'Check the customer details.');
-        } else {
-          setError('Creation could not be confirmed. Retry uses the same request and cannot create a second customer. You can also close this dialog and refresh the customer list.');
-        }
-      } else {
-        const detail = reason instanceof Error ? reason.message : uiT('Could not finish account setup.', '账号配置未完成。');
+      if (status === 409) {
+        setEmailAvailability('taken');
+        idempotencyKeyRef.current = null;
         setError(
-          uiF(
-            'Customer "{0}" was created, but setup paused: {1} Click retry to continue without duplicating the customer.',
-            [progressRef.current.company.name, detail],
+          uiT(
+            'This email is already registered. No customer, workspace, or member was created.',
+            '该邮箱已被注册。未创建任何客户、工作空间或成员。',
+          ),
+        );
+      } else if (status === 400 || status === 422) {
+        idempotencyKeyRef.current = null;
+        setError(reason instanceof Error ? reason.message : uiT('Check the customer details.', '请核对客户信息。'));
+      } else {
+        setError(
+          uiT(
+            'Creation could not be confirmed. Retrying reuses the same request key and cannot create a duplicate customer.',
+            '未能确认创建结果。点击重试将复用原幂等请求键，不会重复创建客户。',
           ),
         );
       }
@@ -383,12 +367,16 @@ export function CreateCompany({
     }
   }
 
-  const loginUrl = typeof window !== 'undefined' ? new URL('/login', window.location.origin).href : '/login';
   const handoffCopyText = handoff
     ? [
-        `${uiT('Sign-in URL', '登录地址')}: ${loginUrl}`,
         handoff.email ? `${uiT('Email', '邮箱')}: ${handoff.email}` : '',
-        handoff.password ? `${uiT('Password', '密码')}: ${handoff.password}` : '',
+        handoff.oneTimeLinkUrl
+          ? `${
+              handoff.oneTimeLinkKind === 'member_invite'
+                ? uiT('One-time invitation link', '一次性邀请链接')
+                : uiT('One-time password setup link (valid 24 hours)', '一次性自助设密链接（24 小时内有效）')
+            }: ${handoff.oneTimeLinkUrl}`
+          : '',
         handoff.trialCreditFormatted ? `${uiT('Trial credit', '试用赠金')}: ${handoff.trialCreditFormatted}` : '',
       ]
         .filter(Boolean)
@@ -397,14 +385,14 @@ export function CreateCompany({
 
   const canSubmit =
     mode === 'existing'
-      ? Boolean(!busy && selectedExistingCompany && email.trim() && password)
+      ? Boolean(!busy && selectedExistingCompany && email.trim())
       : Boolean(
           !busy &&
             ready &&
             currency &&
             effectiveAccountName &&
-            (mode === 'organization' || (email.trim() && password)) &&
-            !(pending.current && effectiveAccountName !== pending.current.name),
+            (mode === 'organization' || Boolean(email.trim())) &&
+            emailAvailability !== 'taken',
         );
 
   return (
@@ -415,8 +403,16 @@ export function CreateCompany({
             <DialogHeader className="text-left">
               <DialogTitle>{uiT('Customer ready', '客户账号已就绪')}</DialogTitle>
               <DialogDescription>
-                {handoff.email
-                  ? uiT('Send these sign-in credentials directly to the customer.', '直接将以下登录信息发给客户即可开始使用。')
+                {handoff.oneTimeLinkUrl
+                  ? handoff.oneTimeLinkKind === 'member_invite'
+                    ? uiT(
+                        'Share this single-use invitation link with the recipient. No plaintext password was created.',
+                        '请将此一次性邀请链接发送给对方，管理员全程不接触明文密码。',
+                      )
+                    : uiT(
+                        'Share this single-use setup link so the customer sets their own password directly. No plaintext password was created or stored.',
+                        '请将此一次性设密链接发给客户，由其本人设置密码；系统未生成或展示明文密码。',
+                      )
                   : uiT('Customer account and Default workspace are ready.', '客户与默认工作空间已创建完成。')}
               </DialogDescription>
             </DialogHeader>
@@ -442,24 +438,33 @@ export function CreateCompany({
                 </div>
               )}
               {handoff.email && (
-                <>
-                  <div className="border-t border-border/60 pt-2.5 flex items-center justify-between gap-3">
-                    <span className="text-muted-foreground shrink-0">{uiT('Sign-in URL', '登录地址')}</span>
-                    <code className="truncate font-mono text-xs select-all">{loginUrl}</code>
+                <div className="border-t border-border/60 pt-2.5 flex items-center justify-between gap-3">
+                  <span className="text-muted-foreground shrink-0">{uiT('Email', '邮箱')}</span>
+                  <code className="truncate font-mono text-xs select-all">{handoff.email}</code>
+                </div>
+              )}
+              {handoff.oneTimeLinkUrl && (
+                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground text-xs">
+                      {handoff.oneTimeLinkKind === 'member_invite'
+                        ? uiT('One-time invitation link', '一次性邀请链接')
+                        : uiT('One-time password setup link (shown once)', '一次性设密链接（仅展示一次）')}
+                    </span>
+                    {handoff.emailSent && (
+                      <span className="text-xs text-emerald-700 dark:text-emerald-400">
+                        {uiT('Email sent', '已发邮件')}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-muted-foreground shrink-0">{uiT('Email', '邮箱')}</span>
-                    <code className="truncate font-mono text-xs select-all">{handoff.email}</code>
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-muted-foreground shrink-0">{uiT('Password', '密码')}</span>
-                    <code className="break-all font-mono text-xs select-all">{handoff.password}</code>
-                  </div>
-                </>
+                  <code className="block break-all rounded bg-background/80 p-2 font-mono text-xs select-all">
+                    {handoff.oneTimeLinkUrl}
+                  </code>
+                </div>
               )}
             </div>
             <DialogFooter>
-              {handoff.email && (
+              {handoff.oneTimeLinkUrl && (
                 <Button
                   type="button"
                   variant="outline"
@@ -473,7 +478,7 @@ export function CreateCompany({
                   }}
                 >
                   {copiedHandoff ? <IconCheck size={15} aria-hidden="true" /> : <IconCopy size={15} aria-hidden="true" />}
-                  <span>{copiedHandoff ? uiT('Copied', '已复制') : uiT('Copy sign-in details', '复制登录信息')}</span>
+                  <span>{copiedHandoff ? uiT('Copied', '已复制') : uiT('Copy one-time link', '复制一次性链接')}</span>
                 </Button>
               )}
               <Button type="button" onClick={closeDialog}>
@@ -487,13 +492,22 @@ export function CreateCompany({
               <DialogTitle>{uiT('New customer')}</DialogTitle>
               <DialogDescription>
                 {mode === 'personal'
-                  ? uiT('Creates a personal account with a Default workspace so the customer can sign in and create API keys right away.', '创建独立个人账户与默认工作空间，客户登录后即可创建工作空间与 API 密钥。')
+                  ? uiT(
+                      'Creates a personal customer with a Default workspace and a single-use link so the customer sets their own password. Model calls remain blocked until funded or given trial credit.',
+                      '创建个人客户与默认工作空间，并生成一次性设密链接由客户本人设密；入账或发放试用赠金后即可调用模型。',
+                    )
                   : mode === 'existing'
-                    ? uiT('Adds a login account directly to an existing organization without creating a new one.', '直接在已有组织下新增登录账号，无需新建组织。')
-                    : uiT('Creates a new organization and Default workspace. Add an email and password to issue an owner login in one step.', '创建新的组织与默认工作空间；填写邮箱与密码可一步开通负责人登录账号。')}
+                    ? uiT(
+                        'Issues a single-use invitation link to join an existing organization. The recipient sets their own password and uses the organization’s existing funding.',
+                        '向已有组织发放一次性邀请链接，由受邀人本人设密；加入后复用组织现有资金与调用权限。',
+                      )
+                    : uiT(
+                        'Creates an organization and Default workspace. Add an owner email to send a single-use password setup link; model calls start once funded or given trial credit.',
+                        '创建组织与默认工作空间；填写负责人邮箱后会生成一次性设密链接由其本人设密，入账或发放试用赠金后即可调用模型。',
+                      )}
               </DialogDescription>
             </DialogHeader>
-            <form onSubmit={submit} className="space-y-4">
+            <form onSubmit={submit} onKeyDown={blockInputEnterSubmit} className="space-y-4">
               <div className="grid gap-2">
                 <Label>{uiT('Account type', '账号类型')}</Label>
                 <fieldset
@@ -505,7 +519,7 @@ export function CreateCompany({
                     variant="outline"
                     size="sm"
                     aria-pressed={mode === 'personal'}
-                    disabled={modeLocked}
+                    disabled={busy}
                     onClick={() => switchMode('personal')}
                   >
                     {uiT('Personal account', '个人账户')}
@@ -515,7 +529,7 @@ export function CreateCompany({
                     variant="outline"
                     size="sm"
                     aria-pressed={mode === 'organization'}
-                    disabled={modeLocked}
+                    disabled={busy}
                     onClick={() => switchMode('organization')}
                   >
                     {uiT('New organization', '新建组织')}
@@ -526,7 +540,7 @@ export function CreateCompany({
                       variant="outline"
                       size="sm"
                       aria-pressed={mode === 'existing'}
-                      disabled={modeLocked}
+                      disabled={busy}
                       onClick={() => switchMode('existing')}
                     >
                       {uiT('Join organization', '加入已有组织')}
@@ -544,8 +558,8 @@ export function CreateCompany({
                     maxLength={200}
                     placeholder={uiT('e.g. Acme Corp', '例如：Acme Corp')}
                     value={organizationName}
-                    disabled={busy || Boolean(progressRef.current.company)}
-                    onChange={event => setOrganizationName(event.target.value)}
+                    disabled={busy}
+                    onChange={event => { idempotencyKeyRef.current = null; setOrganizationName(event.target.value); setError(''); }}
                   />
                 </div>
               )}
@@ -559,7 +573,7 @@ export function CreateCompany({
                         <Button
                           type="button"
                           variant="outline"
-                          disabled={busy || Boolean(progressRef.current.ownerId)}
+                          disabled={busy}
                           aria-label={uiT('Target organization', '所属组织')}
                           className="justify-between font-normal"
                         >
@@ -606,7 +620,7 @@ export function CreateCompany({
                         <Button
                           type="button"
                           variant="outline"
-                          disabled={busy || Boolean(progressRef.current.ownerId)}
+                          disabled={busy}
                           aria-label={uiT('Member role', '成员角色')}
                           className="justify-between font-normal"
                         >
@@ -631,7 +645,7 @@ export function CreateCompany({
 
               <div className="grid gap-2">
                 <Label htmlFor="customer-login-email">
-                  {mode === 'organization' ? uiT('Owner email (optional)', '负责人邮箱（选填）') : uiT('Login email', '登录邮箱')}
+                  {mode === 'organization' ? uiT('Owner email (optional)', '负责人邮箱（选填）') : uiT('Recipient email', '登录 / 邀请邮箱')}
                 </Label>
                 <Input
                   id="customer-login-email"
@@ -640,10 +654,27 @@ export function CreateCompany({
                   maxLength={254}
                   autoComplete="off"
                   placeholder="name@example.com"
+                  aria-invalid={emailAvailability === 'taken' || undefined}
                   value={email}
-                  disabled={busy || Boolean(progressRef.current.passwordSaved)}
-                  onChange={event => setEmail(event.target.value)}
+                  disabled={busy}
+                  onChange={event => { idempotencyKeyRef.current = null; setEmail(event.target.value); setError(''); }}
                 />
+                {mode !== 'existing' && emailAvailability === 'taken' && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {uiT(
+                      'This email is already registered. Choose another email or switch to "Join organization".',
+                      '该邮箱已被注册。请更换邮箱，或切换为「加入已有组织」。',
+                    )}
+                  </p>
+                )}
+                {mode !== 'existing' && emailAvailability === 'available' && (
+                  <p className="text-xs text-muted-foreground">
+                    {uiT(
+                      'A single-use self-set-password link will be generated so the owner chooses their own password.',
+                      '将自动生成一次性自助设密链接，由客户本人设置密码，管理员无明文密码。',
+                    )}
+                  </p>
+                )}
               </div>
 
               <div className="grid gap-2">
@@ -655,55 +686,9 @@ export function CreateCompany({
                   maxLength={200}
                   placeholder={uiT('Defaults to email prefix', '留空自动取邮箱前缀')}
                   value={personName}
-                  disabled={busy || (mode === 'personal' && Boolean(progressRef.current.company)) || Boolean(progressRef.current.ownerId)}
-                  onChange={event => setPersonName(event.target.value)}
+                  disabled={busy}
+                  onChange={event => { idempotencyKeyRef.current = null; setPersonName(event.target.value); }}
                 />
-              </div>
-
-              <div className="grid gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="customer-login-password">
-                    {mode === 'organization' ? uiT('Initial password (optional)', '初始密码（选填）') : uiT('Initial password', '初始密码')}
-                  </Label>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    disabled={busy || Boolean(progressRef.current.passwordSaved)}
-                    onClick={() => {
-                      setPassword(generateStrongPassword());
-                      setShowPassword(true);
-                    }}
-                  >
-                    <IconSparkles size={13} aria-hidden="true" />
-                    <span>{uiT('Generate', '随机生成')}</span>
-                  </Button>
-                </div>
-                <div className="relative">
-                  <Input
-                    id="customer-login-password"
-                    type={showPassword ? 'text' : 'password'}
-                    required={mode !== 'organization'}
-                    maxLength={256}
-                    autoComplete="new-password"
-                    placeholder={uiT('At least 8 characters', '至少 8 位，可点右上角随机生成')}
-                    className="pr-9 font-mono text-sm"
-                    value={password}
-                    disabled={busy || Boolean(progressRef.current.passwordSaved)}
-                    onChange={event => setPassword(event.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2 text-muted-foreground"
-                    aria-label={showPassword ? uiT('Hide password', '隐藏密码') : uiT('Show password', '显示密码')}
-                    onClick={() => setShowPassword(value => !value)}
-                  >
-                    {showPassword ? <IconEyeOff size={15} aria-hidden="true" /> : <IconEye size={15} aria-hidden="true" />}
-                  </Button>
-                </div>
               </div>
 
               {mode !== 'existing' && token && currency && (() => {
@@ -718,8 +703,8 @@ export function CreateCompany({
                         size="sm"
                         variant="outline"
                         aria-pressed={!trimmedTrial}
-                        disabled={busy || Boolean(progressRef.current.grantIssued)}
-                        onClick={() => setTrialAmount('')}
+                        disabled={busy}
+                        onClick={() => { idempotencyKeyRef.current = null; setTrialAmount(''); }}
                       >
                         {uiT('None', '不发')}
                       </Button>
@@ -730,8 +715,8 @@ export function CreateCompany({
                           size="sm"
                           variant="outline"
                           aria-pressed={trimmedTrial === preset}
-                          disabled={busy || Boolean(progressRef.current.grantIssued)}
-                          onClick={() => setTrialAmount(preset)}
+                          disabled={busy}
+                          onClick={() => { idempotencyKeyRef.current = null; setTrialAmount(preset); }}
                         >
                           {currency === 'USD' ? `$${preset}` : `${preset} ${currency}`}
                         </Button>
@@ -742,8 +727,8 @@ export function CreateCompany({
                         placeholder={uiT('Custom', '自定义')}
                         className={`h-8 w-24 text-sm tabular-nums ${isCustomTrial ? 'border-[var(--choice-active-border)] bg-[var(--choice-active-bg)] dark:bg-[var(--choice-active-bg)] text-[var(--choice-active-fg)] font-semibold' : ''}`}
                         value={trialAmount}
-                        disabled={busy || Boolean(progressRef.current.grantIssued)}
-                        onChange={event => setTrialAmount(event.target.value)}
+                        disabled={busy}
+                        onChange={event => { idempotencyKeyRef.current = null; setTrialAmount(event.target.value); }}
                       />
                     </fieldset>
                   </div>
@@ -758,34 +743,15 @@ export function CreateCompany({
                 </Alert>
               )}
               {error && <Alert variant="destructive"><AlertDescription>{uiT(error)}</AlertDescription></Alert>}
-              {mode !== 'existing' && pending.current && effectiveAccountName !== pending.current.name && (
-                <Alert>
-                  <AlertDescription>
-                    {uiT('The previous request may have succeeded. Check the saved list before starting a new request; otherwise you may create a duplicate.')}{' '}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        clearPending('company');
-                        pending.current = null;
-                        setError('');
-                        setPendingVersion(value => value + 1);
-                      }}
-                    >
-                      {uiT('Start a new request')}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              )}
               <DialogFooter>
                 <Button type="button" variant="outline" disabled={busy} onClick={closeDialog}>{uiT('Close')}</Button>
-                <Button disabled={!canSubmit}>
+                <Button type="submit" disabled={!canSubmit}>
                   {busy
                     ? uiT('Creating…')
-                    : progressRef.current.company || pending.current
+                    : idempotencyKeyRef.current
                       ? uiT('Retry creation')
                       : mode === 'existing'
-                        ? uiT('Add account', '添加账号')
+                        ? uiT('Create invitation', '生成邀请链接')
                         : uiT('Create customer', '创建客户')}
                 </Button>
               </DialogFooter>

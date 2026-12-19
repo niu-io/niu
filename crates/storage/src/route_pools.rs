@@ -162,6 +162,10 @@ pub struct ModelRoutePool {
     pub rules: Vec<RoutePoolRule>,
     #[serde(default)]
     pub default_action: RoutePoolDefaultAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selling_price_ready: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callable_status: Option<String>,
 }
 
 pub fn is_valid_pool_slug(slug: &str) -> bool {
@@ -253,6 +257,85 @@ fn normalize_optional_text(
 }
 
 impl Store {
+    async fn enrich_model_route_pools_readiness(
+        &self,
+        pools: &mut [ModelRoutePool],
+    ) -> Result<(), StoreError> {
+        if pools.is_empty() {
+            return Ok(());
+        }
+        let mut all_aliases: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for pool in pools.iter() {
+            if pool.organization_id.is_none() {
+                all_aliases.insert(pool.alias.clone());
+                for c in &pool.candidates {
+                    if c.enabled {
+                        all_aliases.insert(c.alias.clone());
+                    }
+                }
+            }
+        }
+        let priced_set: std::collections::BTreeSet<String> = if all_aliases.is_empty() {
+            std::collections::BTreeSet::new()
+        } else {
+            let alias_vec: Vec<String> = all_aliases.into_iter().collect();
+            let billing_mode: String = sqlx::query_scalar(
+                "SELECT COALESCE((SELECT billing_mode FROM customer_unit_configuration WHERE singleton), 'currency')",
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            if billing_mode == "credits" {
+                let rows: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT model_alias FROM customer_unit_text_tariffs WHERE model_alias = ANY($1)",
+                )
+                .bind(&alias_vec)
+                .fetch_all(&self.pool)
+                .await?;
+                rows.into_iter().collect()
+            } else {
+                let rows: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT h.model_alias
+                     FROM platform_retail_price_heads h
+                     JOIN platform_currency pc ON pc.singleton AND pc.currency = h.currency
+                     WHERE h.model_alias = ANY($1)
+                       AND h.rate_kind = 'text'
+                       AND h.current_revision IS NOT NULL",
+                )
+                .bind(&alias_vec)
+                .fetch_all(&self.pool)
+                .await?;
+                rows.into_iter().collect()
+            }
+        };
+
+        for pool in pools.iter_mut() {
+            let has_enabled_candidate = pool.candidates.iter().any(|c| c.enabled);
+            let selling_price_ready = if pool.organization_id.is_some() {
+                true
+            } else {
+                match pool.billing_mode {
+                    RoutePoolBillingMode::PoolTariff => priced_set.contains(&pool.alias),
+                    RoutePoolBillingMode::CandidateTariff => pool
+                        .candidates
+                        .iter()
+                        .any(|c| c.enabled && priced_set.contains(&c.alias)),
+                }
+            };
+            let callable_status = if !pool.enabled {
+                "disabled"
+            } else if !has_enabled_candidate {
+                "no_active_candidates"
+            } else if !selling_price_ready {
+                "missing_selling_price"
+            } else {
+                "ready"
+            };
+            pool.selling_price_ready = Some(selling_price_ready);
+            pool.callable_status = Some(callable_status.to_owned());
+        }
+        Ok(())
+    }
+
     pub async fn model_route_pool(
         &self,
         alias: &str,
@@ -262,10 +345,15 @@ impl Store {
                 .bind(alias)
                 .fetch_optional(&self.pool)
                 .await?;
-        value
+        let mut pool: Option<ModelRoutePool> = value
             .map(serde_json::from_value)
             .transpose()
-            .map_err(|_| StoreError::Conflict)
+            .map_err(|_| StoreError::Conflict)?;
+        if let Some(ref mut item) = pool {
+            self.enrich_model_route_pools_readiness(std::slice::from_mut(item))
+                .await?;
+        }
+        Ok(pool)
     }
 
     pub async fn model_route_pool_by_slug(
@@ -277,10 +365,15 @@ impl Store {
                 .bind(slug)
                 .fetch_optional(&self.pool)
                 .await?;
-        value
+        let mut pool: Option<ModelRoutePool> = value
             .map(serde_json::from_value)
             .transpose()
-            .map_err(|_| StoreError::Conflict)
+            .map_err(|_| StoreError::Conflict)?;
+        if let Some(ref mut item) = pool {
+            self.enrich_model_route_pools_readiness(std::slice::from_mut(item))
+                .await?;
+        }
+        Ok(pool)
     }
 
     /// Compatibility model discovery returns every pool, not an arbitrary prefix.
@@ -353,10 +446,12 @@ impl Store {
             }
             (None, Some(_)) => return Err(StoreError::InvalidVendor),
         };
-        values
+        let mut pools: Vec<ModelRoutePool> = values
             .into_iter()
             .map(|value| serde_json::from_value(value).map_err(|_| StoreError::Conflict))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        self.enrich_model_route_pools_readiness(&mut pools).await?;
+        Ok(pools)
     }
 
     pub async fn set_model_route_pool(&self, input: &ModelRoutePool) -> Result<i64, StoreError> {
@@ -628,7 +723,8 @@ impl Store {
         // Check route readiness and upstream pricing for each candidate.
         let route_rows = sqlx::query(
             "SELECT m.alias, m.enabled AS model_enabled, niu_model_has_enabled_vendor(m.alias) AS vendor_enabled, \
-                    (niu_model_has_enabled_vendor(m.alias) AND NOT EXISTS(SELECT 1 FROM vendors cand WHERE cand.enabled AND octet_length(cand.credential_ciphertext) > 0 AND niu_vendor_serves_model(cand.id, m.alias) AND NOT EXISTS(SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id = cand.id AND c.cooldown_until > statement_timestamp()))) AS cooling_down, \
+                    (niu_model_has_enabled_vendor(m.alias) AND NOT EXISTS(SELECT 1 FROM vendors cand WHERE cand.enabled AND octet_length(cand.credential_ciphertext) > 0 AND niu_vendor_serves_model(cand.id, m.alias) AND NOT niu_vendor_cooldown_isolated(cand.id))) AS cooling_down, \
+                    (niu_model_has_enabled_vendor(m.alias) AND NOT niu_model_has_healthy_vendor(m.alias)) AS health_isolated, \
                     CASE WHEN $2::uuid IS NOT NULL THEN TRUE ELSE niu_supplier_model_route_available(m.alias) END AS supplier_available, \
                     COALESCE(r.currency, m.pricing->>'currency') AS upstream_currency, \
                     COALESCE(r.prompt_rate, (m.pricing->>'cash_prompt_rate')::bigint) AS upstream_prompt_rate, \
@@ -652,6 +748,7 @@ impl Store {
                     row.get::<bool, _>("model_enabled"),
                     row.get::<bool, _>("vendor_enabled"),
                     row.get::<bool, _>("cooling_down"),
+                    row.get::<bool, _>("health_isolated"),
                     row.get::<bool, _>("supplier_available"),
                     row.get::<Option<String>, _>("upstream_currency"),
                     row.get::<Option<i64>, _>("upstream_prompt_rate"),
@@ -671,12 +768,12 @@ impl Store {
                     ROUND(AVG(t.total_ms::numeric) FILTER (WHERE t.complete))::bigint AS avg_latency_ms, \
                     percentile_disc(0.95) WITHIN GROUP (ORDER BY t.total_ms) FILTER (WHERE t.complete)::bigint AS p95_latency_ms, \
                     COALESCE(SUM(cc.amount_nanos), 0)::bigint AS customer_revenue_nanos, \
-                    COALESCE(SUM(COALESCE(pe.amount_nanos, ce.cash_nanos)), 0)::bigint AS upstream_cost_nanos \
+                    COALESCE(SUM(COALESCE(pe.effective_amount_nanos, ce.cash_nanos)), 0)::bigint AS upstream_cost_nanos \
              FROM managed_attempt_routes mar \
              JOIN attempts a ON a.id = mar.attempt_id \
              LEFT JOIN request_timings t ON t.attempt_id = a.id \
              LEFT JOIN customer_charges cc ON cc.attempt_id = a.id \
-             LEFT JOIN provider_earnings pe ON pe.attempt_id = a.id \
+             LEFT JOIN provider_effective_payables pe ON pe.attempt_id = a.id \
              LEFT JOIN cost_entries ce ON ce.attempt_id = a.id \
              WHERE mar.pool_alias = $1 \
                AND a.created_at >= statement_timestamp() - make_interval(days => $2) \
@@ -762,6 +859,7 @@ impl Store {
                 model_enabled,
                 vendor_enabled,
                 cooling_down,
+                health_isolated,
                 supplier_available,
                 upstream_currency,
                 upstream_prompt_rate,
@@ -769,9 +867,13 @@ impl Store {
             ) = route_info_by_alias
                 .get(&c.alias)
                 .cloned()
-                .unwrap_or((false, false, false, false, None, None, None));
-            let ready =
-                c.enabled && model_enabled && vendor_enabled && !cooling_down && supplier_available;
+                .unwrap_or((false, false, false, false, false, None, None, None));
+            let ready = c.enabled
+                && model_enabled
+                && vendor_enabled
+                && !cooling_down
+                && !health_isolated
+                && supplier_available;
 
             if winning_tier && !ready {
                 findings.push(json!({

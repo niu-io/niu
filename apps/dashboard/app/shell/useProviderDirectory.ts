@@ -65,9 +65,14 @@ export function useProviderDirectory(
       nextParts[index] = encodeURIComponent(provider.slug);
     }
     if (nextParts[1] === 'admin' && nextParts[2] === 'providers' && nextParts.length >= 5) {
-      if (nextParts[4] === 'settlements') {
+      const seg = nextParts[4];
+      if (seg === 'settlements' || seg === 'consumption' || seg === 'analytics') {
         nextParts[4] = 'usage';
-      } else if (nextParts[4] !== 'usage') {
+      } else if (seg === 'offers' || seg === 'pricing' || seg === 'terms') {
+        nextParts[4] = 'models';
+      } else if (seg === 'connections' || seg === 'api-keys' || seg === 'configuration') {
+        nextParts[4] = 'keys';
+      } else if (!['usage', 'models', 'keys', 'settings'].includes(seg)) {
         nextParts.splice(4);
       }
     }

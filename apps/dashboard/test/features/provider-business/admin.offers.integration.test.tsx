@@ -116,7 +116,7 @@ describe("installation Provider commercial offer lifecycle", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Record payment" }));
     const dialog = within(screen.getByRole("dialog"));
-    await dialog.findByText("Unpaid earnings included: 42");
+    await dialog.findByText("Amount to record (42 earnings through cutoff)");
     await user.type(dialog.getByLabelText("External payment reference"), "October payout");
     await user.click(dialog.getByRole("button", { name: "Record confirmed payment" }));
     await act(async () => { await router.navigate('/admin/providers/another-supplier/settlements'); });
@@ -221,9 +221,11 @@ it('records every unpaid earning through a cutoff without request checkboxes', a
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', {name:'Record payment'}));
   const dialog = within(screen.getByRole('dialog'));
-  await dialog.findByText('Unpaid earnings included: 42');
-  expect(dialog.getByText('$5.00', {selector:'strong'})).toBeTruthy();
-  expect(dialog.getByText('No unpaid earnings remain in USD.')).toBeTruthy();
+  await dialog.findByText('Amount to record (42 earnings through cutoff)');
+  expect(dialog.getByText('Current unpaid (USD)')).toBeTruthy();
+  expect(dialog.getByText('Estimated remaining unpaid after recording')).toBeTruthy();
+  expect(dialog.getAllByText('$5.00').length).toBeGreaterThan(0);
+  expect(dialog.getByText('$0.00 (all unpaid USD earnings through cutoff settled)')).toBeTruthy();
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.queryByText(/1,000/)).toBeNull();
   expect(dialog.getByLabelText('Earnings through')).toBeTruthy();
@@ -255,7 +257,7 @@ it('retries a failed settlement preview without enabling a financial action', as
   await screen.findByText('Preview unavailable');
   expect(screen.getByRole('button', {name:'Record confirmed payment'}).hasAttribute('disabled')).toBe(true);
   await user.click(screen.getByRole('button', {name:'Retry preview'}));
-  await screen.findByText('Unpaid earnings included: 42');
+  await screen.findByText('Amount to record (42 earnings through cutoff)');
   expect(screen.getByRole('button', {name:'Record confirmed payment'}).hasAttribute('disabled')).toBe(false);
   expect(reads).toBe(2);
 });
@@ -281,11 +283,11 @@ it('switches currency without conversion and reports the unpaid balance left aft
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', {name:'Record payment'}));
   const dialog = within(screen.getByRole('dialog'));
-  await dialog.findByText('Unpaid earnings included: 42');
+  await dialog.findByText('Amount to record (42 earnings through cutoff)');
   await user.click(dialog.getByLabelText('Currency'));
   await user.click(screen.getByRole('menuitemradio', {name:/EUR/}));
-  await dialog.findByText('Unpaid earnings included: 7');
-  expect(dialog.getByText('€2.00 remains unpaid in EUR across 2 earnings.')).toBeTruthy();
+  await dialog.findByText('Amount to record (7 earnings through cutoff)');
+  expect(dialog.getByText('€2.00 (2 later earnings)')).toBeTruthy();
   expect(previews.at(-1)).toContain('currency=EUR');
 });
 
@@ -305,7 +307,7 @@ it('locks the currency, cutoff and reference after an ambiguous settlement write
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', {name:'Record payment'}));
   const dialog = within(screen.getByRole('dialog'));
-  await dialog.findByText('Unpaid earnings included: 42');
+  await dialog.findByText('Amount to record (42 earnings through cutoff)');
   await user.type(dialog.getByLabelText('External payment reference'), 'Confirmed transfer');
   await user.click(dialog.getByRole('button', {name:'Record confirmed payment'}));
   await screen.findByText('Connection lost');
@@ -334,15 +336,14 @@ it.each(['overflow', 'wrong-currency', 'negative-count'])('refuses a malformed %
   expect(screen.getByRole('button', {name:'Record confirmed payment'}).hasAttribute('disabled')).toBe(true);
 });
 
-it('shows no settlement form when no unpaid balance exists', async () => {
+it('disables recording payment when no unpaid balance exists', async () => {
   setup('1000000000', false, false, 'settlements', null, undefined, false, 'resale', [
     {currency:'USD', earned_nanos:'5000000000', unpaid_nanos:'0', paid_nanos:'5000000000'},
   ]);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', {name:'Record payment'}));
-  await screen.findByText('No unpaid earnings are available to settle.');
-  expect(screen.queryByLabelText('Earnings through')).toBeNull();
-  expect(screen.getByRole('button', {name:'Record confirmed payment'}).hasAttribute('disabled')).toBe(true);
+  const button = await screen.findByRole('button', {name:'Record payment'});
+  expect(button.hasAttribute('disabled')).toBe(true);
+  expect(button.getAttribute('title')).toBe('No unpaid balance to record');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('aborts a settlement preview when its dialog closes and ignores the late result', async () => {

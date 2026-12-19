@@ -4978,6 +4978,253 @@ pub async fn reverse_purchase(
     Ok(Json(json!({"data": data})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefundReceiptInput {
+    #[serde(default)]
+    external_channel: Option<String>,
+    external_reference: String,
+    #[serde(default)]
+    note: Option<String>,
+    expected_revision: String,
+    idempotency_key: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnfreezeFailedRefundInput {
+    reason: String,
+    expected_revision: String,
+    idempotency_key: Uuid,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/receipt",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "submitCustomerUnitPurchaseRefundReceipt",
+///     "summary": "Submit an external refund voucher reference for pending verification",
+///     "description": "Platform administration required. Submits an external refund voucher reference for a cash-backed Credits purchase reversal, transitioning strictly to receipt_submitted_pending_verification. Manual operator input can never confirm an external refund (confirmed_external_refund requires cryptographic payment-channel refund verification matching merchant, original transaction, unique refund id, currency, and exact refund amount). Simulated and zero-cash-backing purchases, pending/unknown reversals, and terminal states are rejected with 409.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "organization",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "name": "order",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "name": "reversal",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["external_reference", "expected_revision", "idempotency_key"],
+///             "properties": {
+///               "external_channel": { "type": ["string", "null"], "maxLength": 80 },
+///               "external_reference": { "type": "string", "minLength": 1, "maxLength": 200 },
+///               "note": { "type": ["string", "null"], "maxLength": 500 },
+///               "expected_revision": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+///               "idempotency_key": { "type": "string", "format": "uuid" }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Purchase reversal updated to receipt_submitted_pending_verification",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": ["id", "external_refund_status", "external_refund_revision"],
+///                   "properties": {
+///                     "id": { "type": "string", "format": "uuid" },
+///                     "external_refund_status": { "type": "string" },
+///                     "external_refund_revision": { "type": "string" },
+///                     "external_refund_channel": { "type": ["string", "null"] },
+///                     "external_refund_reference": { "type": ["string", "null"] }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid voucher fields" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Platform administration required" },
+///       "404": { "description": "Purchase reversal not found" },
+///       "409": { "description": "Stale revision, already pending/terminal, duplicate reference, simulated purchase, or conflicting idempotency reuse" }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+pub async fn record_purchase_refund_receipt(
+    State(state): State<AppState>,
+    Path((organization, order, reversal)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(input): Json<RefundReceiptInput>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = state.authorize_platform_headers(&headers).await?;
+    let expected_revision = exact_integer(&input.expected_revision)?;
+    let data = state
+        .store
+        .submit_customer_unit_purchase_refund_receipt(
+            organization,
+            order,
+            reversal,
+            niu_storage::CustomerUnitRefundReceiptInput {
+                external_channel: input.external_channel.as_deref(),
+                external_reference: &input.external_reference,
+                note: input.note.as_deref(),
+                expected_revision,
+                idempotency_key: input.idempotency_key,
+            },
+            actor(auth),
+        )
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({"data": data})))
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/unfreeze",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "unfreezeFailedCustomerUnitPurchaseRefund",
+///     "summary": "Unfreeze original purchase ranges after a verified external refund failure",
+///     "description": "Platform administration required. Releases frozen purchase lot ranges back to the customer's original cash-backed purchase lot ONLY when the reversal holds a verified external_refund_failed proof from the payment channel. Transitions irreversibly to external_refund_failed_unfrozen while preserving original reversal and failure audit records.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "organization",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "name": "order",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "name": "reversal",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "format": "uuid" }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["reason", "expected_revision", "idempotency_key"],
+///             "properties": {
+///               "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+///               "expected_revision": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+///               "idempotency_key": { "type": "string", "format": "uuid" }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Purchase reversal unfrozen and original lot ranges restored",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": ["id", "external_refund_status", "external_refund_revision"],
+///                   "properties": {
+///                     "id": { "type": "string", "format": "uuid" },
+///                     "external_refund_status": { "type": "string" },
+///                     "external_refund_revision": { "type": "string" },
+///                     "external_refund_unfrozen": { "type": "boolean" }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid reason or revision" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Platform administration required" },
+///       "404": { "description": "Purchase reversal not found" },
+///       "409": { "description": "Reversal is not in verified external_refund_failed state, stale revision, or conflicting idempotency reuse" }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+pub async fn unfreeze_failed_purchase_refund(
+    State(state): State<AppState>,
+    Path((organization, order, reversal)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(input): Json<UnfreezeFailedRefundInput>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = state.authorize_platform_headers(&headers).await?;
+    let expected_revision = exact_integer(&input.expected_revision)?;
+    let data = state
+        .store
+        .unfreeze_failed_customer_unit_purchase_refund(
+            organization,
+            order,
+            reversal,
+            niu_storage::UnfreezeFailedPurchaseRefundInput {
+                reason: &input.reason,
+                expected_revision,
+                idempotency_key: input.idempotency_key,
+            },
+            actor(auth),
+        )
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({"data": data})))
+}
+
 /// ```openapi
 /// {
 ///   "path": "/api/v1/workspaces/{workspace}/keys/{key}/units/limit",

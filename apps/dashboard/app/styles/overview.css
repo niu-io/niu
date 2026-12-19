@@ -53,7 +53,7 @@
 .gateway-request-table { width: 100%; min-width: 980px; border-collapse: separate; border-spacing: 0; text-align: left; }
 .gateway-request-table.is-compact { min-width: 680px; }
 .gateway-request-table th, .gateway-request-table td { padding: 13px 14px; border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent); color: var(--muted-foreground); font-size: 14px; line-height: 1.45; white-space: nowrap; vertical-align: middle; }
-.gateway-request-table thead th { position: sticky; top: 0; z-index: 1; color: var(--muted-foreground); background: var(--background); font-size: 12px; font-weight: 600; }
+.gateway-request-table thead th { position: sticky; top: 0; z-index: 1; color: var(--muted-foreground); background: var(--card); font-size: 12px; font-weight: 600; }
 .gateway-request-table tbody th { color: var(--foreground); font-weight: 500; text-align: left; }
 .gateway-request-table tbody th > span { display: block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .gateway-request-table tbody th > small { display: block; margin-top: 3px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }

@@ -163,14 +163,23 @@ export default function WorkspaceSpendingLimits({token, organization: _organizat
       if (!controller.signal.aborted) { setEditing(null); setSaved(true); setReload(value => value + 1); }
     } catch (reason) {
       if (!controller.signal.aborted) {
-        const stale = reason instanceof VendorRequestError && reason.status === 409;
+        const belowUsed =
+          reason instanceof VendorRequestError &&
+          (reason.errorType === 'spending_limit_below_committed' || reason.status === 402);
+        const stale = !belowUsed && reason instanceof VendorRequestError && reason.status === 409;
         const unconfirmed = writeMayHaveCommitted(reason);
         // A read started before this failure cannot confirm the write outcome.
         if (stale || unconfirmed) readGeneration.current += 1;
         setReloadRequired(stale || unconfirmed);
-        setSaveError(stale ? 'The limit or reserved spending changed. Reload before editing again.'
-          : unconfirmed ? 'Could not confirm the saved spending limit. Reload limits before editing again.'
-          : 'Could not save the spending limit. Check your access and current spending, then try again.');
+        setSaveError(
+          belowUsed
+            ? 'The limit must cover current charges and reserved requests.'
+            : stale
+              ? 'The limit or reserved spending changed. Reload before editing again.'
+              : unconfirmed
+                ? 'Could not confirm the saved spending limit. Reload limits before editing again.'
+                : 'Could not save the spending limit. Check your access and current spending, then try again.',
+        );
       }
     } finally { if (!controller.signal.aborted) setSaving(false); }
   }

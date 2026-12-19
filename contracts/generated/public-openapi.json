@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Gateway API",
-    "version": "0.4.13",
+    "version": "0.4.14",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session or explicit delegated workspace capability stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` field names refer to workspaces.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units;\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -33,7 +33,7 @@
     },
     {
       "name": "Structured decisions",
-      "description": "Explicit System 1 decisions validated against a closed caller schema. Separate from Chat generation and Auto path selection."
+      "description": "Explicit System 1 decisions and native TypeSafe System One structured judgments. Separate from Chat generation and Auto path selection."
     },
     {
       "name": "Responses",
@@ -10345,6 +10345,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet."
           }
         ],
         "responses": {
@@ -10544,9 +10553,6 @@
           "401": {
             "description": "Authentication required"
           },
-          "402": {
-            "description": "Limit is below existing workspace commitment"
-          },
           "403": {
             "description": "Insufficient role permissions"
           },
@@ -10554,7 +10560,7 @@
             "description": "Workspace unavailable in the authorized scope"
           },
           "409": {
-            "description": "Revision conflict or unavailable currency account"
+            "description": "Limit is below existing workspace commitment, revision conflict, or unavailable currency account"
           },
           "422": {
             "description": "JSON input shape is invalid"
@@ -17980,6 +17986,85 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace}/status": {
+      "put": {
+        "operationId": "setWorkspaceStatus",
+        "summary": "Suspend or reactivate an individual workspace without affecting sibling workspaces",
+        "description": "Platform administrators and organization owners/administrators (ManageOperators) may suspend or reactivate a single workspace. Suspension immediately blocks new inference dispatches and delegated agent usage for this workspace while allowing in-flight attempts to settle, keeping read-only history intact, and leaving sibling workspaces in the same organization completely unaffected. Responses carry Cache-Control: no-store.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 81
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "active"
+                ],
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace status and in-flight settlement counts."
+          },
+          "400": {
+            "description": "Invalid reason."
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Insufficient permission to manage workspace lifecycle."
+          },
+          "404": {
+            "description": "Workspace not found or outside authorized scope."
+          }
+        },
+        "tags": [
+          "Companies and workspaces"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
           "scope": "workspace"
         }
       }
@@ -27302,6 +27387,75 @@
         }
       }
     },
+    "/api/v1/organizations/{organization}/billing/bank": {
+      "get": {
+        "operationId": "getCustomerBankPaymentDetails",
+        "summary": "Read customer-scoped bank transfer instructions with organization memo",
+        "description": "Authorized billing reader for the organization required. Returns null when bank transfer details are not configured.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organization",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer bank transfer instructions or null",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CustomerBankPaymentDetails"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Organization unavailable in authorized scope"
+          }
+        },
+        "tags": [
+          "Customer payments"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "organization"
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "getHealth",
@@ -28275,6 +28429,206 @@
             "description": "The decision call exceeded timeout_ms; the call may have incurred charges or remain unresolved"
           }
         },
+        "tags": [
+          "Structured decisions"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "inference",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/v1/systemone": {
+      "post": {
+        "operationId": "createSystemOne",
+        "summary": "Create a System One structured judgment response",
+        "description": "Native TypeSafe / Jev System One structured-judgment endpoint. Evaluates one or more named typed questions (`noul`, `choice`, `score`, `box`, or future native upstream question objects) against a shared `state` payload in a single upstream call so shared input tokens are billed once. Enforces workspace model and `pool/` authorization under the `decisions` protocol so structured payloads are never dispatched to ordinary chat sources. Obeys the Gateway Pass-Through Charter: every dispatched upstream response (including HTTP 451 region blocks and 2xx bodies with partial or missing usage metadata) is returned faithfully with its original status, unmodified body, and safe headers while missing billing evidence is marked for reconciliation rather than confiscating the result.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "TypeSafe-Danger-Zone-Images",
+            "in": "header",
+            "required": false,
+            "description": "Optional native TypeSafe opt-in header forwarded verbatim to enable image asset evaluation when supported by the upstream model.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "TypeSafe-Danger-Zone-Long-Context",
+            "in": "header",
+            "required": false,
+            "description": "Optional native TypeSafe opt-in header forwarded verbatim to allow extended context windows when supported by the upstream model.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "state",
+                  "questions"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Public model name or authorized `pool/<alias>` enabled for the `decisions` protocol (for example `typesafe/jev-1.14`)."
+                  },
+                  "state": {
+                    "description": "Shared input state evaluated across all questions (string, JSON object, or JSON array).",
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "array",
+                        "items": {}
+                      }
+                    ]
+                  },
+                  "questions": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "description": "Named map of typed question objects (`type`: `noul`, `choice`, `score`, `box`, or native upstream extension).",
+                    "additionalProperties": {
+                      "type": "object",
+                      "required": [
+                        "type"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string"
+                        },
+                        "instructions": {
+                          "type": "string"
+                        },
+                        "criteria": {
+                          "description": "For `choice`, a non-empty option map (1-255 entries). For `score`, a non-empty rubric array (1-10 levels)."
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "assets": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "description": "Optional named asset map keyed by placeholder referenced inside `state`.",
+                    "additionalProperties": true
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Faithful upstream System One structured judgment response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "answers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string"
+                          },
+                          "answer": {},
+                          "confidence": {
+                            "type": "number"
+                          },
+                          "reasoning": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "prompt_tokens": {
+                          "type": "integer"
+                        },
+                        "completion_tokens": {
+                          "type": "integer"
+                        },
+                        "total_tokens": {
+                          "type": "integer"
+                        },
+                        "input_tokens": {
+                          "type": "integer"
+                        },
+                        "output_tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid System One request payload or unsupported streaming flag"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "402": {
+            "description": "Insufficient balance, credit limit, or Credits units"
+          },
+          "403": {
+            "description": "Model, workspace, or decisions protocol not authorized"
+          },
+          "404": {
+            "description": "Model or pool not found"
+          },
+          "429": {
+            "description": "Rate limit or concurrency limit reached"
+          },
+          "451": {
+            "description": "Upstream region/legal restriction passed through verbatim"
+          },
+          "502": {
+            "description": "Upstream transport error before response"
+          },
+          "503": {
+            "description": "No qualified decisions upstream available"
+          }
+        },
+        "x-niu-implementation": "implemented",
         "tags": [
           "Structured decisions"
         ],
@@ -41936,8 +42290,13 @@
         "required": [
           "currency",
           "limit_nanos",
+          "monthly_limit_nanos",
+          "monthly_timezone",
+          "monthly_period_start",
+          "monthly_resets_at",
           "revision",
-          "committed_nanos"
+          "committed_nanos",
+          "monthly_committed_nanos"
         ],
         "properties": {
           "currency": {
@@ -41950,7 +42309,27 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative spending cap as an exact nonnegative decimal integer, or null."
+          },
+          "monthly_limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Calendar-month spending cap as an exact nonnegative decimal integer, or null."
+          },
+          "monthly_timezone": {
+            "type": "string",
+            "description": "IANA timezone used for monthly reset boundaries (defaults to UTC)."
+          },
+          "monthly_period_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "monthly_resets_at": {
+            "type": "string",
+            "format": "date-time"
           },
           "revision": {
             "type": [
@@ -41963,21 +42342,34 @@
           "committed_nanos": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative committed usage as an exact nonnegative decimal integer."
+          },
+          "monthly_committed_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Current calendar month committed usage as an exact nonnegative decimal integer."
           }
         }
       },
       "WorkspaceSpendingInput": {
         "type": "object",
         "required": [
-          "limit_nanos",
           "expected_revision"
         ],
         "properties": {
           "limit_nanos": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Optional cumulative cap as an exact nonnegative decimal integer."
+          },
+          "monthly_limit_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional monthly cap as an exact nonnegative decimal integer."
+          },
+          "monthly_timezone": {
+            "type": "string",
+            "description": "Optional IANA timezone for monthly reset boundaries."
           },
           "expected_revision": {
             "type": "string",
@@ -41993,6 +42385,8 @@
           "currency",
           "revision",
           "limit_nanos",
+          "monthly_limit_nanos",
+          "monthly_timezone",
           "recorded_at",
           "source",
           "actor_kind",
@@ -42008,9 +42402,23 @@
             "description": "Exact nonnegative decimal integer, within signed 64-bit range."
           },
           "limit_nanos": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative cap at this revision, or null."
+          },
+          "monthly_limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Monthly cap at this revision, or null."
+          },
+          "monthly_timezone": {
+            "type": "string"
           },
           "recorded_at": {
             "type": [
@@ -43238,6 +43646,34 @@
           }
         }
       },
+      "CustomerBankPaymentDetails": {
+        "type": "object",
+        "required": [
+          "beneficiary",
+          "bank",
+          "account",
+          "currency",
+          "memo"
+        ],
+        "properties": {
+          "beneficiary": {
+            "type": "string"
+          },
+          "bank": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "memo": {
+            "type": "string"
+          }
+        }
+      },
       "WorkspaceCustomerModelPrice": {
         "type": "object",
         "additionalProperties": false,
@@ -43279,12 +43715,33 @@
             "type": "string",
             "pattern": "^[0-9]+$"
           },
+          "prompt_per_million": {
+            "type": "string",
+            "description": "Human-readable decimal price per million input tokens."
+          },
+          "completion_per_million": {
+            "type": "string",
+            "description": "Human-readable decimal price per million output tokens."
+          },
           "cached_prompt_rate": {
             "type": [
               "string",
               "null"
             ],
-            "pattern": "^[0-9]+$"
+            "pattern": "^[0-9]+$",
+            "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+          },
+          "cached_prompt_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+          },
+          "cached_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ],
+            "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
           },
           "reasoning_completion_rate": {
             "type": [
@@ -43292,7 +43749,19 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+          },
+          "reasoning_completion_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+          },
+          "reasoning_completion_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_completion"
+            ],
+            "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
           },
           "cache_write_prompt_rate": {
             "type": [
@@ -43300,7 +43769,27 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+          },
+          "cache_write_prompt_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+          },
+          "cache_write_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ],
+            "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+          },
+          "minimum_charge": {
+            "type": "string",
+            "description": "Human-readable decimal minimum charge per completed request."
+          },
+          "request_fee": {
+            "type": "string",
+            "description": "Human-readable decimal fixed fee per completed request."
           },
           "context_tiers": {
             "type": "array",
@@ -43352,10 +43841,46 @@
                   ],
                   "pattern": "^[0-9]+$",
                   "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+                },
+                "prompt_per_million": {
+                  "type": "string"
+                },
+                "completion_per_million": {
+                  "type": "string"
+                },
+                "cached_prompt_per_million": {
+                  "type": "string"
+                },
+                "cached_prompt_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_prompt"
+                  ]
+                },
+                "cache_write_prompt_per_million": {
+                  "type": "string"
+                },
+                "cache_write_prompt_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_prompt"
+                  ]
+                },
+                "reasoning_completion_per_million": {
+                  "type": "string"
+                },
+                "reasoning_completion_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_completion"
+                  ]
                 }
               }
             },
-            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
           },
           "pricing_source": {
             "type": "string",
