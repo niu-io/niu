@@ -5,7 +5,7 @@ import { providerPathSegment } from '@/shell/provider-route';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useDashboardContext } from '@/shell/dashboard-context';
-import { providerAvailability, type ProviderSetup } from './provider-setup';
+import { providerAvailability, replacementHref, type ProviderSetup } from './provider-setup';
 import ProviderMark from './components/ProviderMark';
 import { identifyProvider } from '@/lib/providers';
 import { matchesProviderPresetQuery, providerPreset, type ProviderPreset } from './provider-presets';
@@ -25,7 +25,7 @@ import { providerLogoPresets, providerLogoIsMonochrome } from './provider-logos'
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
 import { prefetchRouteIntent } from '@/shell/prefetch';
-import { prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, type OnboardProviderCredentialResult, type ProviderAdapter } from './api';
+import { cachedGet, type ProviderConnection, prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, type OnboardProviderCredentialResult, type ProviderAdapter } from './api';
 
 type ProviderSummary = ProviderSetup & { id: string; slug?: string; name: string; logo_url?: string; api_keys?: number; models?: number; members?: number };
 const PROVIDERS_PATH = '/api/v1/admin/providers';
@@ -60,6 +60,28 @@ export default function ProviderList() {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const lastRevision = useRef(0);
+  const [replacements, setReplacements] = useState<Map<string, string[]> | null>(new Map());
+  useEffect(() => {
+    setReplacements(new Map());
+    if (!token) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void cachedGet<{ data: ProviderConnection[] }>(token, '/api/v1/admin/providers/connections', {signal, force:true})
+      .then(({data}) => {
+        if (signal.aborted) return;
+        const pending = new Map<string, string[]>();
+        for (const connection of data) {
+          const id = (connection.provider ?? connection.supplier)?.id;
+          if (!id || !connection.rotation_pending || connection.owner_funded || connection.access_scope === 'personal') continue;
+          const labels = pending.get(id) ?? [];
+          labels.push(connection.identity?.short_label ?? '');
+          pending.set(id, labels);
+        }
+        setReplacements(pending);
+      })
+      .catch(() => {if (!signal.aborted) setReplacements(null);});
+    return () => controller.abort();
+  }, [token, revision]);
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([]);
   const [presetError, setPresetError] = useState('');
   const [presetsLoading, setPresetsLoading] = useState(true);
@@ -73,9 +95,14 @@ export default function ProviderList() {
   const [customAdapter, setCustomAdapter] = useState<ProviderAdapter>('openai');
   const [customApiBase, setCustomApiBase] = useState('');
   const { probeCurrency, capLabel, capNanos, resetBudget, connectionBudget, reviewFirst, reviewNotice } = useProbeBudget(customApiBase);
+  const [profileOnly, setProfileOnly] = useState(false);
+  function resetConsent() {
+    setCustomProbeAuthorized(false);
+    setCustomPublishAtCost(false);
+  }
   const [customApiKey, setCustomApiKey] = useState('');
-  const [customProbeAuthorized, setCustomProbeAuthorized] = useState(true);
-  const [customPublishAtCost, setCustomPublishAtCost] = useState(true);
+  const [customProbeAuthorized, setCustomProbeAuthorized] = useState(false);
+  const [customPublishAtCost, setCustomPublishAtCost] = useState(false);
   const [description, setDescription] = useState('');
   const [website, setWebsite] = useState('');
   const [logo, setLogo] = useState('');
@@ -142,7 +169,7 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
-    resetBudget(); setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
+    resetBudget(); resetConsent(); setProfileOnly(false);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
 
@@ -152,7 +179,8 @@ export default function ProviderList() {
     event.preventDefault(); if (busy || (dialog === 'delete' && deletionBlocked)) return;
     setBusy(true); setError('');
     try {
-      if (dialog === 'add' && customApiBase.trim() && customApiKey.trim()) {
+      if (dialog === 'add' && !profileOnly) {
+        if (!customApiBase.trim() || !customApiKey.trim()) return;
         const authorized = !reviewFirst && customProbeAuthorized;
         const autoPublish = authorized && customPublishAtCost;
         const onboarded = await request<{ data: OnboardProviderCredentialResult }>(
@@ -208,6 +236,7 @@ export default function ProviderList() {
     } catch (reason) {
       if (dialog === 'add' && writeMayHaveCommitted(reason)) {
         setDialog('');
+        setCustomApiKey('');
         setError('Provider creation could not be confirmed. Refresh the list before adding another Provider; the previous request may have saved it.');
       } else {
         setError(
@@ -288,12 +317,23 @@ export default function ProviderList() {
             type="search"
             value={presetQuery}
             onChange={event => setPresetQuery(event.target.value)}
-            placeholder={uiT('Search providers (Google, DeepSeek, TypeSafe, OpenRouter)…', '搜索供应商（Google、DeepSeek、TypeSafe、OpenRouter）…')}
+            placeholder={uiT('Provider or model name', '输入供应商或模型名称')}
             aria-label={uiT('Search Providers', '搜索供应商')}
-            className="w-full max-w-md"
+            className="min-w-0 flex-1 basis-48"
           />
+          <Button asChild variant="outline">
+            <Link to={`/admin/routing?${new URLSearchParams({q:presetQuery.trim()})}`}>
+              {presetQuery.trim() ? uiT('Search models', '用此名称查模型') : uiT('Find a model', '按模型找渠道')}
+            </Link>
+          </Button>
         </div>
 
+        {!replacements && !error && (
+          <p role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+            {uiT('Could not check pending key replacements.', '暂时无法核对换钥进度。')}
+            <Button variant="outline" size="sm" onClick={() => setRevision(value=>value+1)}>{uiT('Retry')}</Button>
+          </p>
+        )}
         {error && !dialog && (
           <p role="alert" className="flex items-center gap-2 text-sm text-destructive">
             <span>{uiT(error)}</span>
@@ -316,7 +356,7 @@ export default function ProviderList() {
                   {uiT('Show disconnected providers','显示已断开的供应商')} ({disconnected.length})
                 </Label>}
                 {filteredConfigured.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">{uiT('No connected providers match your search.', '没有匹配的已接入供应商。')}</p>
+                  <p className="text-sm text-muted-foreground">{uiT('No provider by that name. Use Search models to look up a model ID.', '没有同名供应商。若输入的是型号，请点“用此名称查模型”。')}</p>
                 ) : (
                   <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Configured Providers')}>
                     {filteredConfigured.map(provider => {
@@ -325,7 +365,9 @@ export default function ProviderList() {
                         prefetchRouteIntent('providers');
                         if (token) prefetchGet(token, `/api/v1/admin/providers/${encodeURIComponent(provider.id)}`);
                       };
+                      const waiting = replacements?.get(provider.id) ?? [];
                       const activeCount = provider.ready_offers ?? 0;
+                      const blockedCount = provider.isolated_offers ?? 0;
                       const detailHref = '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
                       return (
                         <li key={provider.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-3.5">
@@ -349,20 +391,31 @@ export default function ProviderList() {
                               </Link>
                               <p className="text-xs text-muted-foreground">
                                 {availability.usable
-                                  ? activeCount === 1
-                                    ? uiT('1 connected model', '1 个模型已连通')
-                                    : uiT(`${activeCount} connected models`, `${activeCount} 个模型已连通`)
+                                  ? uiT(`${activeCount} connected`, `${activeCount} 个模型已连通`)
                                   : availability.isolated
                                     ? (provider.isolated_offers ?? 0) === 1
                                       ? uiT('1 enabled model isolated by upstream errors; awaiting verification.', '1 个已启用模型因上游异常被隔离，待验证恢复。')
                                       : uiF('{0} enabled models isolated by upstream errors; awaiting verification.', [provider.isolated_offers ?? 0])
                                     : uiT(availability.detail)}
+                                {availability.usable && blockedCount > 0 && (
+                                  <Link className="ml-2 inline-block text-amber-800 underline underline-offset-4 dark:text-amber-300" to={`${detailHref}/models?status=review`}>
+                                    {uiT(`${blockedCount} isolated`, `${blockedCount} 个上游受阻`)}
+                                  </Link>
+                                )}
                               </p>
+                              {waiting.length > 0 && provider.slug && (
+                                <Link className="inline-block text-sm font-medium text-amber-800 underline underline-offset-4 dark:text-amber-300"
+                                  to={replacementHref(provider.slug, waiting.length === 1 ? waiting[0] : null)}>
+                                  {waiting.length === 1
+                                    ? uiT(`Review replacement · ${waiting[0] || 'API'}`, `查看待处理的换钥 · ${waiting[0] || 'API'}`)
+                                    : uiT(`Review ${waiting.length} key replacements`, `查看 ${waiting.length} 项待处理的换钥`)}
+                                </Link>
+                              )}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <Badge variant={availability.isolated ? 'destructive' : availability.usable ? 'secondary' : 'outline'}>
-                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
+                              {blockedCount && availability.usable ? uiT('Partially available', '部分可用') : availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
                             </Badge>
                             <Button
                               asChild={availability.section !== 'refresh'}
@@ -406,12 +459,17 @@ export default function ProviderList() {
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem asChild>
-                                  <Link to={detailHref} onMouseEnter={warmProvider} onFocus={warmProvider}>
-                                    {uiT('Configure', '配置供应商')}
+                                  <Link to={`${detailHref}/keys`} onMouseEnter={warmProvider} onFocus={warmProvider}>
+                                    {uiT('Keys and health', '密钥与健康')}
                                   </Link>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem asChild>
-                                  <Link to={detailHref + '/usage'} onMouseEnter={warmProvider} onFocus={warmProvider}>
+                                  <Link to={`${detailHref}/settings`}>
+                                    {uiT('Provider settings', '供应商设置')}
+                                  </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem asChild>
+                                  <Link to={`${detailHref}/usage`} onMouseEnter={warmProvider} onFocus={warmProvider}>
                                     {uiT('Usage & Billing', '用量与结算')}
                                   </Link>
                                 </DropdownMenuItem>
@@ -479,7 +537,7 @@ export default function ProviderList() {
         )}
       </div>
 
-      <Dialog open={Boolean(dialog)} onOpenChange={nextOpen => { if (!nextOpen && !busy) setDialog(''); }}>
+      <Dialog open={Boolean(dialog)} onOpenChange={nextOpen => { if (!nextOpen && !busy) { setCustomApiKey(''); setDialog(''); } }}>
         <DialogContent
           className="niu-modal max-h-[calc(100dvh-2rem)] overflow-y-auto"
           onCloseAutoFocus={event => {
@@ -496,7 +554,9 @@ export default function ProviderList() {
                 ? deletionBlocked
                   ? uiT('This Provider has API keys or models and cannot be deleted. Audit history is retained.')
                   : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')
-                : uiT(
+                : profileOnly
+                  ? uiT('Save a provider profile now and connect an API key later.', '先保存供应商资料，之后再添加密钥。')
+                  : uiT(
                     'Enter the endpoint and API key. The host name is used by default.',
                     '填写接口地址和 API 密钥即可接入，默认使用主机名。',
                   )}
@@ -505,25 +565,15 @@ export default function ProviderList() {
           <form onSubmit={event => void save(event)} className="space-y-5">
             {dialog !== 'delete' && (
               <fieldset disabled={busy} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="supplier-name">{uiT('Provider name (optional)','供应商名称（可选）')}</Label>
-                  <Input
-                    id="supplier-name"
-                    maxLength={100}
-                    required={!customApiKey.trim()}
-                    value={name}
-                    onChange={event => setName(event.target.value)}
-                    placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
-                  />
-                </div>
+                {!profileOnly && <>
                 <div className="space-y-2">
                   <Label htmlFor="custom-provider-base">{uiT('API base URL', 'API 接口地址')}</Label>
                   <Input
-                    id="custom-provider-base" autoFocus
+                    id="custom-provider-base" autoFocus required
                     type="url"
                     maxLength={2048}
                     value={customApiBase}
-                    onChange={event => { setCustomApiBase(event.target.value); resetBudget(); }}
+                    onChange={event => { setCustomApiBase(event.target.value); resetBudget(); resetConsent(); }}
                     placeholder="https://api.example.com/v1"
                   />
                 </div>
@@ -537,7 +587,7 @@ export default function ProviderList() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start">
-                      <DropdownMenuRadioGroup value={customAdapter} onValueChange={val => setCustomAdapter(val as ProviderAdapter)}>
+                      <DropdownMenuRadioGroup value={customAdapter} onValueChange={val => { setCustomAdapter(val as ProviderAdapter); resetConsent(); }}>
                         {(['openai', 'anthropic', 'gemini', 'openrouter', 'ark'] as const).map(adapter => (
                           <DropdownMenuRadioItem key={adapter} value={adapter}>{uiT(providerAdapterApiLabels[adapter])}</DropdownMenuRadioItem>
                         ))}
@@ -548,23 +598,21 @@ export default function ProviderList() {
                 <div className="space-y-2">
                   <Label htmlFor="custom-provider-key">{uiT('Provider API key', '供应商 API 密钥')}</Label>
                   <Input
-                    id="custom-provider-key"
+                    id="custom-provider-key" required
                     type="password"
                     autoComplete="new-password"
                     maxLength={8192}
                     value={customApiKey}
-                    onChange={event => setCustomApiKey(event.target.value)}
+                    onChange={event => { setCustomApiKey(event.target.value); resetConsent(); }}
                     placeholder={uiT('Paste your API key', '粘贴您的 API 密钥')}
                   />
                 </div>
-                {customApiBase.trim() && !customApiKey.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the key to connect, or clear the endpoint to save only the provider name.', '填写 API 密钥即可接入。只保存供应商名称时，请清空接口地址。')}</p>}
-                {customApiKey.trim() && !customApiBase.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the API base URL to connect.', '请填写 API 接口地址。')}</p>}
+                {!customProbeAuthorized && !reviewFirst && <p className="text-sm text-muted-foreground">
+                  {uiT('Check models and prices for free. Select a model before testing or publishing.', '接入后先免费查询模型和报价。你可以选定型号后再试通或发布。')}
+                </p>}
                 {customApiBase.trim() && customApiKey.trim() && (
-                  <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border/70 p-3 text-sm">
-                    {reviewFirst ? <>
-                      <p>{reviewNotice}</p>
-                      {connectionBudget(busy, false)}
-                    </> : <>
+                  <div className="space-y-2.5 border-y py-3 text-sm">
+                    {reviewFirst ? <p>{reviewNotice}</p> : <>
                     <div className="flex items-start gap-2.5">
                       <Checkbox
                         id="custom-probe-auth"
@@ -579,8 +627,8 @@ export default function ProviderList() {
                       />
                       <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs leading-snug">
                         {uiT(
-                          `Platform pays verification cost, up to ${capLabel} this run.`,
-                          `由平台支付验证费用，本次最多 ${capLabel}。`,
+                          `Automatically test eligible models on this key. Platform pays up to ${capLabel} in total.`,
+                          `从这把密钥下自动选择已核价模型试通，平台合计最多支付 ${capLabel}。`,
                         )}
                       </Label>
                     </div>
@@ -605,7 +653,19 @@ export default function ProviderList() {
                     </>}
                   </div>
                 )}
-                <details>
+                </>}
+                <div className="space-y-2">
+                  <Label htmlFor="supplier-name">{profileOnly ? uiT('Provider name','供应商名称') : uiT('Provider name (optional)','供应商名称（可选）')}</Label>
+                  <Input
+                    id="supplier-name"
+                    maxLength={100}
+                    required={profileOnly}
+                    value={name}
+                    onChange={event => setName(event.target.value)}
+                    placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
+                  />
+                </div>
+                {profileOnly && <details>
                   <summary className="cursor-pointer text-sm text-muted-foreground">{uiT('Optional profile details', '可选品牌资料')}</summary>
                   <div className="mt-3 space-y-4">
                     <div className="space-y-2"><Label htmlFor="provider-create-website">{uiT('Website (optional)')}</Label><Input id="provider-create-website" type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" /></div>
@@ -625,15 +685,24 @@ export default function ProviderList() {
                       <p id="provider-create-logo-help" className="text-sm text-muted-foreground">{uiT('Choose a preset or enter a public image URL. Leave empty to use the default logo.')}</p>
                     </div>
                   </div>
-                </details>
+                </details>}
+                {(!customApiBase && !customApiKey || profileOnly) && <Label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={profileOnly} onCheckedChange={value => {
+                    setProfileOnly(value === true);
+                    resetConsent();
+                    setCustomApiKey('');
+                    setError('');
+                  }} />
+                  {uiT('Save a profile without connecting', '仅保存资料，暂不接入')}
+                </Label>}
               </fieldset>
             )}
             {error && <p role="alert" className="text-destructive">{error}</p>}
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => setDialog('')}>{uiT('Cancel')}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => { setDialog(''); setCustomApiKey(''); }}>{uiT('Cancel')}</Button>
               <Button
                 variant={dialog === 'delete' ? 'destructive' : 'default'}
-                disabled={busy || (dialog === 'delete' ? deletionBlocked : customApiKey.trim() ? !customApiBase.trim() : !name.trim() || Boolean(customApiBase.trim()))}
+                disabled={busy || (dialog === 'delete' ? deletionBlocked : profileOnly ? !name.trim() : !customApiKey.trim() || !customApiBase.trim())}
               >
                 {busy
                   ? dialog === 'delete'
@@ -641,9 +710,9 @@ export default function ProviderList() {
                     : uiT('Adding…')
                   : dialog === 'delete'
                     ? uiT('Delete Provider')
-                    : customApiBase.trim() && customApiKey.trim()
-                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect and review prices','接入并核价') : customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect Provider', '接入供应商')
-                      : uiT('Add Provider')}
+                    : !profileOnly
+                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect and check prices','接入并查价') : customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect and verify', '接入并试通')
+                      : uiT('Save profile', '保存资料')}
               </Button>
             </DialogFooter>
           </form>

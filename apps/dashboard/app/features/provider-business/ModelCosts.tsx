@@ -1,3 +1,4 @@
+import { fetchAllStandardTextPrices } from '@/features/retail-pricing/api';
 import { Check, ChevronDown } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -7,18 +8,18 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
-import { isolationReason, publishedRoute } from '@/features/providers/model-inventory';
+import { isolationReason, publishedModelId, publishedRoute, providerOffers, awaitingInitialPrice } from '@/features/providers/model-inventory';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
+import { extractUpstreamStandardPrices, requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
 import { AddChannelModels, ExtraMeterNotice, PublicQuote, RequestQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useSearchParams, useNavigate, useLocation } from 'react-router';
 import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
-import type { ProviderOffer } from '@niu-io/sdk/admin';
+import type { ProviderOffer, ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import {
   request,
   VendorRequestError,
@@ -45,25 +46,7 @@ import { usePlatformCurrency } from '@/shell/platform-currency';
 import { money } from '@/lib/money';
 import { invalidateForMutation } from '@/lib/query-cache';
 
-const fields = [
-  'prompt_rate',
-  'completion_rate',
-  'cached_prompt_rate',
-  'cache_write_prompt_rate',
-  'reasoning_completion_rate',
-] as const;
-type Field = (typeof fields)[number];
-function meterLabel(k: Field, t: (en: string, zh: string) => string) {
-  const labels: Record<Field, string> = {
-    prompt_rate: t('Input', '输入'),
-    completion_rate: t('Output', '输出'),
-    cached_prompt_rate: t('Cache read', '缓存读取'),
-    cache_write_prompt_rate: t('Cache write', '缓存写入'),
-    reasoning_completion_rate: t('Reasoning', '推理输出'),
-  };
-  return Object.hasOwn(labels, k) ? labels[k] : t('Unknown billing item', '未识别的计费项');
-}
-type Rates = Partial<Record<Field, string | null>> & { minimum_input_tokens?: string };
+import { fields, type Field, type Rates, meterLabel, RateDifference, decimal } from './RateDifference';
 type Quote = Pick<AdapterModelPrice, 'rates' | 'unsupported_dimensions'> & Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & {
   settlement_quote?: { currency: string; rate: string };
   purchase_request_fee_nanos?: number | string;
@@ -88,7 +71,7 @@ type Candidate = {
   key_last4?: string;
   model_alias: string;
   upstream_model: string;
-  selling_price?: Rates & { currency: string; request_fee_nanos?: string };
+  selling_price?: Rates & { currency: string; request_fee_nanos?: string; context_tiers?: Rates[] };
   probe_status: string;
   pricing_status: string;
   callable_ready: boolean;
@@ -111,6 +94,8 @@ type Agreement = {
   terms_json: { term_kind: string }[];
 };
 type Row = {
+  callableId?: string;
+  referenceOnly?: ProviderCatalogModel;
   model: Candidate;
   alsoDiscovered?: Row[];
   sharedOwner?: { label: string; upstream: string; published: boolean };
@@ -125,12 +110,6 @@ const exact = (raw: string) => {
   const n = BigInt(a) * 1000000000n + BigInt(b.padEnd(9, '0'));
   return n <= 9223372036854775807n ? n.toString() : null;
 };
-function decimal(n: string) {
-  return (
-    (BigInt(n) / 1000000000n).toString() +
-    `.${(BigInt(n) % 1000000000n).toString().padStart(9, '0')}`.replace(/0+$/, '').replace(/\.$/, '')
-  );
-}
 function quotedForReview(row: Row) {
   return (!row.sharedOwner || row.sharedOwner.published) && !row.model.callable_ready && !row.offer && row.model.vendor_enabled && !row.model.operator_disabled &&
     !row.model.health_isolated && schedule(row).length > 0;
@@ -160,39 +139,12 @@ function quoteFromPreview(list: NonNullable<ProviderCatalogModel['public_text_pr
   };
 }
 
-// Compare whole-request bands at every threshold in either schedule.
-// A missing optional meter does not establish a zero reference rate.
 function CostDifference({ costs, model, currency }: { costs: Rates[]; model: Candidate; currency?: string | null }) {
-  const { t } = useLocale();
   const reference = model.pricing_details?.openrouter;
   if (!reference || !currency || reference.currency !== currency || !costs.length) return null;
   const other = schedule({ model: { ...model, pricing_status: 'verified_official', pricing_details: reference } });
-  if (!other.length) return null;
-  const from = (band: Rates) => Number(band.minimum_input_tokens ?? 0);
-  const starts = [...new Set([...costs, ...other].map(from))].sort((a,b) => a-b);
-  const at = (bands: Rates[], start: number) => bands.reduce((last, band) =>
-    from(band) <= start && from(band) >= from(last) ? band : last);
-  const lines = starts.flatMap((start, i) => {
-    const actual = at(costs, start);
-    const ref = at(other, start);
-    const values = fields.flatMap(k => {
-      const amount = actual[k], base = ref[k];
-      if (amount == null || base == null || !/^\d+$/.test(amount) || !/^\d+$/.test(base)) return [];
-      const delta = BigInt(amount) - BigInt(base);
-      return delta > 0n ? [`${meterLabel(k,t)} +${decimal(delta.toString())}`] : [];
-    });
-    if (!values.length) return [];
-    const end = starts[i+1];
-    return [<span key={start} className="block">
-      {starts.length > 1 && <>{end ? `${start}–${end-1}` : `≥ ${start}`} {t('tokens','Token')} · </>}
-      {values.join(' · ')}
-    </span>];
-  });
-  if (!lines.length) return null;
-  return <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-    {t('Cost exceeds the OpenRouter reference', '采购成本高于 OpenRouter 参考价')} · {currency} / {t('1M tokens','百万 Token')}
-    {lines}
-  </p>;
+  return <RateDifference costs={costs} other={other} currency={currency}
+    skipWrite={!!reference.source_rules?.write_ceiling || !!model.pricing_details?.source_rules?.write_ceiling} />;
 }
 
 function EditCost({
@@ -208,13 +160,43 @@ function EditCost({
   token: string;
   providerId: string;
   onClose: () => void;
-  onSaved: (jobId?: string) => void;
+  onSaved: (jobId?: string, pausedRevision?: string) => void;
 }) {
   const { t } = useLocale();
   const { currency: platform } = usePlatformCurrency();
   const { model: m, offer } = row;
   const current = schedule(row);
-  const published = m.pricing_details?.public_reference;
+  const [listedPrice, setListedPrice] = useState<Quote | null>();
+  const published = m.pricing_details?.public_reference ?? listedPrice;
+  // Only request a catalogue when the administrator opens a price without
+  // a saved basis. A different vendor's reference cannot price this channel.
+  const needsBasis = !!offer && !m.pricing_details?.public_reference && !m.pricing_details?.agreement_reference &&
+    !m.pricing_details?.agreement_id && m.vendor_enabled && !m.paused_at;
+  useEffect(() => {
+    if (!needsBasis) return;
+    const controller = new AbortController();
+    async function loadList() {
+      const result = await request<{data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence}>(
+        token, `${api}/connections/${encodeURIComponent(m.vendor_id)}/catalog`, 'GET', undefined, controller.signal);
+      const direct = result.data.find(item=>item.id===m.upstream_model)?.public_text_price;
+      if (direct?.bands.length && !direct.write_ceiling) return quoteFromPreview(direct);
+      const evidence = result.pricing;
+      if (evidence?.source !== 'https://openrouter.ai/api/v1/models' || evidence.basis !== 'advertised') return null;
+      const price = evidence.prices.find(p=>p.model===m.upstream_model);
+      if (!price || (Array.isArray(price.source_rules) && price.source_rules.length) || price.rates.some(r=>!!r.condition)) return null;
+      const item = extractUpstreamStandardPrices({data:{source:evidence.source, prices:[price]}}).get(m.upstream_model);
+      if (!item) return null;
+      return {
+        currency:item.currency, source_rules:{source:evidence.source},
+        prompt_rate_per_1m_nanos:item.inputPer1MNanos, completion_rate_per_1m_nanos:item.outputPer1MNanos,
+        cached_prompt_rate_per_1m_nanos:item.cachedInputPer1MNanos ?? undefined,
+        cache_write_prompt_rate_per_1m_nanos:item.cacheWriteInputPer1MNanos ?? undefined,
+        reasoning_completion_rate_per_1m_nanos:item.reasoningOutputPer1MNanos ?? undefined,
+      };
+    }
+    void loadList().catch(()=>null).then(value=>{if (!controller.signal.aborted) setListedPrice(value);});
+    return ()=>controller.abort();
+  },[token,needsBasis,m.vendor_id,m.upstream_model]);
   const agreed =
     m.pricing_details?.agreement_reference ?? (m.pricing_details?.agreement_id ? m.pricing_details : null);
   const baseline = published && published.currency === offer?.currency ? published : agreed;
@@ -225,6 +207,7 @@ function EditCost({
   const comparable =
     !!offer &&
     baseline?.currency === offer.currency &&
+    (BigInt(offer.purchase_request_fee_nanos ?? '0') === 0n || baseline.purchase_request_fee_nanos != null) &&
     quoted.length === current.length &&
     current.every(
       (r, i) =>
@@ -252,28 +235,29 @@ function EditCost({
   const supported =
     (currency === 'USD' || currency === 'CNY') && (inputCurrency === 'USD' || inputCurrency === 'CNY');
   const newQuote = !editing && fixedSource && !!published && !agreed && !missing.length;
-  const [mode, setMode] = useState<'discount' | 'detail'>(editing || newQuote ? 'discount' : 'detail');
+  const [mode, setMode] = useState<'discount' | 'detail'>(comparable || newQuote ? 'discount' : 'detail');
   const [percent, setPercent] = useState(newQuote ? '100' : '');
-  const [detailDraft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
+  const [draft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
     editing || fixedSource || missing.length > 0
       ? current.map((r) => ({
           rowKey: r.minimum_input_tokens ?? 'base',
+          minimum_input_tokens: r.minimum_input_tokens,
           ...Object.fromEntries(fields.map((k) => [k, r[k] != null ? decimal(r[k]) : null])),
         }))
       : [{ rowKey: 'base', prompt_rate: '', completion_rate: '' }],
   );
-  const draft: typeof detailDraft = mode === 'discount' && newQuote
-    ? current.map(r => ({
-        rowKey: r.minimum_input_tokens ?? 'base',
-        ...Object.fromEntries(fields.map(k => [k, r[k] != null ? decimal(r[k]) : null])),
-      }))
-    : detailDraft;
+  const [exceptions, setExceptions] = useState<Set<string>>(() => new Set());
+  function keepException(key: string) {
+    setExceptions(keys => new Set(keys).add(key));
+    setConfirmed(false);
+    setError('');
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [id] = useState(() => crypto.randomUUID());
   const [start] = useState(() => new Date().toISOString());
   const bps = /^\d{1,3}(\.\d{1,2})?$/.test(percent) ? Math.round(Number(percent) * 100) : -1;
-  const sourceFee = mode === 'discount'
+  const sourceFee = mode === 'discount' && !exceptions.has('fee')
     ? bps >= 0 && bps <= 10000 ? ((BigInt(referenceFee) * BigInt(bps) + 9999n) / 10000n).toString() : null
     : exact(feeDraft);
   const fee = sourceFee == null ? null : (BigInt(sourceFee) * fx + 999999999n) / 1000000000n;
@@ -283,7 +267,7 @@ function EditCost({
     for (const k of fields) {
       const n = original[i]?.[k];
       result[k] =
-        mode === 'discount'
+        mode === 'discount' && !exceptions.has(i + k)
           ? n != null && bps >= 0 && bps <= 10000
             ? ((BigInt(n) * BigInt(bps) + 9999n) / 10000n).toString()
             : null
@@ -293,6 +277,23 @@ function EditCost({
     }
     return result;
   });
+  // Copy source units before conversion. A later discount changes only untouched meters.
+  function changeMode(next: 'discount' | 'detail') {
+    if (next === mode) return;
+    if (next === 'detail' && bps >= 0 && bps <= 10000) {
+      setDraft(draft.map((row, i) => ({
+        ...row,
+        ...Object.fromEntries(fields.map(k => {
+          const value = sourceRates[i][k];
+          return [k, exceptions.has(i + k) || value == null ? row[k] : decimal(value)];
+        })),
+      })));
+      if (!exceptions.has('fee') && sourceFee != null) setFeeDraft(decimal(sourceFee));
+    }
+    setConfirmed(false);
+    setError('');
+    setMode(next);
+  }
   const rates = sourceRates.map((band) => {
     const result = { ...band };
     for (const k of fields) {
@@ -301,6 +302,12 @@ function EditCost({
     }
     return result;
   });
+  const increased = editing ? fields.filter(field=>rates.some((band,i)=>{
+    const before = current[i]?.[field];
+    const after = band[field];
+    return before != null && after != null && BigInt(after) > BigInt(before);
+  })).map(field=>meterLabel(field,t)) : [];
+  if (editing && fee != null && fee > BigInt(currentFee)) increased.push(t('Request fee', '请求费'));
   const overflow = rates.some((r) => fields.some((k) => r[k] != null && BigInt(r[k]) > 1000000000000000n));
   const ordered = rates.every(
     (band, i) =>
@@ -308,7 +315,58 @@ function EditCost({
       (/^[1-9]\d{0,14}$/.test(band.minimum_input_tokens ?? '') &&
         Number(band.minimum_input_tokens) > Number(rates[i - 1].minimum_input_tokens ?? 0)),
   );
+  const [sale, setSale] = useState(m.selling_price);
+  const [checkingSale, setCheckingSale] = useState(!m.selling_price);
+  const [saleError, setSaleError] = useState(false);
+  const [saleRefresh, setSaleRefresh] = useState(0);
+  const returningFromPricing = useRef(false);
+  useEffect(() => {
+    function refreshOnReturn() {
+      if (!returningFromPricing.current) return;
+      returningFromPricing.current = false;
+      setSaleRefresh(n=>n+1);
+    }
+    window.addEventListener('focus', refreshOnReturn);
+    return () => window.removeEventListener('focus', refreshOnReturn);
+  }, []);
+  useEffect(() => {
+    if (m.selling_price && !saleRefresh) return;
+    const controller = new AbortController();
+    setCheckingSale(true);
+    setSaleError(false);
+    fetchAllStandardTextPrices(token, controller.signal).then(prices => {
+      if (controller.signal.aborted) return;
+      const item = prices.get(m.model_alias);
+      if (item?.schedule.kind === 'text') setSale({ ...item.schedule, currency: item.currency });
+      else if (saleRefresh) setSaleError(true);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSaleError(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setCheckingSale(false);
+    });
+    return () => controller.abort();
+  }, [token, m.model_alias, m.selling_price, saleRefresh]);
+  const aboveSale: string[] = [];
+  if (sale && sale.currency === currency && ordered && rates.length && (!converting || fx > 0n)) {
+    const selling = [sale, ...(sale.context_tiers ?? [])];
+    const threshold = (band: Rates) => Number(band.minimum_input_tokens ?? 0);
+    const starts = [...new Set([...rates, ...selling].map(threshold))].sort((a,b)=>a-b);
+    for (const start of starts) {
+      const at = (bands: Rates[]) => bands.reduce((previous, band) => threshold(band) <= start ? band : previous);
+      const cost = at(rates);
+      const price = at(selling);
+      for (const k of fields) {
+        if (cost[k] == null || price[k] == null || BigInt(cost[k]) <= BigInt(price[k])) continue;
+        const label = meterLabel(k,t);
+        aboveSale.push(starts.length === 1 ? label : t(`${label} at ${start} tokens`, `${start} Token 档的${label}`));
+      }
+    }
+  }
+  if (sale && sale.currency === currency && fee != null && fee > BigInt(sale.request_fee_nanos ?? '0')) {
+    aboveSale.push(t('Request fee','请求费'));
+  }
   const valid =
+    !checkingSale && !aboveSale.length && (mode !== 'discount' || (bps >= 0 && bps <= 10000)) &&
     ordered && fee != null && fee <= 1000000000000000n &&
     !!currency &&
     !overflow &&
@@ -318,27 +376,12 @@ function EditCost({
     rates.every((r, i) => fields.every((k) => draft[i][k] == null || r[k] != null));
   async function save(publishAtCost = false) {
     if (!valid || busy || fee == null || (publishAtCost && row.sharedOwner)) return;
-    const sale = m.selling_price;
-    if (
-      sale &&
-      sale.currency === currency &&
-      (fee > BigInt(sale.request_fee_nanos ?? '0') ||
-        fields.some((k) => sale[k] != null && rates[0][k] != null && BigInt(rates[0][k]) > BigInt(sale[k])))
-    ) {
-      setError(
-        t(
-          'Cost exceeds the standard selling price. Check the rates before saving.',
-          '采购成本高于标准售价，请核对单价后再保存。',
-        ),
-      );
-      return;
-    }
     setBusy(true);
     setError('');
     try {
       const [base, ...tiers] = rates;
       if (editing) {
-        await request(token, `${api}/${providerId}/offers`, 'POST', {
+        const posted = await request<{data:{revision:string}}>(token, `${api}/${providerId}/offers`, 'POST', {
           model_alias: m.model_alias,
           currency,
           ...base,
@@ -347,6 +390,10 @@ function EditCost({
           expected_revision: offer.revision,
           activate: offer.active,
         });
+        if (!offer.active) {
+          onSaved(undefined, posted.data.revision);
+          return;
+        }
       } else {
         const terms = [
           'input_tokens',
@@ -445,6 +492,7 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        {row.referenceOnly && <PublicQuote model={row.referenceOnly} imported />}
         {offer && !offer.active && (
           <p className="text-sm text-muted-foreground">
             {t('Saving keeps this price paused. Review the updated rates before enabling it.', '保存后报价仍停用。请核对新报价，再确认启用。')}
@@ -456,7 +504,14 @@ function EditCost({
             {t('Review public price', '查看公开报价')}
           </a>
         )}
-        {!currency && <PricingCurrencyNotice />}
+        {!currency ? (
+          <>
+            <PricingCurrencyNotice />
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose}>{t('Back to models','返回模型列表')}</Button>
+            </DialogFooter>
+          </>
+        ) : <>
         {editing && settlement && settlement.currency !== currency && (
           <p className="text-xs text-muted-foreground">
             {t('Original agreed rate', '原约定汇率')} · 1 {settlement.currency} = {settlement.rate} {currency}
@@ -489,6 +544,7 @@ function EditCost({
                           setSource(unit);
                           setConfirmed(false);
                           setFactor('');
+                          setFeeDraft(value => value === '0' ? '0' : '');
                           setDraft(
                             draft.map((band) => ({
                               rowKey: band.rowKey,
@@ -509,50 +565,21 @@ function EditCost({
                 {t('Settlement', '平台结算')} {currency}
               </span>
             </div>
-            {!supported ? (
+            {!supported && (
               <p role="alert">
                 {t('Verification supports CNY and USD only.', '目前仅支持人民币或美元验证。')}
               </p>
-            ) : (
-              converting && (
-                <>
-                  <div className="flex items-center gap-2 text-sm">
-                    <Label htmlFor="settlement-rate">
-                      {t('Agreed rate', '约定汇率')} · 1 {inputCurrency} =
-                    </Label>
-                    <Input
-                      className="w-32"
-                      id="settlement-rate"
-                      inputMode="decimal"
-                      value={factor}
-                      disabled={busy}
-                      onChange={(e) => {
-                        setFactor(e.target.value);
-                        setConfirmed(false);
-                      }}
-                    />
-                    <span>{currency}</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {t(
-                      'Use only for a fixed settlement agreement. No live exchange rate is applied.',
-                      '仅适用于双方约定固定汇率的采购。平台不会自动更新汇率。',
-                    )}
-                  </p>
-                  {factor && fx <= 0n && (
-                    <p role="alert">
-                      {t(
-                        'Enter a positive rate with up to 9 decimal places.',
-                        '汇率须大于零，最多 9 位小数。',
-                      )}
-                    </p>
-                  )}
-                </>
-              )
             )}
           </div>
         )}
-        {(editing || newQuote) && (
+        {editing && !comparable && (
+          <p className="text-xs text-muted-foreground" role="status">
+            {needsBasis && listedPrice === undefined
+              ? t('Looking up the original rates for discounts…', '正在查找可用于打折的原价…')
+              : t('No matching base price. Enter your agreed rates directly. Discounts will not stack on the current cost.', '缺少同口径的原价，请直接填写协议单价。不会在当前成本上重复打折。')}
+          </p>
+        )}
+        {(comparable || newQuote) && (
           <div className="flex gap-2">
             {(['discount', 'detail'] as const).map((k) => (
               <Button
@@ -562,8 +589,7 @@ function EditCost({
                 aria-pressed={mode === k}
                 disabled={busy}
                 onClick={() => {
-                  setConfirmed(false);
-                  setMode(k);
+                  changeMode(k);
                 }}
               >
                 {k === 'discount' ? t('Discount', '快捷折扣') : t('Edit rates', '逐项改价')}
@@ -574,11 +600,9 @@ function EditCost({
         {mode === 'discount' && (
           <div className="space-y-2">
             <Label htmlFor="cost-discount">
-              {comparable || newQuote
-                ? newQuote || baseline === published
-                  ? t('Pay this percentage of public price', '采购成本占公开报价（%，90 表示九折）')
-                  : t('Pay this percentage of agreed price', '采购成本占约定报价（%，90 表示九折）')
-                : t('Additional discount on current cost (%)', '按当前成本继续打折（%，会叠加已有折扣）')}
+              {newQuote || baseline === published
+                ? t('Share of list price paid (%)', '按公开原价支付（%）')
+                : t('Share of agreed base rate paid (%)', '按协议基准价支付（%）')}
             </Label>
             <div className="flex gap-2 flex-wrap">
               {['100', '95', '90', '80'].map((v) => (
@@ -607,6 +631,26 @@ function EditCost({
                 placeholder={t('Other %', '自定比例 %')}
               />
             </div>
+          </div>
+        )}
+        {(comparable || newQuote) && exceptions.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span role="status">{t(`${exceptions.size} manual overrides stay fixed when changing discounts.`, `${exceptions.size} 项手动改价，调整折扣时保持不变。`)}</span>
+            {mode === 'discount' && (
+              <Button size="sm" variant="outline" disabled={busy || bps < 0 || bps > 10000}
+                onClick={() => {
+                  setExceptions(new Set());
+                  setConfirmed(false);
+                  setDraft(current.map((row, i) => ({
+                    rowKey: draft[i].rowKey,
+                    minimum_input_tokens: row.minimum_input_tokens,
+                    ...Object.fromEntries(fields.map(k => [k, row[k] == null ? null : decimal(row[k])])),
+                  })));
+                  setFeeDraft(decimal(currentFee));
+                }}>
+                {t('Apply discount to all', '全部按折扣计算')}
+              </Button>
+            )}
           </div>
         )}
         <div className="space-y-4">
@@ -662,16 +706,33 @@ function EditCost({
                   </>
                 )}
               </div>
+              {editing && (
+                <div className={mode === 'discount'
+                  ? 'grid grid-cols-4 gap-2 text-right text-xs text-muted-foreground'
+                  : 'grid grid-cols-3 gap-2 text-right text-xs text-muted-foreground'}>
+                  <span className="text-left">{t('Meter','计费项')}</span>
+                  {mode === 'discount' && <span>{baseline === published ? t('List','公价') : t('Base','基准价')}</span>}
+                  <span>{t('Current','当前成本')}</span>
+                  <span>{t('New','新成本')}</span>
+                </div>
+              )}
               {fields.map(
                 (k) =>
                   r[k] != null && (
                     <div
                       key={k}
-                      className="grid grid-cols-[1fr_auto_minmax(6rem,1fr)] items-center gap-3 text-sm tabular-nums"
+                      className={editing
+                        ? `grid ${mode === 'discount' ? 'grid-cols-4' : 'grid-cols-3'} items-center gap-2 text-right text-sm tabular-nums [overflow-wrap:anywhere]`
+                        : 'grid grid-cols-[1fr_auto_minmax(6rem,1fr)] items-center gap-3 text-sm tabular-nums'}
                     >
-                      <Label htmlFor={i + k}>{meterLabel(k, t)}</Label>
+                      <Label className="flex-wrap" htmlFor={i + k}>{meterLabel(k, t)}
+                        {(comparable || newQuote) && exceptions.has(i + k) && <span className="text-xs text-muted-foreground">{t('Manual','手动')}</span>}
+                      </Label>
+                      {editing && mode === 'discount' && (
+                        <span className="text-muted-foreground">{original[i][k] != null ? money(original[i][k],currency || '') : '—'}</span>
+                      )}
                       <span className="text-muted-foreground">
-                        {converting
+                        {editing && current[i]?.[k] != null ? money(current[i][k],currency || '') : converting
                           ? fx > 0n && rates[i][k] != null
                             ? money(rates[i][k], currency)
                             : '—'
@@ -687,7 +748,7 @@ function EditCost({
                           inputMode="decimal"
                           value={r[k] ?? ''}
                           onChange={(e) => {
-                            setConfirmed(false);
+                            keepException(i + k);
                             setDraft(draft.map((v, j) => (j === i ? { ...v, [k]: e.target.value } : v)));
                           }}
                         />
@@ -709,7 +770,7 @@ function EditCost({
                       disabled={busy}
                       size="sm"
                       onClick={() => {
-                        setConfirmed(false);
+                        keepException(i + k);
                         setDraft(
                           draft.map((v, j) => (j === i ? { ...v, [k]: r[k] == null ? '' : null } : v)),
                         );
@@ -724,16 +785,19 @@ function EditCost({
             </div>
           ))}
         </div>
-        {(mode === 'detail' || referenceFee !== '0') && (
+        {increased.length > 0 && <p role="status" className="text-sm font-medium text-amber-800 dark:text-amber-300">
+          {t('Higher than current cost','高于当前成本')} · {increased.join(t(', ', '、'))}
+        </p>}
+        {(mode === 'detail' || referenceFee !== '0' || exceptions.has('fee')) && (
           <div className="space-y-2">
             <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
             {mode === 'detail' && (
               <Input id="cost-request-fee" inputMode="decimal" value={feeDraft} disabled={busy}
-                onChange={e => {setConfirmed(false); setFeeDraft(e.target.value);}} />
+                onChange={e => {keepException('fee'); setFeeDraft(e.target.value);}} />
             )}
             <p className="text-xs text-muted-foreground">
               {mode === 'detail' ? t('Added once to token costs. Enter zero for token pricing only.', '每次请求收取一次，另计 Token 成本。只按 Token 收费时填 0。')
-                : t('Discounted fee per request', '折后每次请求费用')}
+                : exceptions.has('fee') ? t('Manual fee per request','手动设置的请求费') : t('Discounted fee per request', '折后每次请求费用')}
               {fee != null && currency && (converting || mode === 'discount') && ` · ${money(fee.toString(),currency)}`}
             </p>
             {!editing && fee != null && fee >= 2000000n && (
@@ -753,6 +817,72 @@ function EditCost({
           >
             {t('Add a context tier', '添加长上下文阶梯')}
           </Button>
+        )}
+        {supported && converting && (
+          <>
+            <div className="flex items-center gap-2 text-sm">
+              <Label htmlFor="settlement-rate">
+                {t('Agreed rate', '约定汇率')} · 1 {inputCurrency} =
+              </Label>
+              <Input
+                className="w-32"
+                id="settlement-rate"
+                inputMode="decimal"
+                value={factor}
+                disabled={busy}
+                onChange={(e) => {
+                  setFactor(e.target.value);
+                  setConfirmed(false);
+                }}
+              />
+              <span>{currency}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'Use only for a fixed settlement agreement. No live exchange rate is applied.',
+                '仅适用于双方约定固定汇率的采购。平台不会自动更新汇率。',
+              )}
+            </p>
+            {factor && fx <= 0n && (
+              <p role="alert">
+                {t(
+                  'Enter a positive rate with up to 9 decimal places.',
+                  '汇率须大于零，最多 9 位小数。',
+                )}
+              </p>
+            )}
+          </>
+        )}
+        {(!sale || checkingSale || saleError) && <p className="text-xs text-muted-foreground" role="status">
+          {checkingSale ? t('Checking the standard selling price…', '正在核对标准售价…')
+            : saleError ? t('Could not refresh the standard price.', '未能更新标准售价。')
+            : t('No confirmed standard selling price to compare.', '未取得可核对的标准售价。')}
+        </p>}
+        {sale && (
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>{t('Standard selling price', '标准售价')} · {sale.currency} / {t('1M tokens','百万 Token')}</p>
+            <p>{fields.flatMap(k => sale[k] == null ? [] : [`${meterLabel(k,t)} ${money(sale[k],sale.currency)}`]).join(' · ')}</p>
+            {sale.context_tiers?.map(tier => <p key={tier.minimum_input_tokens}>
+              {t(`From ${tier.minimum_input_tokens} tokens`, `输入达到 ${tier.minimum_input_tokens} Token`)} · {fields.flatMap(k => tier[k] == null ? [] : [`${meterLabel(k,t)} ${money(tier[k],sale.currency)}`]).join(' · ')}
+            </p>)}
+            {sale.request_fee_nanos != null && sale.request_fee_nanos !== '0' && <p>{t('Per request','每次请求')} {money(sale.request_fee_nanos,sale.currency)}</p>}
+          </div>
+        )}
+        {aboveSale.length > 0 && <p role="alert" className="text-sm text-destructive">
+          {t('Cost exceeds the standard selling price. Check these rates before saving.', '采购成本高于标准售价，请调整后再保存。')} {aboveSale.join(t(', ', '、'))}
+        </p>}
+        {(aboveSale.length > 0 || saleError) && (
+          <div className="flex flex-wrap gap-3">
+            <Button size="sm" variant="link" className="h-auto p-0" asChild>
+              <Link to={`/admin/pricing?model=${encodeURIComponent(m.model_alias)}&publish=text`}
+                onClick={() => {returningFromPricing.current = true;}} target="_blank" rel="noopener noreferrer">
+                {t('Review selling price in new tab', '在新标签页核对售价')}
+              </Link>
+            </Button>
+            <Button size="sm" variant="link" className="h-auto p-0" disabled={checkingSale || busy} onClick={() => setSaleRefresh(n=>n+1)}>
+              {t('Refresh selling price','刷新售价')}
+            </Button>
+          </div>
         )}
         {ordered && (!converting || fx > 0n) && <CostDifference costs={rates} model={m} currency={currency} />}
         {!ordered && (
@@ -818,10 +948,11 @@ function EditCost({
             {busy
               ? t('Saving…', '保存中…')
               : editing
-                ? offer.active ? t('Save cost', '保存成本') : t('Save and keep paused', '保存并保持停用')
+                ? offer.active ? t('Save cost', '保存成本') : t('Save and review', '保存并核对')
                 : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify and publish at cost', '验证并按成本价发布')}
           </Button>
         </DialogFooter>
+        </>}
       </DialogContent>
     </Dialog>
   );
@@ -872,6 +1003,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const { refreshModels } = useDashboardContext();
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const comparison = location.state?.comparison;
   const { currency: platform } = usePlatformCurrency();
   const focusKey = params.get('key');
   const scopedKey = params.has('scope') ? focusKey : null;
@@ -884,17 +1018,49 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [job, setJob] = useState<{ lookup?: boolean; id: string; key: string; models: string[] } | null>(
     null,
   );
-  const [recent, setRecent] = useState<{ lookup?: boolean; key: string; models: string[] } | null>(null);
+  // Only the display filter travels with this history entry. Prices, progress and
+  // permissions always come from a fresh read of this provider's inventory.
+  type Selection = { lookup?: boolean; key: string; models: string[] };
+  const batch: Selection | undefined = location.state?.providerSelection;
+  const restored = batch?.key && Array.isArray(batch.models) && batch.models.length > 1 &&
+    batch.models.every(id => typeof id === 'string') && location.state?.providerPath === path
+    ? batch : null;
+  const [singleResult, setRecent] = useState<Selection | null>(null);
+  const recent = restored ?? singleResult;
+  function keepSelection(key: string, models: string[], lookup: boolean) {
+    const label = keys.find(c => c.id === key)?.identity?.short_label;
+    const parent = recent?.key === key && models.every(id => recent.models.includes(id)) ? recent : null;
+    const providerSelection = parent ?? { key, models, lookup };
+    if (providerSelection.models.length < 2) {
+      setQuery('', scopedKey !== label);
+      return;
+    }
+    changeQuery('');
+    setView('all');
+    setExpanded(true);
+    lookupReview.current = null;
+    setRecent(null);
+    // An already tracked job owns polling. A reload will resume from this key.
+    resumedKey.current = key;
+    setParams(label ? { key: label, scope: '1' } : {}, {
+      replace: true,
+      state: { providerSelection, providerPath: path },
+    });
+  }
+  const lookupReview = useRef<string | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [query, changeQuery] = useState(params.get('q') ?? '');
   function setQuery(value: string, clearScope = false) {
+    lookupReview.current = null;
     setRecent(null);
     changeQuery(value);
-    if (params.has('q') || params.has('key') || params.has('add')) {
+    if (restored || params.has('q') || params.has('key') || params.has('add') || (clearScope && params.has('scope'))) {
       setParams(scopedKey && !clearScope ? { key: scopedKey, scope: '1' } : {}, { replace: true });
     }
   }
   const [edit, setEdit] = useState<Row | null>(null);
+  const changedSource = useRef<{ key: string; alias: string; upstream: string; offerId: string } | null>(null);
+  const reviewRevision = useRef<{revision: string; offerId: string; key: string; alias: string} | null>(null);
   const [reviewRow, setReviewRow] = useState<Row | null>(null);
   const resumeOffer = reviewRow?.offer;
   async function enableOffer() {
@@ -920,7 +1086,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   const [health, setHealth] = useState<Row | null>(null);
   const [verify, setVerify] = useState<Candidate | null>(null);
-  const [preview, setPreview] = useState<{ target: Candidate; model?: ProviderCatalogModel }>();
+  const [preview, setPreview] = useState<{ target: Candidate; failed?: boolean; model?: ProviderCatalogModel }>();
   const endpoint = keys.find(c => c.id === verify?.vendor_id)?.api_base;
   const lookup = verify?.unpricedImport && endpointCurrency(endpoint) && !endpoint?.startsWith('https://openrouter.ai/') ? verify : null;
   useEffect(() => {
@@ -933,7 +1099,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       const matches = data.filter(m => m.id === lookup.upstream_model);
       setPreview({target: lookup, model: matches.length === 1 ? matches[0] : undefined});
     }).catch(() => {
-      if (!controller.signal.aborted) setPreview({target: lookup});
+      if (!controller.signal.aborted) setPreview({target: lookup, failed: true});
     });
     return () => controller.abort();
   }, [token, lookup]);
@@ -949,7 +1115,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [notice, setNotice] = useState('');
   const checking = !!job;
   const [expanded, setExpanded] = useState(false);
-  const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready'>('all');
+  const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready' | 'off'>(params.get('status') === 'review' ? 'review' : 'all');
   useEffect(() => {
     if (!notice || recent) return;
     const timer = window.setTimeout(() => setNotice(''), 4500);
@@ -967,18 +1133,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       try {
         const [result, offers, inventory, published] = await Promise.all([
           get<{ data: Agreement[]; discovered_candidates: Candidate[] }>('/agreements'),
-          (async () => {
-            const offers = new Map<string, ProviderOffer>();
-            let after = '';
-            do {
-              const page = await get<{ data: ProviderOffer[]; next_after?: string }>(
-                `/offers?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
-              );
-              for (const offer of page.data) offers.set(offer.model_alias, offer);
-              after = page.next_after || '';
-            } while (after && !controller.signal.aborted);
-            return offers;
-          })(),
+          providerOffers(token, providerId, controller.signal),
           configuredModels(token, providerId, controller.signal).catch(() => null),
           loadPublicCatalogModels({ signal: controller.signal, force: true })
             .then(({ models }) => models.filter((m) => m.callable === true).map((m) => m.id))
@@ -1022,9 +1177,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         }
         // Purchase offers belong to the mapped route. A second key can have
         // its own discovery and agreement for the same alias.
+        const publishedIds = new Map(inventory?.entries.map(({ c, m }) => [
+          `${c.id}/${m.alias}`, publishedModelId(m, published),
+        ]));
         const owner = new Map(inventory?.entries.map(({ c, m }) => [m.alias, c.id]));
         const next: Row[] = result.discovered_candidates.map((model) => ({
           model,
+          callableId: publishedIds.get(`${model.vendor_id}/${model.model_alias}`),
           offer: owner.get(model.model_alias) === model.vendor_id ? offers.get(model.model_alias) : undefined,
           editableRevision: result.data.find(
             (a) =>
@@ -1051,16 +1210,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             const offer = offers.get(m.alias);
             const enabled = c.enabled && c.has_credential && !c.identity?.paused_at;
             const isolated = !!m.upstream_isolated || !!offer?.upstream_isolated;
-            // Imports start with routing disabled until their first price is confirmed.
-            // Never infer a pause from a disabled mapping with no offer or readiness row.
-            const unpricedImport =
-              enabled &&
-              !isolated &&
-              !offer &&
-              !m.has_text_offer &&
-              !m.owner_funded &&
-              !m.capabilities.video_schema;
+            const unpricedImport = awaitingInitialPrice(c, m, !!offer);
             next.push({
+              callableId: publishedIds.get(`${c.id}/${m.alias}`),
               model: {
                 configuredOnly: true,
                 unpricedImport,
@@ -1108,6 +1260,25 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           return false;
         });
         setRows(routes);
+        if (changedSource.current) {
+          const { key, alias, upstream, offerId } = changedSource.current;
+          changedSource.current = null;
+          const match = next.find(r => r.model.vendor_id === key && r.model.model_alias === alias && r.offer?.id === offerId && r.model.upstream_model === upstream);
+          if (match?.offer && !match.offer.active) {
+            setReviewRow(match);
+            setNotice(t('Model saved. The price stays paused until confirmed.', '模型已保存。确认启用报价前，此来源仍会停用。'));
+          } else if (!match) {
+            setNotice(t('Model saved. Check the latest price and availability.', '模型已保存，请核对最新报价及可用状态。'));
+          }
+        }
+        if (reviewRevision.current) {
+          const {revision, offerId, key, alias} = reviewRevision.current;
+          const match = next.find(r => r.offer?.revision === revision && r.offer.id === offerId &&
+            r.model.vendor_id === key && r.model.model_alias === alias && !r.offer.active);
+          reviewRevision.current = null;
+          if (match) setReviewRow(match);
+          else setNotice(t('The price changed. Check the latest offer before enabling.', '报价已有变化，请刷新核对后再启用。'));
+        }
         setError(
           !inventory
             ? t(
@@ -1152,6 +1323,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     );
   const autoAdd =
     params.get('add') === '1' && eligible.some((c) => !focusKey || c.identity?.short_label === focusKey);
+  function cancelAdd() {
+    if (params.has('compare')) {
+      const back = new URLSearchParams({source:'upstream', q: params.get('compare') ?? ''});
+      navigate(`/admin/routing?${back}`, { replace:true, state: { comparison } });
+    } else closeAdd();
+  }
   function closeAdd() {
     setAdding(false);
     if (params.has('add')) setQuery('');
@@ -1169,7 +1346,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
         if (state && !['running', 'queued'].includes(state.status)) {
           setJob(null);
-          setRecent(job.models.length ? { lookup: job.lookup, key: job.key, models: job.models } : null);
+          lookupReview.current = job.lookup && job.models.length === 1 && !['failed', 'cancelled'].includes(state.status)
+            ? job.models[0] : null;
+          setRecent(!restored && job.models.length === 1 ? { lookup: job.lookup, key: job.key, models: job.models } : null);
           saved(
             state.status === 'failed' || state.status === 'cancelled'
               ? t(
@@ -1208,7 +1387,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [job, token, t, saved]);
+  }, [job, token, t, saved, restored]);
   async function start(
     key: string,
     rev: number,
@@ -1236,7 +1415,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setVerify(null);
     setError('');
     setNotice('');
-    setQuery('', scopedKey !== keys.find(c => c.id === key)?.identity?.short_label);
+    keepSelection(key, models, lookup);
     setExpanded(true);
     setView('all');
     setJob({ key, id: data.id, models, lookup });
@@ -1246,15 +1425,44 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     closeAdd();
     setEditor(target);
   }
-  async function saveMapping(input: ModelWrite) {
+  async function saveMapping(input: ModelWrite, nameOnly = false) {
     if (!editor || busy) return;
     setBusy(true);
     try {
-      await request(token, `${api}/connections/${editor.connectionId}/models`, 'POST', input);
+      const endpoint = `${api}/connections/${editor.connectionId}/models`;
+      try {
+        await request(token, endpoint, 'POST', input);
+      } catch (error) {
+        if (!nameOnly || !editor.model || !(error instanceof VendorRequestError) || error.status !== 409) throw error;
+        // A refresh may have replaced the metadata while the dialog was open.
+        // Carry only the typed name forward, never replay the stale write.
+        const latest = await request<{data: ProviderModel[]}>(token, endpoint);
+        const match = latest.data.find(m => m.vendor_id === editor.connectionId && m.alias === input.alias &&
+          m.upstream_model === input.upstream_model && m.revision !== input.expected_revision);
+        if (!match) throw error;
+        setEditor(current => current === editor ? {
+          ...editor, model: match, renameDraft: input.capabilities.catalog?.name ?? '',
+        } : current);
+        return;
+      }
+      if (editor.model && editor.activeOfferId && input.enabled && input.upstream_model === editor.model.upstream_model) {
+        changedSource.current = { key: editor.connectionId, alias: editor.model.alias, upstream: input.upstream_model, offerId: editor.activeOfferId };
+      }
       setEditor(null);
-      setQuery('');
+      setView('all');
+      const label = keys.find(key => key.id === editor.connectionId)?.identity?.short_label;
+      if (restored) changeQuery('');
+      else if (label) {
+        changeQuery('');
+        setRecent(null);
+        const next = new URLSearchParams({ scope: '1', key: label, model: input.alias });
+        if (params.get('from') === 'keys') next.set('from', 'keys');
+        setParams(next);
+      } else setQuery('');
       setExpanded(true);
-      saved(t('Model saved.', '模型已保存。'));
+      saved(editor.model && editor.model.upstream_model !== input.upstream_model
+        ? t('Upstream model changed. Review the new price and verify availability.', '已更换实际型号。请核对新型号的报价并验证可用性。')
+        : t('Model saved.', '模型已保存。'));
     } finally {
       setBusy(false);
     }
@@ -1292,40 +1500,78 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   // Select the actual row before deriving status, rates or mutation targets.
   const scope = focusKey && (params.has('q') || params.has('scope')) ? focusKey : null;
+  const exactAlias = !recent && scopedKey && !autoAdd ? params.get('model') : null;
   const inventoryRows = rows?.flatMap(row => {
     if (!recent && !scope) return [row];
     return [row, ...(row.alsoDiscovered ?? [])].filter(({ model }) =>
       recent ? model.vendor_id === recent.key && recent.models.includes(model.upstream_model)
-        : (model.short_label ?? keys.find(c => c.id === model.vendor_id)?.identity?.short_label) === scope,
+        : (!exactAlias || model.model_alias === exactAlias) && (model.short_label ?? keys.find(c => c.id === model.vendor_id)?.identity?.short_label) === scope,
     ).map((item): Row => ({ ...item, alsoDiscovered: undefined }));
   }).sort((a,b) =>
     Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
     Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
     Number(!!b.offer) - Number(!!a.offer) ||
     Number(quotedForReview(b)) - Number(quotedForReview(a)));
-  const quoted = inventoryRows?.filter(quotedForReview).length ?? 0;
+  useEffect(() => {
+    if (params.get('review') !== 'paused' || !exactAlias || !scopedKey || !inventoryRows ||
+        job || edit || verify || health || reviewRow || editor || autoAdd || adding || busy) return;
+    const next = new URLSearchParams(params);
+    next.delete('review');
+    next.set('from', 'keys');
+    setParams(next, {replace: true});
+    const row = inventoryRows.length === 1 ? inventoryRows[0] : undefined;
+    if (row?.offer && !row.offer.active && !row.sharedOwner && !row.model.callable_ready &&
+        entries.some(({m}) => m.vendor_id === row.model.vendor_id && m.alias === exactAlias && m.configured_enabled !== false) &&
+        keys.some(c => c.id === row.model.vendor_id && c.identity?.short_label === scopedKey && c.enabled)) {
+      setReviewRow(row);
+    }
+  }, [params, setParams, exactAlias, scopedKey, inventoryRows, keys, entries, job, edit, verify, health, reviewRow, editor, autoAdd, adding, busy]);
+  useEffect(() => {
+    if (!lookupReview.current || !recent?.lookup || !inventoryRows) return;
+    const target = lookupReview.current;
+    lookupReview.current = null;
+    if (job || edit || verify || health || reviewRow || editor || autoAdd || adding || busy) return;
+    const matches = inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key);
+    if (matches.length !== 1) return;
+    const [row] = matches;
+    const details = row.model.pricing_details;
+    if (quotedForReview(row) && !row.model.paused_at && details?.public_reference && !details.agreement_id &&
+        !details.activation_held_reason && !details.missing_meters?.length && !requiresRequestPricing(details)) {
+      setEdit(row);
+    }
+  }, [recent, inventoryRows, job, edit, verify, health, reviewRow, editor, autoAdd, adding, busy]);
   const priced = inventoryRows?.filter((r) => r.offer).length ?? 0;
   const verified =
     inventoryRows?.filter(
       ({ model }) => (!model.configuredOnly && model.callable_ready) || model.probe_status === 'verified',
     ).length ?? 0;
   const ready = inventoryRows?.filter((r) => r.model.callable_ready).length ?? 0;
-  const filtered = (inventoryRows || []).filter(
-    ({ model: m, offer }) =>
-      (view === 'all' || (view === 'quoted' ? quotedForReview({model:m,offer}) : (view === 'ready') === m.callable_ready)) &&
+  const bySource = new Map(entries.map(entry => [`${entry.c.id}/${entry.m.alias}`, entry]));
+  const off = new Set(inventoryRows?.filter(({model, offer, sharedOwner}) =>
+    !model.callable_ready && !!offer && !sharedOwner &&
+    bySource.get(`${model.vendor_id}/${model.model_alias}`)?.m.configured_enabled === false));
+  const attention = (inventoryRows?.length ?? 0) - ready - off.size;
+  const quoted = inventoryRows?.filter(row => !off.has(row) && quotedForReview(row)).length ?? 0;
+  const filtered = (inventoryRows || []).filter(row => {
+    const m = row.model;
+    return (view === 'all' || (view === 'off' ? off.has(row) : !off.has(row) &&
+      (view === 'quoted' ? quotedForReview(row) : (view === 'ready') === m.callable_ready))) &&
       [
         m.model_alias,
         m.upstream_model,
         m.short_label,
-
-      ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
-  );
+        bySource.get(`${m.vendor_id}/${m.model_alias}`)?.m.capabilities.catalog?.name,
+      ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase()));
+  });
 
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold">{t('Models and costs', '模型与成本')}</h2>
+          <h2 className="text-lg font-semibold">
+            {restored ? t('Selected models', '本次选择的模型') : recent ? (recent.lookup ? t('Price lookup results','本次查价结果') : t('Verification results','本次验证结果'))
+              : inventoryRows?.length ? t(`${ready} available · ${attention} need attention`, `${ready} 个可调用 · ${attention} 个待处理`) + (off.size ? t(` · ${off.size} disabled`, ` · ${off.size} 个已停用`) : '') : t('Models and costs', '模型与成本')}
+          </h2>
           <p className="text-sm text-muted-foreground" role="status">
             {inventoryRows?.length
               ? inventoryRows.every((row) => row.model.configuredOnly)
@@ -1348,20 +1594,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <Button size="sm" variant="outline" onClick={reload} aria-label={t('Refresh', '刷新')}>
             <IconRefresh size={16} />
           </Button>
-          <Button asChild size="sm" variant="outline">
-            <Link to={`${path}/keys`}>{t('Manage keys', '管理密钥')}</Link>
-          </Button>
+          {!eligible.length && rows && <Button size="sm" asChild>
+            <Link to={`${path}/keys`}>{t('Check API keys', '检查密钥')}</Link>
+          </Button>}
           {eligible.length > 0 && (
             <Button size="sm" disabled={!!job} onClick={() => setAdding(true)}>
               <IconPlus size={16} />
               {t('Add models', '添加模型')}
             </Button>
           )}
-          {ready > 0 && (
-            <Button asChild size="sm" variant="outline">
-              <Link to={catalog}>{t('Use a model', '使用模型')}</Link>
-            </Button>
-          )}
+
         </div>
       </div>
       {notice && (
@@ -1369,10 +1611,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           {notice}
         </p>
       )}
+      {!platform && !edit && !adding && !autoAdd && !verify && <PricingCurrencyNotice />}
       {focusKey && params.has('scope') && !recent && (
-        <div className="flex items-center gap-2 text-sm">
-          {t('Discovered with', '仅显示此密钥发现的模型')}{' '}
-          {keys.find((c) => c.identity?.short_label === focusKey)?.identity?.short_label}
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>{exactAlias ? t('Selected model only', '仅显示选中的型号') : t('Discovered with', '仅显示此密钥发现的模型')} {keys.find(c => c.identity?.short_label === focusKey)?.identity?.short_label}</span>
+          {exactAlias && params.get('from') === 'keys' && <Button size="sm" variant="outline" asChild>
+            <Link to={`${path}/keys`}>{t('Return to key status', '返回密钥与健康')}</Link>
+          </Button>}
+          {exactAlias && <Button size="sm" variant="outline" onClick={() => { setQuery(''); setView('all'); setExpanded(false); }}>
+            {t('Other models on this key', '查看此密钥的所有模型')}
+          </Button>}
           <Button size="sm" variant="outline" onClick={() => { setQuery('', true); setView('all'); setExpanded(false); }}>
             {t('View all models', '查看全部模型')}
           </Button>
@@ -1381,9 +1629,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       {recent && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
           <span className="text-sm">
-            {recent.lookup
-              ? t('Showing this price lookup', '下方只显示本次查价的模型')
-              : t('Showing only this verification', '下方只显示本次验证的模型')}
+            {restored && t(`${restored.models.length} selected. `, `已选 ${restored.models.length} 个。`)}
+            {t('Only this selection is shown. Other models are outside these counts.', '仅统计本次选择的模型，其他模型未计入。')}
           </span>
           <Button
             variant="outline"
@@ -1425,7 +1672,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 '每百万 Token 的输入价 / 输出价。调整采购成本不会更改客户售价。',
               )}
             </p>
-            {(rows.length > 5 || query) && (
+            {!exactAlias && (rows.length > 1 || query) && (
               <Input
                 type="search"
                 className="sm:max-w-64"
@@ -1433,15 +1680,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 placeholder={t('Search models', '搜索模型')}
                 value={query}
                 onChange={(e) => {
-                  setQuery(e.target.value);
+                  if (recent) changeQuery(e.target.value);
+                  else setQuery(e.target.value);
                   setExpanded(false);
                 }}
               />
             )}
           </div>
-          {!recent && (
+          {!exactAlias && (!recent || (inventoryRows?.length ?? 0) > 1 || view !== 'all') && (
             <div className="flex flex-wrap items-center gap-1">
-              {(['all', 'quoted', 'review', 'ready'] as const).filter(v => v !== 'quoted' || quoted || view === v).map((v) => (
+              {(['all', 'quoted', 'review', 'ready', 'off'] as const).filter(v => view === v || ((v !== 'quoted' || quoted) && (v !== 'off' || off.size))).map((v) => (
                 <Button
                   key={v}
                   size="sm"
@@ -1450,7 +1698,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   onClick={() => {
                     setView(v);
                     setExpanded(false);
-                    setQuery('');
                   }}
                 >
                   {v === 'all'
@@ -1458,7 +1705,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     : v === 'quoted'
                       ? t(`Review quotes (${quoted})`, `可核价 (${quoted})`)
                     : v === 'review'
-                      ? t(`Needs attention (${(inventoryRows?.length ?? 0) - ready})`, `待处理 (${(inventoryRows?.length ?? 0) - ready})`)
+                      ? t(`Needs attention (${attention})`, `待处理 (${attention})`)
+                      : v === 'off'
+                      ? t(`Disabled (${off.size})`, `已停用 (${off.size})`)
                       : t(`Available (${ready})`, `可调用 (${ready})`)}
                 </Button>
               ))}
@@ -1467,7 +1716,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <div className="divide-y border-y">
             {filtered.slice(0, expanded ? undefined : 50).map((row) => {
               const { model: m, offer } = row;
-              const mapping = entries.find((e) => e.c.id === m.vendor_id && e.m.alias === m.model_alias);
+              const mapping = bySource.get(`${m.vendor_id}/${m.model_alias}`);
+              const displayName = mapping?.m.capabilities.catalog?.name?.trim();
               const rates = schedule(row);
               const cost = rates[0];
               const q = m.pricing_details;
@@ -1486,6 +1736,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const router = source?.source?.startsWith('https://openrouter.ai/');
               const blocked = q?.activation_held_reason;
               const issue = m.health_issue ?? mapping?.m.health_issue ?? offer?.health_issue;
+              const sourceOff = off.has(row);
               const paused = m.paused_at || !m.vendor_enabled || m.operator_disabled;
               const manual = blocked === 'manual_retail_pending';
               const missing = q?.missing_meters ?? [];
@@ -1513,6 +1764,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 ? m.configuredOnly
                   ? t('Callable model', '模型可调用')
                   : t('Ready', '可用')
+                : sourceOff
+                  ? t('Source disabled', '此来源已停用')
                 : requestPrice
                   ? t('Billed separately', '按次计费')
                 : m.unpricedImport
@@ -1571,10 +1824,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
-                  className="grid items-center gap-3 py-4 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_auto]"
+                  className="grid items-center gap-3 py-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)]"
                 >
                   <div className="min-w-0 space-y-1">
-                    <h3 className="break-all text-sm font-semibold">{m.upstream_model}</h3>
+                    <h3 className="break-all text-sm font-semibold">{displayName || m.upstream_model}</h3>
+                    {displayName && displayName !== m.upstream_model && <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>}
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <span>
                         {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
@@ -1617,7 +1871,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     {requestPrice ? <RequestQuote price={requestPrice} /> : cost?.prompt_rate && cost.completion_rate && currency ? (
                       <>
                         <p className="font-medium tabular-nums">
-                          {money(cost.prompt_rate, currency)} / {money(cost.completion_rate, currency)}{' '}
+                          <span className="text-xs text-muted-foreground">{t('Input','输入')}</span> {money(cost.prompt_rate, currency)}{' '}
+                          <span className="text-xs text-muted-foreground">{t('Output','输出')}</span> {money(cost.completion_rate, currency)}{' '}
                           <span className="text-xs text-muted-foreground">{currency}</span>
                         </p>
                         <p className="text-xs text-muted-foreground">
@@ -1695,11 +1950,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </p>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 md:justify-end">
+                  <div className="flex flex-wrap items-center gap-2 lg:justify-end">
                     {m.callable_ready && (
                       <Button asChild size="sm" variant="outline">
                         <Link
-                          to={`${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(mapping?.m.public_model_id || m.upstream_model)}`}
+                          to={`${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(row.callableId || mapping?.m.public_model_id || m.upstream_model)}`}
                         >
                           {t('Try in workspace', '在工作空间试用')}
                         </Link>
@@ -1710,9 +1965,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         variant="outline"
                         size="sm"
                         disabled={!!job}
-                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m })}
+                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, callableId: row.callableId, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
                       >
-                        {t('Edit model', '编辑模型')}
+                        {sourceOff ? t('Review disabled source', '查看停用来源') : t('Edit model', '编辑模型')}
                       </Button>
                     )}
                     {m.unpricedImport && (
@@ -1735,7 +1990,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {t('Adjust cost', '调整成本')}
                       </Button>
                     )}
-                    {!requestPrice && !m.callable_ready && (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
+                    {!sourceOff && !requestPrice && !m.callable_ready && (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
                       (!m.operator_disabled || (offer && !offer.active)) &&
                       (offer && !offer.active ? (
                         <Button
@@ -1795,7 +2050,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               );
             })}
           </div>
-          {recent && !filtered.length && (
+          {recent && !filtered.length && (!!query || view !== 'all') && (
+            <div className="space-y-2 text-sm">
+              <p>{t('No matches in this selection.', '本次选择中没有符合条件的模型。')}</p>
+              <Button variant="outline" onClick={() => { changeQuery(''); setView('all'); }}>
+                {t('Clear filters', '清空筛选')}
+              </Button>
+            </div>
+          )}
+          {recent && !filtered.length && !query && view === 'all' && (
             <Button variant="outline" onClick={reload}>
               {t('Refresh results', '重新读取验证结果')}
             </Button>
@@ -1805,7 +2068,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <p>
                 {!query && view === 'review'
                   ? t('No models need attention.', '没有待处理的模型。')
-                  : t('No matching models', '未找到匹配的模型')}
+                  : exactAlias ? t('The selected model was not found on this key.', '此密钥下未找到刚才选择的型号。') : t('No matching models', '未找到匹配的模型')}
               </p>
               {query && eligible.length > 0 && (
                 <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
@@ -1840,7 +2103,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           requestedModel={autoAdd && focusKey ? (params.get('q') ?? undefined) : undefined}
           connections={eligible}
           existing={(rows ?? []).flatMap((r) => [r.model, ...(r.alsoDiscovered ?? []).map(other => other.model)])}
-          onClose={closeAdd}
+          onClose={cancelAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
           onAdd={(c, models, publish, limit, lookup) => start(c.id, c.revision, models, publish, limit, lookup)}
         />
@@ -1893,7 +2156,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('Enable this purchase price?', '启用此采购报价？')}</DialogTitle>
-              <DialogDescription>{resumeOffer.model_alias}</DialogDescription>
+              <DialogDescription className="break-words">{reviewRow?.model.short_label} · {resumeOffer.model_alias}</DialogDescription>
             </DialogHeader>
             {resumeOffer.rate_kind !== 'media' && (
               <div className="space-y-2">
@@ -1977,10 +2240,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           token={token}
           providerId={providerId}
           onClose={() => setEdit(null)}
-          onSaved={(jobId) => {
+          onSaved={(jobId, pausedRevision) => {
+            reviewRevision.current = pausedRevision && edit.offer ? {
+              revision: pausedRevision, offerId: edit.offer.id, key: edit.model.vendor_id, alias: edit.model.model_alias,
+            } : null;
             if (jobId) {
               setEdit(null);
               setNotice('');
+              if (restored) keepSelection(edit.model.vendor_id, [edit.model.upstream_model], false);
               setJob({ id: jobId, key: edit.model.vendor_id, models: [edit.model.upstream_model] });
               return;
             }
@@ -1988,7 +2255,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               edit.offer
                 ? edit.offer.active
                   ? t('Cost updated. Selling price unchanged.', '采购成本已更新，售价不变。')
-                  : t('Cost saved. Choose “Review paused offer” to confirm and enable the new rates.', '采购成本已保存。请点击“核对已停用的报价”，确认后启用新价格。')
+                  : t('Cost saved. The offer stays paused until confirmed.', '新报价已保存，确认启用前仍保持停用。')
                 : t('Cost saved. Start verification to continue.', '成本已保存，请继续验证。'),
             );
           }}
@@ -2028,7 +2295,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             {lookingUp ? (
               <p role="status">{t('Reading provider prices…', '正在读取渠道报价…')}</p>
             ) : previewModel && (publicPrice || previewModel.openrouter_text_price) ? (
-              <PublicQuote model={previewModel} />
+              <PublicQuote model={previewModel} imported />
+            ) : lookup ? (
+              <p className="text-sm" role="status">
+                {preview?.failed
+                  ? t('Could not read provider prices. Retry or enter your agreed rates.', '渠道报价读取失败。可重试或按协议填写采购成本。')
+                  : previewModel
+                    ? t('No complete provider quote. Enter the rates agreed with this provider.', '未查到完整的渠道报价。请按此渠道的价单填写采购成本。')
+                    : t('No unique match for this version. Check the exact model before entering rates.', '无法唯一匹配这个版本，请核实型号后填写采购成本。')}
+              </p>
             ) : verify.unpricedImport && (
               <p className="text-sm">
                 {t(
@@ -2076,8 +2351,22 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 }}>
                   {t('Review cost', '核对采购成本')}
                 </Button>
+              ) : lookup ? (
+                <>
+                  {preview?.failed && !lookingUp && (
+                    <Button variant="outline" disabled={busy} onClick={() => setVerify({ ...lookup })}>
+                      {t('Retry lookup', '重新查价')}
+                    </Button>
+                  )}
+                  <Button disabled={busy} variant={lookingUp ? "outline" : "default"} onClick={() => {
+                    setVerify(null);
+                    setEdit({model: lookup, referenceOnly: previewModel?.openrouter_text_price ? previewModel : undefined});
+                  }}>
+                    {lookingUp ? t('Enter agreed rates now', '直接填协议价') : t('Enter cost', '填写成本')}
+                  </Button>
+                </>
               ) : (
-              <Button disabled={busy || lookingUp || invalidLimit} onClick={() => void run()}>
+              <Button disabled={busy || invalidLimit} onClick={() => void run()}>
                 {verify.unpricedImport
                   ? t('Look up rates', '查找报价')
                   : t('Verify and publish', '验证并发布')}

@@ -938,7 +938,7 @@ it('keeps existing provider model selection scoped and route edits faithful', ()
   expect(costs).toContain('upstream_models: models');
   expect(costs).toContain('model: mapping.m');
   expect(picker).toContain('m.vendor_id === key');
-  expect(picker).toContain('onAdd(connection, selected, publish)');
+  expect(picker).toContain('onAdd(connection, selected, !lookup && publish');
   expect(picker).toContain('setSelected([])');
   expect(picker).toContain('Choose other models');
   expect(costs).toContain('retail_publication_consent: publish');
@@ -952,7 +952,7 @@ describe('Model onboarding decisions', () => {
   it('keeps a resolved agreement separate from discounted costs after re-verification', () => {
     const editor = feature('provider-business/ModelCosts.tsx');
     expect(editor).toContain('m.pricing_details?.agreement_reference');
-    expect(editor).toContain('const baseline = published ?? agreed');
+    expect(editor).toContain('const baseline = published && published.currency === offer?.currency ? published : agreed');
     expect(editor).toContain('const original = comparable ? quoted : current');
     expect(editor).toContain('Keep current cost');
   });
@@ -1017,7 +1017,7 @@ it('keeps model costs structured, percentage-paid and scoped to a single verific
   expect(costs).toContain('BigInt(n) * BigInt(bps)');
   expect(costs).not.toContain('/agreements/parse');
   expect(costs).toContain('operator_disabled: !unpricedImport');
-  expect(costs).toContain('enabled && !isolated && !offer && !m.has_text_offer && !m.owner_funded');
+  expect(costs).toContain('awaitingInitialPrice(c, m, !!offer)');
   expect(costs).toContain('verify.unpricedImport');
   expect(costs).toContain('verify_model: true');
   expect(costs).toContain('probe_budget_authorized: !lookup');
@@ -1077,7 +1077,10 @@ it('uses the same legacy route evidence across model surfaces and separates quot
   }
   const inventory = readFileSync(resolve('app/features/providers/model-inventory.ts'), 'utf8');
   expect(inventory).toContain('model.available === true');
-  expect(inventory).toContain('publicIds?.includes(model.public_model_id || model.alias)');
+  expect(inventory).toContain('publicIds?.includes(model.public_model_id)');
+  expect(inventory).toContain('publicIds?.includes(model.alias) ? model.alias : undefined');
+  expect(inventory).toContain('publishedModelId(model, publicIds)');
+  expect(readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8')).toContain('encodeURIComponent(row.callableId ||');
   const add = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
   expect(add).toContain('min_prompt_tokens');
   expect(add).toContain('perMillion');
@@ -1120,9 +1123,11 @@ it('binds key submission to the displayed destination and keeps cross-currency d
   expect(keys).toContain('api_base: keyTarget.api_base');
   expect(keys).toContain('keyTarget.api_base}</p>');
   expect(keys).not.toContain("defaultApiBase(referenceConn?.adapter ?? 'openai')");
-  expect(keys).toContain('probe_budget_cap_nanos: reviewFirst ? 0 : capNanos');
+  expect(keys).toContain('probe_budget_cap_nanos: verifyNewKey && !reviewFirst ? capNanos : 0');
   const connect = read('providers/components/ProviderConnectDialog');
-  expect(connect).toContain("reviewFirst ? 'discover_only' : 'verify_and_publish'");
+  expect(connect).toContain("reviewFirst ? 'discover_only' : intent");
+  expect(connect).toContain("useState<OnboardingActionMode>('discover_only')");
+  expect(connect).toContain('submitOnboarding(action)');
   expect(connect).toContain("const autoPublish = probeAuthorized && mode === 'verify_and_publish'");
   expect(read('providers/ProviderList')).toContain('const authorized = !reviewFirst && customProbeAuthorized');
   const costs = read('provider-business/ModelCosts');
@@ -1165,16 +1170,166 @@ it('separates provider request fees, retail fees and verification consent', () =
   expect(page).toContain('purchase_request_fee_nanos: fee.toString()');
   expect(page).toContain('purchase_request_fee_nanos: sourceFee');
   expect(page).toContain('m.selling_price.request_fee_nanos');
-  expect(page).toContain('busy || lookingUp || invalidLimit');
+  expect(page).toContain('busy || invalidLimit');
   expect(page).toContain('probe_bound_nanos');
 });
 
 it('keeps a purchase rate paused while the admin corrects costs after rotation', () => {
   const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
   const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
-  expect(keys).toContain('pendingModels.length > 0 || (connection.enabled && disabledModels.length > 0)');
+  expect(keys).toContain('pendingModels.length > 0 || (connection.enabled && otherDisabled > 0)');
   expect(costs).toContain('setEdit(reviewRow)');
   expect(costs).toContain('activate: offer.active');
-  expect(costs).toContain('Save and keep paused');
+  expect(costs).toContain('Save and review');
+  expect(costs).toContain('reviewRevision.current = pausedRevision && edit.offer');
   expect(costs).toContain('rate_revision: resumeOffer.revision');
+});
+
+it('retains upstream comparison and separates selection from quote approval', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  expect(read('ModelDirectory')).toContain("params.get('source') === 'upstream'");
+  expect(read('ModelDirectory')).toContain('ChannelQuote');
+  expect(read('AddChannelModels')).toContain('hiddenSelectionCount');
+  expect(read('AddChannelModels')).toContain('setConfirming(true)');
+  expect(read('AddChannelModels')).toContain('lookup = review || needsReview > 0');
+  expect(read('ModelCosts')).toContain('Higher than current cost');
+  expect(read('ModelCosts')).not.toContain('Additional discount on current cost');
+});
+
+it('offers catalog retry without treating a previous selection as a verified quote', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  expect(read('AddChannelModels')).toContain("t('Retry catalog', '重试读取目录')");
+  expect(read('AddChannelModels')).toContain('if (changed && catalog && !catalogFailed) setSelected([])');
+  expect(read('ModelCosts')).toContain('replace:true, state: { comparison }');
+  expect(read('ModelDirectory')).toContain('Last reviewed · availability unconfirmed');
+});
+
+it('carries discounted source rates into precise edits and checks selling limits before submission', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain("mode === 'discount' && !exceptions.has(i + k)");
+  expect(costs).toContain('const value = sourceRates[i][k]');
+  expect(costs).toContain('setFeeDraft(decimal(sourceFee))');
+  expect(costs).toContain('keepException(i + k)');
+  expect(costs).toContain('prices.get(m.model_alias)');
+  expect(costs).toContain('!aboveSale.length');
+  expect(costs).toContain('inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key)');
+});
+
+it('keeps first-run discovery free and resumes model pricing after currency setup', () => {
+  const read = (name: string) => readFileSync(resolve(`app/${name}.tsx`), 'utf8');
+  expect(read('features/providers/components/ProviderConnectDialog')).toContain('activeJob?.probe_budget_authorized === false');
+  expect(read('features/provider-business/ModelCosts')).toContain("t('Verification results','本次验证结果')");
+  expect(read('features/provider-business/ModelCosts')).toContain("t('Back to models','返回模型列表')");
+  expect(read('features/platform-settings/platform-currency')).toContain('notifyCurrencySaved();');
+  expect(read('shell/platform-currency')).toContain("channel.postMessage('refresh')");
+});
+
+it('shows time windows and cache duration before approving channel rates', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  const picker = read('AddChannelModels');
+  expect(picker).toContain('clockTime(rule.utc_start)');
+  expect(picker).toContain('rule.utc_days');
+  expect(picker).toContain("priceFor('cache_write_tokens', '1h')");
+  expect(picker).toContain('rule.input_cache_write_1h');
+  expect(picker).toContain("if (timedRates(price)) return");
+  expect(picker).toContain("r.condition === '1h'");
+  expect(picker).not.toContain("t('Conditional rate'");
+  expect(picker).toContain('direct.currency === router.currency');
+  expect(read('RateDifference')).toContain("skipWrite && k === 'cache_write_prompt_rate'");
+  expect(read('ModelCosts')).toContain('<RateDifference');
+  expect(picker).toContain('<RateDifference');
+});
+
+it('targets a unique pending provider replacement without granting authority from the URL', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/${name}.tsx`), 'utf8');
+  expect(read('admin-overview/page')).toContain('replacementHref(providerSlug, job.short_label)');
+  expect(read('providers/ProviderList')).toContain('replacementHref(provider.slug, waiting.length === 1');
+  const keys = read('providers/components/ProvidersView');
+  expect(keys).toContain('matches.length === 1 && matches[0].rotation_pending');
+  expect(keys).toContain('openRotateKeyDialog(matches[0], null)');
+  expect(keys).toContain('setAllowUnprovenDeactivation(false)');
+  expect(keys).toContain('force: !!requestedReplacement');
+});
+
+it('separates display names, upstream replacements and price review', () => {
+  const form = readFileSync(resolve('app/features/providers/components/ModelMappingForm.tsx'), 'utf8');
+  expect(form).toContain('id="model-display-name"');
+  expect(form).toContain('withoutName(capabilities) === withoutName(model.capabilities)');
+  expect(form).toContain('!nameOnly && (changingTarget || capabilitiesChanged)');
+  expect(form).toContain('model.public_model_id || model.alias');
+  expect(form).toContain('confirmedTarget !== upstreamModel.trim()');
+  expect(form).toContain('if (unchanged || targetNeedsReview ||');
+  expect(form).toContain('disabled={disabled || unchanged || targetNeedsReview');
+  expect(form).toContain('chooseTarget(model.upstream_model)');
+  expect(form).toContain('originalCatalog.current = capabilities.catalog');
+  expect(form).toContain('callableId || model.public_model_id || model.alias');
+  expect(form).toContain('priceAtRisk && <p role="alert"');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('input.upstream_model === editor.model.upstream_model');
+  expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias && r.offer?.id === offerId');
+  expect(costs).toContain('displayName || m.upstream_model');
+});
+
+it('keeps mixed price reviews free and follows the original selection while resolving one row', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  const picker = read('AddChannelModels');
+  expect(picker).toContain('if (!picking && needsReview > 0) setReview(true)');
+  expect(picker).toContain('if (!input || !output)');
+  expect(picker).toContain('needsReview = selectedRows.filter');
+  expect(picker).toContain('capNanos: lookup ? 0 : capNanos');
+  const costs = read('ModelCosts');
+  expect(costs).toContain('recent?.key === key && models.every(id => recent.models.includes(id))');
+  expect(costs).toContain('location.state?.providerPath === path');
+  expect(costs).toContain('if (recent) changeQuery(e.target.value)');
+  expect(costs).toContain('if (restored) keepSelection(edit.model.vendor_id');
+});
+
+it('compares configured sources with candidates using the same cost inventory and exact key scope', () => {
+  const read = (file: string) => readFileSync(resolve(`app/features/${file}`), 'utf8');
+  const shared = read('providers/model-inventory.ts');
+  const directory = read('provider-business/ModelDirectory.tsx');
+  expect(shared).toContain('!hasOffer && !m.has_text_offer && !m.owner_funded');
+  expect(shared).toContain('quotes.has(provider)');
+  expect(directory).toContain('awaitingInitialPrice(c, item.model');
+  expect(directory).toContain('model.capabilities.catalog?.name');
+  expect(directory).toContain('compare || !item.model');
+  expect(directory).toContain('item.offers?.get(model.alias)');
+  expect(directory).toContain("search.set('scope', '1')");
+  expect(directory).toContain('sameCurrency ?');
+  expect(directory).toContain('interrupted && !interrupted.catalogFailed');
+  expect(directory).toContain('await comparisonCatalog(token, key, controller.signal)');
+});
+
+it('keeps free discovery and the first pricing decision scoped to the selected credential and model', () => {
+  const read = (file: string) => readFileSync(resolve(`app/features/${file}.tsx`), 'utf8');
+  const connect = read('providers/components/ProviderConnectDialog');
+  expect(connect).toContain('row.vendor_id === vendorId');
+  expect(connect).toContain('encodeURIComponent(row.model_alias)');
+  expect(connect).not.toContain('continueVerification(');
+  expect(connect).toContain("setIntent('discover_only')");
+  expect(read('providers/ProviderList')).toContain('profileOnly');
+  expect(read('provider-business/ModelDirectory')).toContain("search.set('model', model.alias)");
+  expect(read('provider-business/ModelCosts')).toContain('!exactAlias || model.model_alias === exactAlias');
+});
+
+it('keeps reference prices visible without asking for another import after provider lookup', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('<PublicQuote model={previewModel} imported />');
+  expect(costs).toContain('<PublicQuote model={row.referenceOnly} imported />');
+  expect(costs).toContain('setEdit({model: lookup, referenceOnly:');
+  expect(costs).toContain('setPreview({target: lookup, failed: true})');
+});
+
+it('separates paused replacement prices from unrelated models and targets a single review', () => {
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(keys).toContain('pauseImpact?.vendor_revision === impactRevision');
+  expect(keys).toContain('unproven_account_deactivated_offers');
+  expect(keys).toContain('disabledModels.filter(m => pausedAliases.includes(m.model_alias))');
+  expect(keys).toContain('&review=paused');
+  expect(costs).toContain("next.delete('review')");
+  expect(costs).toContain('r.offer.id === offerId');
+  expect(costs).toContain('(inventoryRows?.length ?? 0) - ready - off.size');
+  expect(costs).toContain('const sourceOff = off.has(row);');
+  expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias');
 });

@@ -1082,7 +1082,7 @@ function Administration({ token }: { token: string }) {
                     key={days}
                     size="sm"
                     aria-pressed={period === days}
-                    variant="outline"
+                    variant={period === days ? 'secondary' : 'outline'}
                     onClick={() =>
                       setSearch((current) => {
                         current.set('days', String(days));
@@ -1105,12 +1105,12 @@ function Administration({ token }: { token: string }) {
               {(Boolean(data?.consumption?.length) ||
                 (Array.isArray(data?.media_consumption) && data.media_consumption.length === 0)) && (
                 <div className="provider-admin-section-heading">
-                  <h2>{uiT('Consumption by model')}</h2>
+                  <h2>{uiT('Consumption by model')} · {uiT(`Last ${period} days`, `最近 ${period} 天`)}</h2>
                 </div>
               )}
               {data?.consumption?.length ? (
                 <div className="table-wrap">
-                  <ShadcnTable className="provider-ledger">
+                  <ShadcnTable className="provider-ledger provider-usage-rows">
                     <TableHeader>
                       <TableRow>
                         <TableHead>{uiT('Model')}</TableHead>
@@ -1127,11 +1127,11 @@ function Administration({ token }: { token: string }) {
                     <TableBody>
                       {textUsageByModel(data).map((row) => (
                         <TableRow key={JSON.stringify([row.model_alias, row.currency])}>
-                          <TableCell>{row.model_alias}</TableCell>
-                          <TableCell className="text-right tabular-nums">
+                          <TableCell data-label={uiT('Model')}>{row.model_alias}</TableCell>
+                          <TableCell data-label={uiT('Requests')} className="text-right tabular-nums">
                             {Number(row.requests).toLocaleString(readUILocale())}
                           </TableCell>
-                          <TableCell className="text-right tabular-nums">
+                          <TableCell data-label={uiT('Input / output tokens')} className="text-right tabular-nums">
                             {(BigInt(row.prompt_tokens) + BigInt(row.completion_tokens)).toLocaleString(
                               readUILocale(),
                             )}{' '}
@@ -1140,10 +1140,10 @@ function Administration({ token }: { token: string }) {
                           </TableCell>
                           {!internal && (
                             <>
-                              <TableCell className="text-right tabular-nums">
+                              <TableCell data-label={uiT('Accrued charges')} className="text-right tabular-nums">
                                 {money(row.amount_nanos, row.currency)}
                               </TableCell>
-                              <TableCell className="text-right tabular-nums">
+                              <TableCell data-label={uiT('Unpaid')} className="text-right tabular-nums">
                                 {money(row.unpaid_nanos, row.currency)}
                               </TableCell>
                             </>
@@ -1219,7 +1219,7 @@ function Administration({ token }: { token: string }) {
               </div>
               {data?.settlements?.length ? (
                 <div className="table-wrap">
-                  <ShadcnTable className="provider-ledger">
+                  <ShadcnTable className="provider-ledger provider-usage-rows">
                     <TableHeader>
                       <TableRow>
                         <TableHead>{uiT('Date')}</TableHead>
@@ -1230,9 +1230,9 @@ function Administration({ token }: { token: string }) {
                     <TableBody>
                       {data.settlements.map((row) => (
                         <TableRow key={row.id}>
-                          <TableCell>{new Date(row.created_at).toLocaleDateString(readUILocale())}</TableCell>
-                          <TableCell>{row.payment_reference}</TableCell>
-                          <TableCell className="text-right tabular-nums">
+                          <TableCell data-label={uiT('Date')}>{new Date(row.created_at).toLocaleDateString(readUILocale())}</TableCell>
+                          <TableCell data-label={uiT('Payment reference')}>{row.payment_reference}</TableCell>
+                          <TableCell data-label={uiT('Amount')} className="text-right tabular-nums">
                             {money(row.amount_nanos, row.currency)}
                           </TableCell>
                         </TableRow>

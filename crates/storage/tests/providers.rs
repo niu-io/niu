@@ -1574,4 +1574,72 @@ async fn refresh_vendor_catalog_preserves_active_commercial_offers(pool: PgPool)
         refreshed_models[0].capabilities["catalog"]["name"],
         json!("Updated Qwen3 Coder")
     );
+
+    let rename = |model: &niu_storage::VendorModelView, name: Option<&str>| {
+        let mut capabilities = model.capabilities.clone();
+        capabilities["catalog"]["name"] = json!(name);
+        niu_storage::VendorModelInput {
+            alias: model.alias.clone(),
+            upstream_model: model.upstream_model.clone(),
+            public_catalog: model.public_catalog,
+            enabled: model.enabled,
+            capabilities,
+            pricing: model.pricing.clone(),
+            expected_revision: Some(model.revision),
+        }
+    };
+    let original = &refreshed_models[0];
+    store
+        .upsert_vendor_model(vendor.id, rename(original, Some("Team coding")))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .upsert_vendor_model(vendor.id, rename(original, Some("Stale edit")))
+            .await
+            .is_err()
+    );
+    let refresh = || {
+        store.refresh_vendor_catalog(
+            vendor.id,
+            vendor.revision,
+            vec![(
+                original.upstream_model.clone(),
+                json!({"name": "Upstream name", "context_length": 262144}),
+            )],
+        )
+    };
+    assert_eq!(refresh().await.unwrap(), 1);
+    assert_eq!(refresh().await.unwrap(), 0);
+    let pinned = store.vendor_models(vendor.id).await.unwrap().remove(0);
+    assert_eq!(pinned.capabilities["catalog"]["name"], "Team coding");
+    assert_eq!(pinned.capabilities["catalog"]["context_length"], 262144);
+    assert!(
+        store
+            .supplier_model_available(&original.alias)
+            .await
+            .unwrap()
+    );
+    store
+        .upsert_vendor_model(vendor.id, rename(&pinned, None))
+        .await
+        .unwrap();
+    refresh().await.unwrap();
+    let reverted = store.vendor_models(vendor.id).await.unwrap().remove(0);
+    assert_eq!(reverted.capabilities["catalog"]["name"], "Upstream name");
+    assert!(
+        store
+            .supplier_model_available(&original.alias)
+            .await
+            .unwrap()
+    );
+    let mut mixed = rename(&reverted, Some("Different model"));
+    mixed.upstream_model = "qwen/other".into();
+    store.upsert_vendor_model(vendor.id, mixed).await.unwrap();
+    assert!(
+        !store
+            .supplier_model_available(&original.alias)
+            .await
+            .unwrap()
+    );
 }

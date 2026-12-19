@@ -6,6 +6,9 @@ use serde_json::Value;
 #[serde(default, deny_unknown_fields)]
 pub struct CatalogMetadata {
     pub name: Option<String>,
+    /// Storage-managed. Excluded from customer-facing catalog metadata.
+    #[serde(skip_serializing)]
+    pub name_pinned: bool,
     pub description: Option<String>,
     pub context_length: Option<u64>,
     pub max_completion_tokens: Option<u64>,
@@ -84,6 +87,7 @@ impl CatalogMetadata {
         }
         Self {
             name: text(&model["name"], 300),
+            name_pinned: false,
             description: text(&model["description"], 12000),
             context_length: model["context_length"]
                 .as_u64()

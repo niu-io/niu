@@ -1,3 +1,5 @@
+import { Check, ChevronDown } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import ProviderMark from './ProviderMark';
 import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
@@ -44,13 +46,8 @@ function parseCapNanos(raw: string): number | null {
   }
 }
 
-/**
- * One-step administrator Provider onboarding:
- * Primary action explicitly authorizes verification (platform-paid, up to $0.002)
- * and publishing initial standard selling prices at verified purchase cost for
- * newly verified unpriced models. Independent secondary actions support verify-only
- * and free discovery-only modes.
- */
+// Connect for free by default. Catalog-wide verification needs a separate
+// affirmative selection before submission, never an implicit retry.
 export default function ProviderConnectDialog({
   preset,
   initialResult,
@@ -74,27 +71,27 @@ export default function ProviderConnectDialog({
   const [key, setKey] = useState('');
   const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
-  const [pendingMode, setPendingMode] = useState<OnboardingActionMode | null>(null);
+  const [intent, setIntent] = useState<OnboardingActionMode>('discover_only');
+  const action = reviewFirst ? 'discover_only' : intent;
+  const choices = {
+    discover_only: t('Connect and check prices', '接入并查价'),
+    verify_only: t('Auto-select and verify', '自动选模并试通'),
+    verify_and_publish: t('Auto-select, verify and publish', '自动选模、试通并补齐售价'),
+  };
+  const [modelQuery, setModelQuery] = useState('');
+  const [progressLost, setProgressLost] = useState(false);
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState(false);
   const [result, setResult] = useState<OnboardProviderCredentialResult | null>(initialResult ?? null);
   const [liveState, setLiveState] = useState<ProviderCredentialOnboardingState | null>(null);
-  const [activeJobOverride, setActiveJobOverride] = useState<VendorOnboardingJob | null>(null);
+
   const idempotencyKeyRef = useRef<string>(
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
   );
 
-  const activeJob = (() => {
-    if (liveState?.latest_job) {
-      if (activeJobOverride && liveState.latest_job.id !== activeJobOverride.id) {
-        return activeJobOverride;
-      }
-      return liveState.latest_job;
-    }
-    return activeJobOverride ?? result?.job ?? null;
-  })();
+  const activeJob = liveState?.latest_job ?? result?.job ?? null;
   const vendorId = result?.vendor?.id ?? null;
   const pollingActive = Boolean(vendorId && !result?.deduplicated && !isTerminalJob(activeJob));
   const resolvedCapNanos = parseCapNanos(probeCapInput);
@@ -108,6 +105,7 @@ export default function ProviderConnectDialog({
     let cancelled = false;
     let timer: number;
     let attempts=0;
+    let misses=0;
     const poll = async () => {
       try {
         const res = await request<{ data: ProviderCredentialOnboardingState }>(
@@ -116,7 +114,12 @@ export default function ProviderConnectDialog({
         );
         if (cancelled) return;
         const current = [res.data.latest_job, ...res.data.recent_jobs].find(job => job?.id === jobId);
-        if (!current) return;
+        if (!current) {
+          if (++misses >= 3) setProgressLost(true);
+          return;
+        }
+        misses=0;
+        setProgressLost(false);
         setLiveState({...res.data,latest_job:current});
         if (isTerminalJob(current)) {
           cancelled=true;
@@ -125,7 +128,7 @@ export default function ProviderConnectDialog({
           void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
         }
       } catch {
-        // Keep the last confirmed state during transient network failures.
+        if (!cancelled && ++misses >= 3) setProgressLost(true);
       } finally {
         if (!cancelled) timer = window.setTimeout(() => void poll(), Math.min(6500, 1000 + 350 * ++attempts));
       }
@@ -148,7 +151,6 @@ export default function ProviderConnectDialog({
       return;
     }
     setBusy(true);
-    setPendingMode(mode);
     setError('');
     try {
       const payload: Record<string, unknown> = {
@@ -175,7 +177,6 @@ export default function ProviderConnectDialog({
         throw new Error('Invalid onboarding response.');
       }
       setKey('');
-      setActiveJobOverride(null);
       setResult(res.data);
       onSaved();
       void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
@@ -189,58 +190,18 @@ export default function ProviderConnectDialog({
       }
     } finally {
       setBusy(false);
-      setPendingMode(null);
     }
   }
 
   function handleFormSubmit(event: FormEvent) {
     event.preventDefault();
-    void submitOnboarding(reviewFirst ? 'discover_only' : 'verify_and_publish');
-  }
-
-  async function continueVerification(publishAtCost: boolean) {
-    if (busy || reviewFirst || !result?.vendor?.id || !token) return;
-    if (resolvedCapNanos === null) {
-      setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
-      return;
-    }
-    setBusy(true);
-    setPendingMode(publishAtCost ? 'verify_and_publish' : 'verify_only');
-    setError('');
-    try {
-      const expectedRevision = liveState?.vendor?.revision ?? result.vendor.revision;
-      const res = await request<{ data: VendorOnboardingJob }>(
-        token,
-        `/api/v1/admin/providers/connections/${encodeURIComponent(result.vendor.id)}/verify`,
-        'POST',
-        {
-          expected_revision: expectedRevision,
-          probe_budget_authorized: true,
-          probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: resolvedCapNanos,
-          auto_publish_standard_price: publishAtCost,
-          retail_publication_consent: publishAtCost,
-          idempotency_key: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        },
-      );
-      if (!res?.data?.id) {
-        throw new Error('Invalid verification response.');
-      }
-      setActiveJobOverride(res.data);
-      onSaved();
-      void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t('Could not start verification.', '无法启动验证。'));
-    } finally {
-      setBusy(false);
-      setPendingMode(null);
-    }
+    void submitOnboarding(action);
   }
 
   const providerSegment = result?.provider_slug || '';
-  const keyScope = result?.identity?.short_label;
+  const keyScope = liveState?.identity?.short_label ?? result?.identity?.short_label;
+  const keyProblem = result?.vendor.enabled === false || (!result?.deduplicated && activeJob?.error_category === 'auth');
+  const keyHref = providerSegment ? `/admin/providers/${encodeURIComponent(providerSegment)}/keys` : '/admin/providers';
   const nextHref = providerSegment
     ? `/admin/providers/${encodeURIComponent(providerSegment)}/models${keyScope ? `?scope=1&key=${encodeURIComponent(keyScope)}` : ''}`
     : '/admin/providers';
@@ -253,27 +214,38 @@ export default function ProviderConnectDialog({
     if (typeof held === 'string' && held) heldReasons.add(held);
   }
 
-  const descriptionText = result?.deduplicated
-    ? t('This API key is already saved. Showing its current state without changing it.', '此 API 密钥已存在，以下为其当前真实状态（不会自动修改或复活暂停项）。')
-    : result
-      ? pollingActive
-        ? t('Key saved. Checking models, official pricing, and availability…', '密钥已保存，正在后台检查模型、官方报价与可用性…')
-        : reviewFirst && (activeJob?.status === 'waiting_pricing' || activeJob?.status === 'waiting_verification')
-          ? t('Open Models & Costs, choose a model and confirm its settlement cost before verification.', '进入模型与成本，选择要启用的模型，确认结算成本后再验证。')
-        : activeJob?.status === 'waiting_pricing'
-          ? t('Review models and costs. Confirm missing purchase prices before enabling.', '已发现模型。请查看模型与成本，补充缺失的采购价后再启用。')
-          : activeJob?.status === 'waiting_verification'
-            ? t('Free check complete. Choose below when you are ready to verify models.', '免费检查已完成，可在下方继续验证模型。')
-            : activeJob?.status === 'failed'
-              ? t('Key saved, but initial verification did not complete.', '密钥已保存，但首次验证未能完成。')
-              : format('Discovered {0} models · {1} ready', [activeJob?.discovered_count ?? 0, activeJob?.ready_count ?? 0])
-      : t('Paste your API key to connect.', '粘贴 API 密钥即可接入。');
+  const discovery = activeJob?.probe_budget_authorized === false;
+  const found = activeJob?.discovered_count ?? 0;
+  const matches = (liveState?.models ?? []).filter(row =>
+    row.vendor_id === vendorId && [row.upstream_model, row.model_alias].some(value =>
+      value.toLowerCase().replace(/[-_/]+/g, ' ').includes(modelQuery.trim().toLowerCase().replace(/[-_/]+/g, ' '))));
+  const chooseModel = !!result && !result.deduplicated && jobDone && activeJob?.status !== 'failed' && activeJob?.status !== 'cancelled' && !keyProblem && found > 0 && !!keyScope && !!providerSegment;
+  const descriptionText = !result
+    ? t('Paste the provider API key to get started.', '粘贴供应商的 API 密钥即可开始。')
+    : result.deduplicated
+      ? t('This key is already saved. No settings were changed.', '这把密钥已保存，原有设置保持不变。')
+      : pollingActive
+        ? progressLost
+          ? t('Key saved. Progress is temporarily unavailable. Do not submit it again.', '密钥已保存，暂时无法读取进度，无需重复提交。')
+          : discovery
+            ? t('Key saved. Looking up models and prices without paid calls.', '密钥已保存，正在免费查询模型和报价。')
+            : t('Key saved. Checking models and prices…', '密钥已保存，正在核价并验证模型…')
+        : keyProblem
+          ? t('Key saved. Check the credential and its permissions.', '密钥已保存，请检查密钥状态和上游权限。')
+          : activeJob?.status === 'failed' || activeJob?.status === 'cancelled'
+            ? t('Key saved. Open the model list to continue from the last confirmed result.', '密钥已保存，本次检查未完成。可从模型列表继续处理。')
+            : !found
+              ? t('Key saved. No models found. Refresh the catalog or enter an exact model ID.', '密钥已保存，未找到模型。可刷新目录或手动输入型号。')
+              : discovery
+                ? t('Key saved. Listing a model does not verify access. Choose a model to check its cost before testing.', '密钥已保存。查到型号不代表已试通。选择模型后可先核价、设置折扣，再决定是否验证。')
+                : t('Review verified models and any costs that still need confirmation.', '查看已验证的模型和仍需确认的成本。');
 
   const canSubmitKey = !busy && !uncertain && Boolean(organization) && Boolean(key.trim()) && Boolean(name.trim()) && Boolean(base.trim());
 
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <DialogContent
+        className="max-h-[92dvh] overflow-y-auto"
         onCloseAutoFocus={onCloseAutoFocus}
         onInteractOutside={event => { if (busy) event.preventDefault(); }}
         onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}
@@ -299,7 +271,7 @@ export default function ProviderConnectDialog({
                   required
                   value={key}
                   maxLength={8192}
-                  onChange={event => setKey(event.target.value)}
+                  onChange={event => { setKey(event.target.value); setIntent('discover_only'); }}
                   disabled={busy}
                   placeholder={t('Paste your API key', '粘贴您的 API 密钥')}
                 />
@@ -308,10 +280,37 @@ export default function ProviderConnectDialog({
 
               <div className="space-y-1.5 text-sm text-muted-foreground">
                 <p className="break-all">{t('Key destination', '密钥发送至')} · {base}</p>
-                {reviewFirst ? <p>{reviewNotice}</p> : <>
+              </div>
+              <div className="space-y-2 border-y py-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{t('After connecting', '接入后')}</span>
+                  {reviewFirst ? choices.discover_only : (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button type="button" variant="outline" size="sm" disabled={busy}>
+                          {action === 'discover_only' ? t('Free price lookup','免费查价') : action === 'verify_only' ? t('Automatic checks','自动选模试通') : t('Automatic checks and publication','自动选模并发布')} <ChevronDown className="size-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {(Object.keys(choices) as OnboardingActionMode[]).map(option => (
+                          <DropdownMenuItem key={option} onSelect={() => {setIntent(option);setError('');}}>
+                            {choices[option]}{option === action && <Check className="ml-auto size-4" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+                {action === 'discover_only' ? (
+                  <p>{t('Free. See models and prices before choosing what to test. No prices will be published.', '免费查找模型和报价，之后可选模型试用。本次不发起付费调用，也不发布售价。')}</p>
+                ) : <>
                   <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
-                  <p>{t('New selling prices start at verified cost. Existing prices and customer access stay unchanged.', '通过验证后，按采购成本补齐缺失的售价。已有售价和客户权限不变。')}</p>
+                  <p>{t('Any eligible model on this key may be tested within the shared limit. To pick models yourself, use free lookup.', '系统可从这把密钥下的所有已核价型号中自动选择并试通，共用本次上限。要自己挑选型号，请用免费查价。')}</p>
+                  <p>{action === 'verify_only'
+                    ? t('No selling prices or customer access will change.', '不发布售价，不更改客户权限。')
+                    : t('Add missing prices at verified cost. Existing prices and customer access stay unchanged.', '验证通过后，按核定成本补齐缺失的售价。已有售价和客户权限不变。')}</p>
                 </>}
+                {reviewFirst && <p className="text-muted-foreground">{reviewNotice}</p>}
               </div>
 
               <details>
@@ -319,23 +318,9 @@ export default function ProviderConnectDialog({
                   {t('Details & connection settings', '详细条件与连接设置')}
                 </summary>
                 <div className="mt-3 space-y-3">
-                  <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
-                    <li>
-                      {t(
-                        'Checks official pricing first; only models with verified rates and verifiable upstream token limits are tested.',
-                        '先核对官方报价，仅对有核实价格且可约束用量的模型执行验证。',
-                      )}
-                    </li>
-                    <li>
-                      {t(
-                        'Initial selling prices apply only to verified models in the matching platform currency with no existing selling price (0% markup by default), block below-cost conflicts, never grant access to all customers, and record an audit trail.',
-                        '标准售价仅适用于本次验证通过、币种与平台一致且尚无现行售价的模型（默认按核定采购价发布），自动阻断低于成本冲突，不向全体客户自动授权，并保留审计记录。',
-                      )}
-                    </li>
-                  </ul>
                   <div className="space-y-2">
+                    {action !== 'discover_only' && <>
                     {connectionBudget(busy, false)}
-                    {!reviewFirst && <>
                     <Label htmlFor="preset-probe-cap">{t(`Verification cost cap (${probeCurrency}, max 0.10)`, `本次验证上限（${probeCurrency}，最高 0.10）`)}</Label>
                     <Input
                       id="preset-probe-cap"
@@ -377,7 +362,7 @@ export default function ProviderConnectDialog({
                       required
                       maxLength={2048}
                       value={base}
-                      onChange={event => { setBase(event.target.value); resetBudget(); }}
+                      onChange={event => { setBase(event.target.value); setIntent('discover_only'); resetBudget(); }}
                       disabled={busy}
                     />
                   </div>
@@ -388,32 +373,6 @@ export default function ProviderConnectDialog({
                   </div>
                 </div>
               </details>
-          {!reviewFirst && !result && !uncertain && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!canSubmitKey}
-                onClick={() => void submitOnboarding('verify_only')}
-              >
-                {busy && pendingMode === 'verify_only'
-                  ? t('Connecting…')
-                  : t('Verify only', '仅验证，不发布售价')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!canSubmitKey}
-                onClick={() => void submitOnboarding('discover_only')}
-              >
-                {busy && pendingMode === 'discover_only'
-                  ? t('Connecting…')
-                  : t('Discover & check prices only (free)', '仅查模型与价格（不付费）')}
-              </Button>
-            </div>
-          )}
             </>
           )}
 
@@ -433,7 +392,7 @@ export default function ProviderConnectDialog({
               {result.deduplicated ? (
                 <p className="text-muted-foreground">
                   {result.vendor.enabled
-                    ? t('No duplicate key was created. Open the Provider page to review models and status.', '未创建重复密钥。请前往供应商页面查看模型与状态。')
+                    ? t('No duplicate was created. You can continue with the existing models and prices.', '未创建重复密钥，可继续管理已有模型与报价。')
                     : t('This existing key is currently paused and was not automatically re-enabled.', '该已有密钥当前处于暂停状态，未自动恢复启用。')}
                 </p>
               ) : activeJob ? (
@@ -471,55 +430,45 @@ export default function ProviderConnectDialog({
                       {t('Select Publish price in Models and costs.', '请在模型与成本中选择“发布售价”。')}
                     </p>
                   )}
-                  {reviewFirst && (activeJob.status === 'waiting_verification' || activeJob.status === 'failed') && connectionBudget(busy, false)}
-                  {!reviewFirst && (activeJob.status === 'waiting_verification' || activeJob.status === 'failed') && (
-                    <div className="space-y-2.5 border-t border-border/60 pt-2.5">
-                      <div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
-                        {connectionBudget(busy, false)}
-                        <Label htmlFor="retry-cap">{t('Verification limit (max 0.10)', '本次验证上限（最高 0.10）')}</Label>
-                        <Input id="retry-cap" disabled={busy} inputMode="decimal" value={probeCapInput} onChange={event=>setProbeCapInput(event.target.value)}/>
-                        <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
-                        <p>
-                          {t(
-                            'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Existing prices and access stay unchanged. Review models without a reliable quote separately.',
-                            '直连按厂商报价，其他渠道参考 OpenRouter。初始售价等于成本。已有售价和客户权限不变。没有可靠报价的模型等你确认。',
-                          )}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={busy}
-                          onClick={() => void continueVerification(true)}
-                        >
-                          {busy && pendingMode === 'verify_and_publish'
-                            ? t('Starting verification…', '正在启动验证…')
-                            : activeJob.status === 'failed'
-                              ? t('Retry & publish prices', '重试并发布售价')
-                              : t('Verify & publish prices', '验证并发布售价')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => void continueVerification(false)}
-                        >
-                          {busy && pendingMode === 'verify_only'
-                            ? t('Starting verification…', '正在启动验证…')
-                            : t('Verify only', '仅验证，不发布售价')}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
+                  {chooseModel && reviewFirst && <p className="text-xs text-muted-foreground">{reviewNotice}</p>}
                   {pollingActive && (
                     <p className="text-xs text-muted-foreground">
-                      {t('This job runs durably in the background; you can close this window without interrupting it.', '关闭窗口后，验证会在后台继续。')}
+                      {discovery
+                        ? t('You can close this window. The lookup will continue.', '关闭窗口后，模型和报价查询会在后台继续。')
+                        : t('Verification continues if you close this window.', '关闭窗口后，验证会在后台继续。')}
                     </p>
                   )}
                 </div>
               ) : null}
+            </div>
+          )}
+
+          {chooseModel && !!liveState?.models.length && (
+            <div className="space-y-2">
+              <Label htmlFor="connected-model">{t('Choose a model', '选择要使用的模型')}</Label>
+              <Input id="connected-model" type="search" value={modelQuery}
+                onChange={event => setModelQuery(event.target.value)}
+                placeholder={t('Search by model name or ID', '搜索模型名称或 ID')} />
+              <div className="max-h-[29dvh] divide-y overflow-y-auto overscroll-contain">
+                {matches.map(row => (
+                  <div key={row.model_alias} className="flex items-center justify-between gap-2 py-2">
+                    <div className="min-w-0 text-sm">
+                      <p className="break-all">{row.upstream_model}</p>
+                      <p className="text-xs text-muted-foreground">{row.callable_ready ? t('Available', '可调用')
+                        : row.operator_disabled ? t('Disabled', '已停用')
+                        : row.health_isolated ? t('Check connection', '待检查连接')
+                        : ['verified_contract','verified_free','verified_official'].includes(row.pricing_status)
+                          ? t('Price found', '已有报价') : t('Check purchase price', '待核价')}</p>
+                    </div>
+                    <Button asChild variant="outline" size="sm">
+                      <Link onClick={onClose} to={`${nextHref}&model=${encodeURIComponent(row.model_alias)}`}>
+                        {row.callable_ready ? t('Cost and trial', '成本与试用') : t('Review cost', '核对成本')}
+                      </Link>
+                    </Button>
+                  </div>
+                ))}
+                {!matches.length && <p className="py-2 text-sm">{t('No match here. Open the model list to search the upstream catalog.', '本次结果没有匹配项，可前往模型列表查找上游型号。')}</p>}
+              </div>
             </div>
           )}
 
@@ -533,13 +482,14 @@ export default function ProviderConnectDialog({
               <Button type="submit" disabled={!canSubmitKey}>
                 {busy
                   ? t('Connecting…')
-                  : reviewFirst ? t('Connect and review prices', '接入并核价')
-                  : t('Connect & publish prices', '确认接入并发布售价')}
+                  : choices[action]}
               </Button>
             ) : (
-              <Button variant={!reviewFirst && !result.deduplicated && (activeJob?.status === 'waiting_verification' || activeJob?.status === 'failed') ? 'outline' : 'default'} asChild>
-                <Link to={nextHref} onClick={onClose}>
-                  {jobDone ? t('Review models and costs', '查看模型与成本') : t('Open Provider', '查看供应商')}
+              <Button asChild>
+                <Link to={keyProblem ? keyHref : nextHref} onClick={onClose}>
+                  {keyProblem ? t('Check API keys', '检查密钥') : chooseModel
+                    ? t('All models and costs', '查看全部模型与成本')
+                    : jobDone ? t('Review models and costs', '查看模型与成本') : t('View progress', '查看进度')}
                 </Link>
               </Button>
             )}

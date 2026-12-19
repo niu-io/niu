@@ -400,3 +400,39 @@ A fixed charge per completed text request is a separate currency amount. Show it
 When opening a workspace model trial, respect an explicitly requested key. If a draft restores a key scoped to another model, reuse an authorized key from the current workspace before offering to create a new one.
 
 After a key change, keep a direct path from the key to its paused models even if all probes succeeded. Let administrators correct text costs while a price remains paused. Saving a correction must preserve the pause and customer price. Show the revised rates before explicit activation, and authorize only the revision reviewed.
+
+Provider onboarding defaults to catalog and price discovery across presets, custom endpoints and additional keys. Enter submits the displayed action. Verification requires a visible spending limit and explicit authorization. Publishing a missing price and widening workspace access are separate decisions.
+
+Keep the search and upstream results available after canceling a candidate. Identify batch variants before comparison. Keep selected models visible across filters and distinguish missing quotes from free usage. Compare any discount with both its original basis and current costs, showing increases before saving. On narrow screens associate usage labels and amounts directly with the model.
+
+Catalog errors must offer a retry within the current review, preserving the selected identifiers. When returning to comparison, a failed lookup of the reviewed channel must distinguish the prior model from confirmed candidates. Never restore a stale quote or imply availability from navigation history.
+
+Switching from a discount to individual rates must carry the discounted source amounts across all bands and request fees before currency conversion. Keep manual exceptions distinct and preserve them when recalculating a discount. Clearing exceptions requires an explicit action. Compare compatible costs to the standard selling schedule before submission and identify the affected meters. An unavailable selling price is not evidence of profitability.
+
+First-run Provider review keeps discovery available before platform currency setup. Explain the prerequisite before presenting a disabled rate editor, preserve the chosen model, and re-read the platform currency after a successful setup in another tab. Keep manual refresh available. A free catalog lookup must not promise paid verification. Scope result counts to the current selection and keep a direct route back to the full inventory.
+
+A quote comparison must name the applicable rates and conditions before approval. Show UTC weekdays, time windows, overnight boundaries, input thresholds and one-hour cache write charges when advertised. Never label a numbered condition as a price. Require cost review for time- or duration-dependent prices. Compare only like currencies and populated meters across all tier boundaries. Exclude cache-write ceilings from exact differences. Keep quote review in a single scroll area.
+
+A pending Provider key replacement must remain discoverable from the Provider list and administrator overview even while the original key is serving traffic. Link by Provider slug and visible key label. Load current impact for a unique pending match before offering any decision. Missing or ambiguous targets stay on the key list. Opening, reloading or closing a review never grants consent, submits a new secret or cancels pending work.
+
+Provider model editing distinguishes a display name from the exact upstream model, API model ID, permission to dispatch through a particular key, and visibility to visitors. Show both names in search results. Require a fresh decision for each change of upstream target. Renaming alone preserves the current price, authorization and availability. Keep the chosen name across catalog refreshes while updating other metadata. Clearing it restores the upstream name on the next sync. Flag possible price pauses before saving a change to the upstream target or capabilities. Reopen a paused offer for review only after reloading its identity, matching the source and model, and verifying the upstream target was retained. Never reactivate a price by opening a review.
+
+Show a reason next to each Provider candidate that requires cost review, including batch-only prices and missing meters. Count the full selection separately from models with usable prices. A mixed import defaults to free review. Removing an exception must preserve that decision until the operator explicitly changes it. Filtering a submitted batch or processing one member keeps the other members in scope, including after a same-tab reload. Restore only the display filter and read current status from the server. Never restore authorization to spend or publish.
+
+Model search accepts display names, readable fragments and exact IDs. In a provider comparison, retain matching configured sources alongside new candidates, and show the actual model identifiers. Distinguish batch variants, current purchase costs, paused prices, standard selling prices and advertised rates. A disabled mapping without an initial offer is not evidence of an operator pause. Share the first-price and offer lookup rules across the directory and provider details. Open the matching key and model from a comparison.
+
+When one upstream catalog fails during comparison, keep the query, the last reviewed identifier and unaffected results. Offer one source-specific retry, never a second retry for the same interrupted review. Show repeated failure without restoring an old quote or granting new authority.
+
+When a Provider edits a synchronized catalog name, show that an upstream refresh can overwrite it and keep the stable API model ID visible. Do not advertise a permanent alias unless it is stored independently of catalog refreshes.
+
+### Provider discovery and first model selection
+
+Default new credentials to free discovery across presets, custom connections and additional keys. Make profile-only creation explicit. Distinguish catalog visibility, credential authentication and successful model verification. Disclose the scope and spending limit of automatic verification before consent. Clear that choice when the credential or destination changes. Carry the selected connection and exact model alias through pricing, including counts and available actions. Let administrators deliberately return to all models on that key or across the provider.
+
+For an imported model, a completed catalog lookup must lead directly to review of applicable rates or entry of missing costs. Keep reference-only rates visible without using them to fill purchase prices. Distinguish a failed request from incomplete pricing and an ambiguous model match. Never instruct an administrator to import the same model again.
+
+Before replacing a Provider key, show current model coverage and backup availability for the selected key revision. Identify the interruption risk again when rates would pause. After switching, separate prices paused by that replacement from unrelated discoveries and earlier pauses. A review link may open the matching paused offer, never authorize it. Recheck the credential, alias, offer and saved revision before resuming a corrected price.
+
+For a healthy legacy route, resolve its exact callable catalog ID consistently in Provider search, model status and workspace trial links. Prefer the configured public ID when listed, then the exact published channel alias. Do not infer availability from display names, upstream names or similar versions.
+
+Model editing must preserve the selected key and model through save and review. Show the exact published ID when available. Let administrators return to the original upstream model without replacing its draft name or metadata. Disable unchanged saves in the form and in its submit handler.

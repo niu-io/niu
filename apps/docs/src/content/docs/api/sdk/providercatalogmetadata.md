@@ -10,6 +10,7 @@ description: "Generated TypeScript declaration for ProviderCatalogMetadata"
 ```typescript
 /** Platform catalog metadata. Advertised USD/token prices never configure Niu billing. */
 export type ProviderCatalogMetadata = {
+    readonly name_pinned?: boolean;
     name: string | null;
     description: string | null;
     context_length: number | null;
