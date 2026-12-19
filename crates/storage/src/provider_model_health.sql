@@ -19,6 +19,7 @@
     LEFT JOIN vendor_model_health h ON h.vendor_id=v.id AND h.model_alias=k.alias
 ), model_health AS MATERIALIZED (
     SELECT s.alias, count(k.alias)>0 AS has_key,
+           coalesce(bool_or(k.eligible),false) AS has_eligible_key,
            coalesce(bool_or(k.enabled AND k.eligible AND NOT k.cooling AND k.issue IS NULL),false) AS healthy,
            CASE min(k.issue) FILTER (WHERE k.eligible)
                WHEN 1 THEN 'upstream_region_unavailable'

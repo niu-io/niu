@@ -13,7 +13,8 @@
     JOIN vendor_models m ON m.alias=o.model_alias AND m.vendor_id=o.vendor_id
     JOIN vendor_supplier_ownership own ON own.vendor_id=m.vendor_id AND own.provider_id=o.provider_id
     JOIN model_health h ON h.alias=m.alias
-    WHERE o.active AND m.enabled AND niu_offer_qualification_current(o.provider_id,o.id,o.current_revision)
+    JOIN offer_state state ON state.id=o.id AND state.qualified
+    WHERE o.active AND m.enabled
 ), offer_counts AS (
     SELECT provider_id,count(*) FILTER (WHERE healthy) AS ready,
            count(*) FILTER (WHERE has_key AND NOT healthy) AS isolated
