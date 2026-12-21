@@ -275,6 +275,12 @@ export default function ProviderList() {
     [providerPresets, visible, presetQuery],
   );
 
+  const modelFamily = (item: ProviderPreset) =>
+    item.id === 'openrouter'
+      ? uiT('Multi-model router', '多模型聚合')
+      : item.id === 'volcengine'
+        ? uiT('Doubao / Ark', '豆包 / 方舟')
+        : item.modelFamily;
   return (
     <>
       {(preset || connected) && (
@@ -351,10 +357,12 @@ export default function ProviderList() {
                 <h2 id="configured-providers-title" className="text-sm font-medium text-muted-foreground">
                   {uiT('My providers', '我的供应商')}
                 </h2>
-                {disconnected.length>0 && !presetQuery.trim() && <Label>
-                  <Checkbox checked={showDisconnected} onCheckedChange={v=>setShowDisconnected(v===true)}/>
-                  {uiT('Show disconnected providers','显示已断开的供应商')} ({disconnected.length})
-                </Label>}
+                {disconnected.length > 0 && !presetQuery.trim() && (
+                  <Label className="flex cursor-pointer items-center gap-2 py-1 text-xs font-normal text-muted-foreground">
+                    <Checkbox checked={showDisconnected} onCheckedChange={v => setShowDisconnected(v === true)} />
+                    <span>{uiT('Show disconnected providers', '显示已断开的供应商')} ({disconnected.length})</span>
+                  </Label>
+                )}
                 {filteredConfigured.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{uiT('No provider by that name. Use Search models to look up a model ID.', '没有同名供应商。若输入的是型号，请点“用此名称查模型”。')}</p>
                 ) : (
@@ -389,17 +397,19 @@ export default function ProviderList() {
                               >
                                 {provider.name}
                               </Link>
-                              <p className="text-xs text-muted-foreground">
-                                {availability.usable
-                                  ? uiT(`${activeCount} connected`, `${activeCount} 个模型已连通`)
-                                  : availability.isolated
-                                    ? (provider.isolated_offers ?? 0) === 1
-                                      ? uiT('1 enabled model isolated by upstream errors; awaiting verification.', '1 个已启用模型因上游异常被隔离，待验证恢复。')
-                                      : uiF('{0} enabled models isolated by upstream errors; awaiting verification.', [provider.isolated_offers ?? 0])
-                                    : uiT(availability.detail)}
+                              <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
+                                <span>
+                                  {availability.usable
+                                    ? uiT(`${activeCount} connected`, `${activeCount} 个模型可用`)
+                                    : availability.isolated
+                                      ? (provider.isolated_offers ?? 0) === 1
+                                        ? uiT('1 model isolated by upstream errors', '1 个模型因上游异常隔离')
+                                        : uiT(`${provider.isolated_offers ?? 0} models isolated by upstream errors`, `${provider.isolated_offers ?? 0} 个模型因上游异常隔离`)
+                                      : uiT(availability.detail)}
+                                </span>
                                 {availability.usable && blockedCount > 0 && (
-                                  <Link className="ml-2 inline-block text-amber-800 underline underline-offset-4 dark:text-amber-300" to={`${detailHref}/models?status=review`}>
-                                    {uiT(`${blockedCount} isolated`, `${blockedCount} 个上游受阻`)}
+                                  <Link className="text-amber-800 underline underline-offset-4 dark:text-amber-300" to={`${detailHref}/models?status=review`}>
+                                    {uiT(`${blockedCount} isolated`, `${blockedCount} 个受阻`)}
                                   </Link>
                                 )}
                               </p>
@@ -515,10 +525,15 @@ export default function ProviderList() {
               ) : (
                 <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Available Providers')}>
                   {availablePresets.map(item => (
-                    <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 py-3.5">
-                      <span className="flex min-w-0 items-center gap-3 font-medium text-foreground">
+                    <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 py-3">
+                      <span className="flex min-w-0 items-center gap-3">
                         <ProviderMark preset={item} />
-                        <span className="truncate">{item.name}</span>
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium text-foreground">{item.name}</span>
+                          {modelFamily(item) && (
+                            <span className="block truncate text-xs text-muted-foreground">{modelFamily(item)}</span>
+                          )}
+                        </span>
                       </span>
                       <Button
                         variant={item.id === 'google' && visible.length === 0 ? 'default' : 'outline'}

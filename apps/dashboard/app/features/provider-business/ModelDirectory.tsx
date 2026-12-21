@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams, useLocation } from 'react-router';
 import { IconPlus, IconRefresh } from '@tabler/icons-react';
+import { TableSkeleton } from '@/components/PageSkeletons';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { workspaceModelsHref } from '@/shell/workspace-route';
 import PageHeader from '@/components/PageHeader';
@@ -279,14 +280,12 @@ export default function ModelDirectory() {
           <IconRefresh size={16} />
         </Button>
       </div>
-      {!discover && (!query || callable.length > 0) && (
+      {!discover && (!query || callable.length > 0) && publicIds !== undefined && (
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">
-            {publicIds === undefined
-              ? t('Checking public catalog…', '正在核对公开目录…')
-              : publicIds === null
-                ? t('Catalog unavailable. Refresh to retry.', '未能读取公开目录，请刷新重试。')
-                : t(`Callable models (${callable.length})`, `可调用模型（${callable.length}）`)}
+            {publicIds === null
+              ? t('Catalog unavailable. Refresh to retry.', '未能读取公开目录，请刷新重试。')
+              : t(`Callable models (${callable.length})`, `可调用模型（${callable.length}）`)}
           </h2>
           {callable.length > 0 && (
             <div className="divide-y border-y">
@@ -295,7 +294,7 @@ export default function ModelDirectory() {
                   <span className="break-all text-sm">{id}</span>
                   <Button asChild size="sm" variant="outline">
                     <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(id)}`}>
-                      {t('Try in workspace', '在工作空间试用')}
+                      {t('Try', '试用')}
                     </Link>
                   </Button>
                 </div>
@@ -319,12 +318,9 @@ export default function ModelDirectory() {
           )}
         </section>
       )}
-      <div role="status" className="text-sm text-muted-foreground">
-        {loading || providerDirectoryLoading
-          ? discover
-            ? t('Finding new models…', '正在查询已接入供应商的新模型…')
-            : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')
-          : discover
+      {!loading && !providerDirectoryLoading && (
+        <div role="status" className="text-sm text-muted-foreground">
+          {discover
             ? compare
               ? t(`${configured} configured sources · ${addable} available to add`, `已添加 ${configured} 条渠道 · 可添加 ${addable} 条渠道`)
               : t(`${addable} sources to compare`, `可添加 ${addable} 条渠道`)
@@ -332,7 +328,17 @@ export default function ModelDirectory() {
               `${configuredNames.size} models · ${configured} sources`,
               `${configuredNames.size} 个模型 · ${configured} 条渠道`,
             )}
-      </div>
+        </div>
+      )}
+      {(loading || providerDirectoryLoading) && !data.length && (
+        <TableSkeleton
+          columns={3}
+          rows={5}
+          label={discover
+            ? t('Finding new models…', '正在查询已接入供应商的新模型…')
+            : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')}
+        />
+      )}
       {!loading && !discover && configured > 0 && (
         <div className="flex flex-wrap gap-1">
           {(['all', 'ready', 'review', 'paused'] as const).map((which) => (

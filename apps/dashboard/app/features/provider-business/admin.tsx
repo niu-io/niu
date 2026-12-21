@@ -5,10 +5,12 @@ import MediaConsumption, { type MediaConsumptionRecord } from './MediaConsumptio
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useProviderParams, providerPathSegment } from '@/shell/provider-route';
 import {
+  IconArrowLeft,
   IconBuildings as Building2,
   IconChevronDown as ChevronDown,
   IconPlus as Plus,
   IconReceipt,
+  IconRefresh,
   IconShieldCheck as ShieldCheck,
   IconX as X,
 } from '@tabler/icons-react';
@@ -647,19 +649,33 @@ function Administration({ token }: { token: string }) {
   );
   const sectionAction =
     !internal && (section === 'usage' || section === 'settlements') ? (
-      <Button
-        variant="outline"
-        className="header-icon-action"
-        aria-label={uiT('Record payment')}
-        title={
-          payableBalances.length === 0 && data ? uiT('No unpaid balance to record') : uiT('Record payment')
-        }
-        disabled={!data || payableBalances.length === 0}
-        onClick={() => open('settlement')}
-      >
-        <Plus size={16} />
-        <span>{uiT('Record payment')}</span>
-      </Button>
+      <div className="flex items-center gap-1.5">
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={uiT('Refresh', '刷新')}
+          title={uiT('Refresh', '刷新')}
+          disabled={loading || (selected !== '' && !data && !error)}
+          onClick={() => setRevision((value) => value + 1)}
+        >
+          <IconRefresh size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="header-icon-action"
+          aria-label={uiT('Record payment')}
+          title={
+            payableBalances.length === 0 && data ? uiT('No unpaid balance to record') : uiT('Record payment')
+          }
+          disabled={!data || payableBalances.length === 0}
+          onClick={() => open('settlement')}
+        >
+          <Plus size={15} />
+          <span>{uiT('Record payment')}</span>
+        </Button>
+      </div>
     ) : null;
   function nanos(value: string) {
     if (!/^\d+(\.\d{1,9})?$/.test(value.trim()))
@@ -801,12 +817,12 @@ function Administration({ token }: { token: string }) {
     }
   }
   const emptyLedger = data?.balances?.length === 0 && data?.settlements?.length === 0;
-  const emptyAnalytics =
-    section === 'usage' &&
+  const emptyUsageData =
     data?.consumption?.length === 0 &&
-    data?.media_consumption?.length === 0 &&
-    (internal || emptyLedger);
+    (!Array.isArray(data?.media_consumption) || data.media_consumption.length === 0);
+  const emptyAnalytics = section === 'usage' && emptyUsageData && (internal || emptyLedger);
   const emptySettlements = section === 'settlements' && !internal && emptyLedger;
+  const [showEmptyBreakdowns, setShowEmptyBreakdowns] = useState(false);
   const sectionDescription = {
     overview: internal
       ? 'Choose which imported models are enabled.'
@@ -1025,74 +1041,88 @@ function Administration({ token }: { token: string }) {
             </div>
           )}
           {section === 'models' && (
-            <div className="provider-admin-block">
-              {!internal && selected && (
-                <ProviderProcurementAgreements
-                  key={`agreements:${selected}`}
-                  token={token}
-                  providerId={selected}
-                  refreshSignal={revision}
-                  onChanged={() => setRevision((value) => value + 1)}
-                />
-              )}
-              {pricingTab === 'media' && !internal ? (
-                <div className="space-y-4">
-                  <div>
-                    <Button type="button" onClick={() => setMediaRateModel(search.get('q') || '')}>
-                      {uiT('Publish media prices', '发布媒体价格')}
-                    </Button>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setPricingTab('models')}>
-                      {uiT('Back to models', '返回模型列表')}
-                    </Button>
-                  </div>
-                  <MediaRateHistory
-                    key={selected}
-                    token={token}
-                    supplier={selected}
-                    showConfiguredModels
-                    refreshSignal={mediaRateVersion}
-                  />
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button asChild variant="outline">
+            <div className="provider-admin-block space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+                <div className="flex min-w-0 flex-wrap items-center gap-3">
+                  <Button asChild variant="ghost" size="sm">
                     <Link
                       to={`/admin/providers/${providerPathSegment(selectedBusiness ?? { id: selected })}`}
                     >
-                      {uiT('Back to models', '返回模型与成本')}
+                      <IconArrowLeft size={15} aria-hidden="true" />
+                      <span>{uiT('Models and costs', '返回模型与成本')}</span>
                     </Link>
                   </Button>
-                  <Button variant="outline" onClick={() => setPricingTab('media')}>
-                    {uiT('Media pricing', '媒体定价')}
-                  </Button>
-                  {search.get('q') && (
-                    <Button onClick={() => open('offer', '', search.get('q') ?? '')}>
-                      {uiT('Review unit prices', '核对单价')}
-                    </Button>
+                  {pricingTab === 'media' && !internal && (
+                    <h2 className="text-base font-semibold">{uiT('Media pricing', '媒体定价')}</h2>
                   )}
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {pricingTab === 'media' && !internal ? (
+                    <>
+                      <Button type="button" variant="outline" size="sm" onClick={() => setPricingTab('text')}>
+                        {uiT('Procurement agreements', '采购约定')}
+                      </Button>
+                      <Button type="button" size="sm" onClick={() => setMediaRateModel(search.get('q') || '')}>
+                        <Plus size={15} aria-hidden="true" />
+                        <span>{uiT('Publish media prices', '发布媒体价格')}</span>
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button variant="outline" size="sm" onClick={() => setPricingTab('media')}>
+                        {uiT('Media pricing', '媒体定价')}
+                      </Button>
+                      {search.get('q') && (
+                        <Button size="sm" onClick={() => open('offer', '', search.get('q') ?? '')}>
+                          {uiT('Review unit prices', '核对单价')}
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+              {pricingTab === 'media' && !internal ? (
+                <MediaRateHistory
+                  key={selected}
+                  token={token}
+                  supplier={selected}
+                  showConfiguredModels
+                  refreshSignal={mediaRateVersion}
+                />
+              ) : (
+                !internal && selected && (
+                  <ProviderProcurementAgreements
+                    key={`agreements:${selected}`}
+                    token={token}
+                    providerId={selected}
+                    refreshSignal={revision}
+                    onChanged={() => setRevision((value) => value + 1)}
+                  />
+                )
               )}
             </div>
           )}
           {section === 'usage' && (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                {[7, 30, 90].map((days) => (
-                  <Button
-                    key={days}
-                    size="sm"
-                    aria-pressed={period === days}
-                    variant={period === days ? 'secondary' : 'outline'}
-                    onClick={() =>
-                      setSearch((current) => {
-                        current.set('days', String(days));
-                        return current;
-                      })
-                    }
-                  >
-                    {uiT(`Last ${days} days`, `最近 ${days} 天`)}
-                  </Button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[7, 30, 90].map((days) => (
+                    <Button
+                      key={days}
+                      size="sm"
+                      aria-pressed={period === days}
+                      variant="outline"
+                      onClick={() =>
+                        setSearch((current) => {
+                          current.set('days', String(days));
+                          return current;
+                        })
+                      }
+                    >
+                      {uiT(`Last ${days} days`, `最近 ${days} 天`)}
+                    </Button>
+                  ))}
+                </div>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1102,71 +1132,100 @@ function Administration({ token }: { token: string }) {
                   {uiT('Export usage CSV', '导出用量 CSV')}
                 </Button>
               </div>
-              {(Boolean(data?.consumption?.length) ||
-                (Array.isArray(data?.media_consumption) && data.media_consumption.length === 0)) && (
-                <div className="provider-admin-section-heading">
-                  <h2>{uiT('Consumption by model')} · {uiT(`Last ${period} days`, `最近 ${period} 天`)}</h2>
-                </div>
-              )}
-              {data?.consumption?.length ? (
-                <div className="table-wrap">
-                  <ShadcnTable className="provider-ledger provider-usage-rows">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{uiT('Model')}</TableHead>
-                        <TableHead className="text-right">{uiT('Requests')}</TableHead>
-                        <TableHead className="text-right">{uiT('Input / output tokens')}</TableHead>
-                        {!internal && (
-                          <>
-                            <TableHead className="text-right">{uiT('Accrued charges')}</TableHead>
-                            <TableHead className="text-right">{uiT('Unpaid')}</TableHead>
-                          </>
-                        )}
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {textUsageByModel(data).map((row) => (
-                        <TableRow key={JSON.stringify([row.model_alias, row.currency])}>
-                          <TableCell data-label={uiT('Model')}>{row.model_alias}</TableCell>
-                          <TableCell data-label={uiT('Requests')} className="text-right tabular-nums">
-                            {Number(row.requests).toLocaleString(readUILocale())}
-                          </TableCell>
-                          <TableCell data-label={uiT('Input / output tokens')} className="text-right tabular-nums">
-                            {(BigInt(row.prompt_tokens) + BigInt(row.completion_tokens)).toLocaleString(
-                              readUILocale(),
-                            )}{' '}
-                            ({BigInt(row.prompt_tokens).toLocaleString(readUILocale())} /{' '}
-                            {BigInt(row.completion_tokens).toLocaleString(readUILocale())})
-                          </TableCell>
-                          {!internal && (
-                            <>
-                              <TableCell data-label={uiT('Accrued charges')} className="text-right tabular-nums">
-                                {money(row.amount_nanos, row.currency)}
-                              </TableCell>
-                              <TableCell data-label={uiT('Unpaid')} className="text-right tabular-nums">
-                                {money(row.unpaid_nanos, row.currency)}
-                              </TableCell>
-                            </>
-                          )}
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </ShadcnTable>
-                </div>
-              ) : Array.isArray(data?.media_consumption) && data.media_consumption.length === 0 ? (
-                <Empty className="supplier-ledger-empty">
+              {emptyAnalytics ? (
+                <Empty className="min-h-60 bg-transparent py-14">
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
-                      <Building2 size={18} aria-hidden="true" />
+                      <IconReceipt size={18} aria-hidden="true" />
                     </EmptyMedia>
-                    <EmptyTitle>{uiT('No usage for this period', '所选时段没有用量')}</EmptyTitle>
+                    <EmptyTitle>{uiT('No usage or settlements yet', '暂无用量与结算记录')}</EmptyTitle>
+                    <EmptyDescription>
+                      {uiT(
+                        'Usage, accrued payables, and payment records will appear here once requests run through this provider.',
+                        '有请求经由该供应商执行后，用量、应付费用与付款记录会显示在这里。',
+                      )}
+                    </EmptyDescription>
                   </EmptyHeader>
+                  {!showEmptyBreakdowns && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setShowEmptyBreakdowns(true)}
+                    >
+                      {uiT('Inspect request breakdowns', '查看按请求明细')}
+                    </Button>
+                  )}
                 </Empty>
-              ) : null}
-              <MediaConsumption records={data?.media_consumption} administrator internal={internal} />
+              ) : (
+                <>
+                  {(Boolean(data?.consumption?.length) ||
+                    (Array.isArray(data?.media_consumption) && data.media_consumption.length === 0)) && (
+                    <div className="provider-admin-section-heading">
+                      <h2>{uiT('Consumption by model')} · {uiT(`Last ${period} days`, `最近 ${period} 天`)}</h2>
+                    </div>
+                  )}
+                  {data?.consumption?.length ? (
+                    <div className="table-wrap">
+                      <ShadcnTable className="provider-ledger provider-usage-rows">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>{uiT('Model')}</TableHead>
+                            <TableHead className="text-right">{uiT('Requests')}</TableHead>
+                            <TableHead className="text-right">{uiT('Input / output tokens')}</TableHead>
+                            {!internal && (
+                              <>
+                                <TableHead className="text-right">{uiT('Accrued charges')}</TableHead>
+                                <TableHead className="text-right">{uiT('Unpaid')}</TableHead>
+                              </>
+                            )}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {textUsageByModel(data).map((row) => (
+                            <TableRow key={JSON.stringify([row.model_alias, row.currency])}>
+                              <TableCell data-label={uiT('Model')}>{row.model_alias}</TableCell>
+                              <TableCell data-label={uiT('Requests')} className="text-right tabular-nums">
+                                {Number(row.requests).toLocaleString(readUILocale())}
+                              </TableCell>
+                              <TableCell data-label={uiT('Input / output tokens')} className="text-right tabular-nums">
+                                {(BigInt(row.prompt_tokens) + BigInt(row.completion_tokens)).toLocaleString(
+                                  readUILocale(),
+                                )}{' '}
+                                ({BigInt(row.prompt_tokens).toLocaleString(readUILocale())} /{' '}
+                                {BigInt(row.completion_tokens).toLocaleString(readUILocale())})
+                              </TableCell>
+                              {!internal && (
+                                <>
+                                  <TableCell data-label={uiT('Accrued charges')} className="text-right tabular-nums">
+                                    {money(row.amount_nanos, row.currency)}
+                                  </TableCell>
+                                  <TableCell data-label={uiT('Unpaid')} className="text-right tabular-nums">
+                                    {money(row.unpaid_nanos, row.currency)}
+                                  </TableCell>
+                                </>
+                              )}
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </ShadcnTable>
+                    </div>
+                  ) : Array.isArray(data?.media_consumption) && data.media_consumption.length === 0 ? (
+                    <Empty className="supplier-ledger-empty">
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon">
+                          <Building2 size={18} aria-hidden="true" />
+                        </EmptyMedia>
+                        <EmptyTitle>{uiT('No usage for this period', '所选时段没有用量')}</EmptyTitle>
+                      </EmptyHeader>
+                    </Empty>
+                  ) : null}
+                  <MediaConsumption records={data?.media_consumption} administrator internal={internal} />
+                </>
+              )}
             </>
           )}
-          {!internal && (section === 'overview' || section === 'usage' || section === 'settlements') && (
+          {!internal && (section === 'overview' || (section === 'usage' && !emptyAnalytics) || section === 'settlements') && (
             <div className="provider-admin-block">
               <div className="provider-admin-section-heading">
                 <h2>{uiT('Provider payables · all periods', '供应商应付 · 全部时段')}</h2>
@@ -1204,7 +1263,7 @@ function Administration({ token }: { token: string }) {
               </div>
             </div>
           )}
-          {!internal && (section === 'usage' || section === 'settlements') && selected && (
+          {!internal && ((section === 'usage' && (!emptyAnalytics || showEmptyBreakdowns)) || section === 'settlements') && selected && (
             <ProviderPayableBreakdowns
               token={token}
               providerId={selected}
@@ -1212,7 +1271,7 @@ function Administration({ token }: { token: string }) {
               onReconciled={() => setRevision((value) => value + 1)}
             />
           )}
-          {!internal && (section === 'usage' || section === 'settlements') && (
+          {!internal && ((section === 'usage' && !emptyAnalytics) || section === 'settlements') && (
             <>
               <div className="provider-admin-section-heading">
                 <h2>{uiT('Payment history')}</h2>

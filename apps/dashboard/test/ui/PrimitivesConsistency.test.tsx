@@ -1215,11 +1215,42 @@ it('carries discounted source rates into precise edits and checks selling limits
   expect(costs).toContain('inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key)');
 });
 
+it('keeps the full provider model list mounted after single-model actions without hijacking the page heading or duplicating rate lines', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).not.toContain('本次验证结果');
+  expect(costs).not.toContain('仅统计本次选择的模型，其他模型未计入。');
+  expect(costs).not.toContain('在工作空间试用');
+  expect(costs).not.toContain('高级定价与采购约定');
+  expect(costs).toContain('!filterToBatch && !scope');
+  expect(costs).toContain('data-highlighted=');
+  expect(costs).toContain('refMatchesCost');
+  expect(costs).toContain('<PageHeader');
+  expect(costs).toContain('<TableSkeleton');
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  expect(keys).toContain('<PageHeader');
+  expect(keys).not.toContain('border-l-2 border-amber-500');
+  const admin = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
+  expect(admin).toContain('emptyAnalytics');
+  expect(admin).toContain('No usage or settlements yet');
+  // Never regress to bare unstyled loading paragraphs across Provider surfaces or app shell Suspense.
+  for (const rel of [
+    'app/features/provider-business/ModelCosts.tsx',
+    'app/features/provider-business/AddChannelModels.tsx',
+    'app/features/provider-business/PricingCurrencyNotice.tsx',
+    'app/features/provider-business/ModelDirectory.tsx',
+    'app/features/providers/components/ProvidersView.tsx',
+    'app/shell/AppLayout.tsx',
+  ]) {
+    const src = readFileSync(resolve(rel), 'utf8');
+    expect(src, rel).not.toMatch(/<p[^>]*role="status"[^>]*>\s*\{[^}]*(?:Loading|Reading|Checking|正在读取|正在加载|正在查找|正在检查|正在核对)[^}]*\}\s*<\/p>/);
+  }
+});
+
 it('keeps first-run discovery free and resumes model pricing after currency setup', () => {
   const read = (name: string) => readFileSync(resolve(`app/${name}.tsx`), 'utf8');
   expect(read('features/providers/components/ProviderConnectDialog')).toContain('activeJob?.probe_budget_authorized === false');
-  expect(read('features/provider-business/ModelCosts')).toContain("t('Verification results','本次验证结果')");
   expect(read('features/provider-business/ModelCosts')).toContain("t('Back to models','返回模型列表')");
+  expect(read('features/provider-business/ModelCosts')).toContain('recentAction');
   expect(read('features/platform-settings/platform-currency')).toContain('notifyCurrencySaved();');
   expect(read('shell/platform-currency')).toContain("channel.postMessage('refresh')");
 });

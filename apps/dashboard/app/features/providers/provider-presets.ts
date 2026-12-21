@@ -15,22 +15,22 @@ import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import type { ProviderAdapter, ProviderIntegrationType } from './api';
 
 /** Only brand presentation and bilingual lookup aliases are bundled; connection instructions come from the backend registry. */
-const brands: Record<string, {logo?: string; monochrome?: boolean; searchAliases?: string[]}> = {
+const brands: Record<string, {logo?: string; monochrome?: boolean; modelFamily?: string; searchAliases?: string[]}> = {
   openrouter: {logo: openrouter, monochrome: true, searchAliases: ['openrouter', '聚合', '路由']},
   fastrouter: {logo: fastrouter, searchAliases: ['fastrouter']},
   babelark: {logo: babelark, searchAliases: ['babelark', '巴别']},
   qiniu: {logo: qiniu, searchAliases: ['qiniu', '七牛', '七牛云']},
-  deepseek: {logo: deepseek, searchAliases: ['deepseek', '深度求索']},
-  google: {logo: gemini, searchAliases: ['google', '谷歌', 'google ai studio', 'gemini', '双子座']},
-  typesafe: {logo: typesafe, monochrome: true, searchAliases: ['typesafe', 'typesafeai', 'jev', 'system one', 'systemone', '系统一', '判断']},
-  openai: {logo: openai, monochrome: true, searchAliases: ['openai', 'gpt', 'chatgpt']},
-  anthropic: {logo: anthropic, monochrome: true, searchAliases: ['anthropic', 'claude', '克劳德']},
-  qwen: {logo: qwen, searchAliases: ['qwen', 'qianwen', 'qianwenai', '千问', '千问平台', '千问ai平台', '通义', '通义千问', '百炼', '阿里云', 'dashscope', '国内']},
-  'qwen-intl': {logo: qwen, searchAliases: ['qwen', 'qwencloud', 'qianwen', '千问', '千问国际', '国际', '海外', 'alibaba', 'dashscope-intl']},
-  glm: {logo: zai, monochrome: true, searchAliases: ['glm', '智谱', 'zhipu', 'bigmodel', 'z.ai']},
+  deepseek: {logo: deepseek, modelFamily: 'DeepSeek', searchAliases: ['deepseek', '深度求索']},
+  google: {logo: gemini, modelFamily: 'Gemini', searchAliases: ['google', '谷歌', 'google ai studio', 'gemini', '双子座']},
+  typesafe: {logo: typesafe, monochrome: true, modelFamily: 'Jev', searchAliases: ['typesafe', 'typesafeai', 'jev', 'system one', 'systemone', '系统一', '判断']},
+  openai: {logo: openai, monochrome: true, modelFamily: 'GPT / o-series', searchAliases: ['openai', 'gpt', 'chatgpt']},
+  anthropic: {logo: anthropic, monochrome: true, modelFamily: 'Claude', searchAliases: ['anthropic', 'claude', '克劳德']},
+  qwen: {logo: qwen, modelFamily: 'Qwen', searchAliases: ['qwen', 'qianwen', 'qianwenai', '千问', '千问平台', '千问ai平台', '通义', '通义千问', '百炼', '阿里云', 'dashscope', '国内']},
+  'qwen-intl': {logo: qwen, modelFamily: 'Qwen', searchAliases: ['qwen', 'qwencloud', 'qianwen', '千问', '千问国际', '国际', '海外', 'alibaba', 'dashscope-intl']},
+  glm: {logo: zai, monochrome: true, modelFamily: 'GLM', searchAliases: ['glm', '智谱', 'zhipu', 'bigmodel', 'z.ai']},
   volcengine: {logo: volcengine, searchAliases: ['volcengine', '火山', '火山引擎', '豆包', '方舟', 'ark', 'doubao']},
-  minimax: {logo: minimax, searchAliases: ['minimax', '海螺']},
-  'minimax-cn': {logo: minimax, searchAliases: ['minimax', '海螺', '国内']},
+  minimax: {logo: minimax, modelFamily: 'MiniMax', searchAliases: ['minimax', '海螺']},
+  'minimax-cn': {logo: minimax, modelFamily: 'MiniMax', searchAliases: ['minimax', '海螺', '国内']},
 };
 export type ProviderPreset = {
   id: string;
@@ -40,6 +40,7 @@ export type ProviderPreset = {
   website: string;
   logo?: string;
   monochrome?: boolean;
+  modelFamily?: string;
   integration: ProviderIntegrationType;
   searchAliases: string[];
 };
@@ -54,6 +55,7 @@ export function providerPreset(descriptor: ProviderServiceDescriptor): ProviderP
     integration: descriptor.id,
     logo: brand?.logo,
     monochrome: brand?.monochrome,
+    modelFamily: brand?.modelFamily,
     searchAliases: brand?.searchAliases ?? [],
   };
 }

@@ -718,7 +718,7 @@ export default function AppLayout() {
                   ) : token && !supplierArea && !settingsArea && (workspaceLoading || !authorityWorkspacesReady) ? (
                     <WorkspaceShellSkeleton label={t('Loading workspace…', '正在加载工作空间…')} />
                   ) : (
-                    <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">{t('Loading page…', '正在加载页面…')}</p>}>
+                    <Suspense fallback={<WorkspaceShellSkeleton label={t('Loading page…', '正在加载页面…')} />}>
                       <TabResourceContext.Provider value={JSON.stringify([shown.location.pathname, effectiveActiveWorkspace?.id])}>
                         <Fragment key={authorityKey || 'anonymous'}>{settingsBackground.content ?? (settingsBackground.pendingReturn ? <WorkspaceShellSkeleton label={t('Opening workspace…', '正在打开工作空间…')} /> : null)}</Fragment>
                       </TabResourceContext.Provider>

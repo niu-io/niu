@@ -2,6 +2,7 @@ import type { ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { useEffect, useState } from 'react';
 import { IconChevronDown, IconRefresh } from '@tabler/icons-react';
+import { ListRowsSkeleton } from '@/components/PageSkeletons';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -348,7 +349,7 @@ export function AddChannelModels({
           <section className="space-y-2">
             <h3 className="break-all font-semibold">{exact}</h3>
             {!catalog ? (
-              <p role="status">{t('Checking availability…', '正在检查该密钥能否访问此模型…')}</p>
+              <ListRowsSkeleton rows={2} label={t('Checking availability…', '正在检查该密钥能否访问此模型…')} />
             ) : changed && !error ? (
               <p role="alert">
                 {t('Already added or no longer listed.', '模型已添加或已下架，请重新选择。')}
@@ -429,15 +430,18 @@ export function AddChannelModels({
                   setQuery(e.target.value);
                 }}
               />
-              <p role="status" className="text-xs text-muted-foreground">
-                {catalog
-                  ? t(
-                      `${catalog.length} in catalog · ${available.length} available to add · ${selected.length} selected`,
-                      `上游 ${catalog.length} 个 · 可添加 ${available.length} 个 · 已选 ${selected.length} 个`,
-                    )
-                  : t('Reading model catalog…', '正在读取上游目录…')}
-              </p>
+              {catalog && (
+                <p role="status" className="text-xs text-muted-foreground tabular-nums">
+                  {t(
+                    `${catalog.length} in catalog · ${available.length} available to add · ${selected.length} selected`,
+                    `上游 ${catalog.length} 个 · 可添加 ${available.length} 个 · 已选 ${selected.length} 个`,
+                  )}
+                </p>
+              )}
               <div className="max-h-[41dvh] overflow-y-auto divide-y border-y">
+                {!catalog && (
+                  <ListRowsSkeleton rows={5} label={t('Reading model catalog…', '正在读取上游目录…')} className="py-2" />
+                )}
                 {visible.map((m) => (
                   <Label key={m.id} className="flex cursor-pointer items-center gap-3 py-3 px-1">
                     <Checkbox
@@ -583,7 +587,7 @@ export function AddChannelModels({
             </Button>
           )}
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            {requestedModel ? t('Back to results','返回结果') : t('Cancel', '取消')}
+            {requestedModel ? t('Back', '返回') : t('Cancel', '取消')}
           </Button>
           {catalogFailed ? (
             <Button disabled={busy || !connection} onClick={() => setRequestKey({ id: key })}>

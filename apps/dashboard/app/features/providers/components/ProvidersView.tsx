@@ -4,9 +4,9 @@ import { endpointCurrency, useProbeBudget } from '@/features/providers/use-probe
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
 import { Link, useSearchParams } from 'react-router';
-import { IconDots, IconKey, IconPencil as Pencil, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert } from '@tabler/icons-react';
+import { IconDots, IconKey, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -16,7 +16,7 @@ import { Label } from '@/components/ui/label';
 import { pooledConnectionsFor } from '@/features/provider-business/provider-model-actions';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import PageHeader from '@/components/PageHeader';
-import { FormSectionSkeleton } from '@/components/PageSkeletons';
+import { FormSectionSkeleton, ListRowsSkeleton } from '@/components/PageSkeletons';
 import { invalidateForMutation } from '@/lib/query-cache';
 import type { AdminSession } from '@/shell/dashboard-context';
 import { Button } from '@/components/ui/button';
@@ -1127,22 +1127,22 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
   return <section className="empty-region min-w-0 space-y-4">
     {embedded ? (
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-[15px] font-semibold">{uiT("API keys", "API 密钥")}</h2>
-        </div>
-        {!fixedConnectionId && canManage && connections.length > 0 && (
-          <div className="flex items-center gap-2">
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={uiT("Refresh API keys", "刷新 API 密钥")} title={uiT("Refresh API keys", "刷新 API 密钥")} disabled={busy || loadingConnections} onClick={() => void refreshConnections()}>
-              <IconRefresh size={15} className={loadingConnections ? 'animate-spin' : undefined} aria-hidden="true" />
-            </Button>
-            <Button type="button" size="sm" variant={connections.some(c => c.enabled && c.has_credential) ? 'outline' : 'default'} onClick={event => { credentialTrigger.current = event.currentTarget; setError(''); openKeyForm(); }}>
-              <IconPlus size={15} aria-hidden="true" />
-              <span>{providerId ? uiT("Add API key") : uiT("Add provider")}</span>
-            </Button>
-          </div>
-        )}
-      </div>
+      !fixedConnectionId && canManage && connections.length > 0 ? (
+        <PageHeader
+          title={uiT("API keys & health", "密钥与健康")}
+          action={
+            <div className="flex items-center gap-1.5">
+              <Button type="button" size="icon-sm" variant="ghost" aria-label={uiT("Refresh API keys", "刷新 API 密钥")} title={uiT("Refresh API keys", "刷新 API 密钥")} disabled={busy || loadingConnections} onClick={() => void refreshConnections()}>
+                <IconRefresh size={16} className={loadingConnections ? 'animate-spin' : undefined} aria-hidden="true" />
+              </Button>
+              <Button type="button" size="sm" variant={connections.some(c => c.enabled && c.has_credential) ? 'outline' : 'default'} onClick={event => { credentialTrigger.current = event.currentTarget; setError(''); openKeyForm(); }}>
+                <IconPlus size={15} aria-hidden="true" />
+                <span>{providerId ? uiT("Add API key", "添加密钥") : uiT("Add provider", "添加供应商")}</span>
+              </Button>
+            </div>
+          }
+        />
+      ) : null
     ) : (
       <>
         <h2 className="sr-only">{uiT("API keys", "API 密钥")}</h2>
@@ -1210,7 +1210,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             />
           </div>
         )}
-        <ul className="space-y-3" aria-label={uiT("Provider API keys", "供应商 API 密钥")}>
+        <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT("Provider API keys", "供应商 API 密钥")}>
         {connections
           .filter(connection => {
             const q = keyFilter.trim().toLowerCase();
@@ -1280,7 +1280,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     ? uiT('Awaiting verification', '待验证恢复')
                     : isCoolingDown
                       ? uiT('Cooling down', '上游冷却中')
-                      : uiT('Upstream isolated', '上游隔离待验证')
+                      : uiT('Upstream isolated', '上游受阻')
                   : pausedByRotation.length > 0 && !effectiveCallableCount
                     ? uiT('Review costs after replacement', '换钥后待核价')
                   : isWaitingPricing
@@ -1302,60 +1302,61 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const activePoolCount = pooledConnectionsFor(connection, connections).filter(
             candidate => candidate.enabled && candidate.has_credential,
           ).length;
+          const identityLine = [
+            badge.shortLabel && !connection.name.endsWith(badge.shortLabel) ? badge.shortLabel : '',
+            badge.maskedLast4 ?? '',
+            badge.disambiguator ?? '',
+          ].filter(Boolean).join(' · ');
+          const needsVerifyBtn = !legacyAdapter && !needsKey && connection.enabled && connection.identity?.last_verification_status === 'discovered_unverified';
+          const scopedModelsHref = modelsHref && connection.identity?.short_label
+            ? `${modelsHref}?scope=1&key=${encodeURIComponent(connection.identity.short_label)}`
+            : modelsHref;
           return (
-            <li key={connection.id} className="border-t py-5 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
-                    <IconKey size={18} />
+            <li key={connection.id} className="space-y-3 py-4">
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
+                    <IconKey size={16} />
                   </span>
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      {badge.shortLabel && !connection.name.endsWith(badge.shortLabel) && <Badge variant="secondary" className="font-mono text-xs">{badge.shortLabel}</Badge>}
-                      <h2 className="font-semibold break-words">{connection.name}</h2>
-                      {badge.maskedLast4 && <span className="font-mono text-xs text-muted-foreground">{badge.maskedLast4}</span>}
-                      {badge.disambiguator && <Badge variant="outline" className="font-mono text-xs">{badge.disambiguator}</Badge>}
+                      <h2 className="text-sm font-semibold text-foreground break-words">{connection.name}</h2>
                       <Badge variant={statusBadgeVariant}>
                         {statusBadgeLabel}
                       </Badge>
-                      {isReady && !isUpstreamIsolated && isCoolingDown && (
+                      {isReady && !isUpstreamIsolated && (isCoolingDown || effectiveIsolatedCount > 0) && (
                         <Badge variant="destructive">
-                          {isCooldownAwaitingVerification
-                            ? uiT('Awaiting verification', '待验证恢复')
-                            : uiT('Cooling down', '冷却中')}
-                        </Badge>
-                      )}
-                      {isReady && !isUpstreamIsolated && effectiveIsolatedCount > 0 && (
-                        <Badge variant="destructive">
-                          {uiF('{0} upstream isolated', [effectiveIsolatedCount])}
-                        </Badge>
-                      )}
-                      {isReady && activePoolCount > 1 && (
-                        <Badge variant="outline">
-                          {uiT(`${activePoolCount} keys on this endpoint · verified models only`, `同一地址有 ${activePoolCount} 把启用密钥，按模型分别验证`)}
+                          {isCoolingDown
+                            ? isCooldownAwaitingVerification
+                              ? uiT('Awaiting verification', '待验证恢复')
+                              : uiT('Cooling down', '冷却中')
+                            : uiF('{0} upstream isolated', [effectiveIsolatedCount])}
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {uiT(providerAdapterApiLabels[connection.adapter])} · <span className="font-mono break-all">{connection.api_base}</span>
+                    <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+                      {identityLine && <span className="font-mono text-foreground/80">{identityLine}</span>}
+                      <span>{uiT(providerAdapterApiLabels[connection.adapter])}</span>
+                      <span className="font-mono break-all">{connection.api_base}</span>
                     </p>
-                    {connection.identity && (
-                      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                        {connection.identity.added_at && (
-                          <span>{uiF("Added {0}", [connection.identity.added_at.slice(0, 10)])}</span>
-                        )}
-                        {connection.identity.last_rotated_at && (
-                          <span>{uiF("Last replaced {0}", [connection.identity.last_rotated_at.slice(0, 10)])}</span>
-                        )}
-                        {!connection.enabled && connection.identity.paused_at && (
-                          <span>{uiF("Paused {0}", [connection.identity.paused_at.slice(0, 10)])}</span>
-                        )}
-                      </p>
-                    )}
+                    <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                      {connection.identity?.added_at && (
+                        <span>{uiF("Added {0}", [connection.identity.added_at.slice(0, 10)])}</span>
+                      )}
+                      {connection.identity?.last_rotated_at && (
+                        <span>{uiF("Last replaced {0}", [connection.identity.last_rotated_at.slice(0, 10)])}</span>
+                      )}
+                      {!connection.enabled && connection.identity?.paused_at && (
+                        <span>{uiF("Paused {0}", [connection.identity.paused_at.slice(0, 10)])}</span>
+                      )}
+                      {isReady && activePoolCount > 1 && (
+                        <span>{uiT(`${activePoolCount} keys share this endpoint`, `同地址共 ${activePoolCount} 把密钥，按模型分流`)}</span>
+                      )}
+                    </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {needsKey ? (
                     <Button
                       type="button"
@@ -1369,8 +1370,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         setReconnectingConnection(connection);
                       }}
                     >
-                      <IconKey size={15} aria-hidden="true" />
-                      <span>{legacyAdapter ? uiT("Set up Provider connection", "使用供应商预设配置") : uiT("Enter API key & enable", "配置 API 密钥并启用")}</span>
+                      <span>{legacyAdapter ? uiT("Set up connection", "预设配置") : uiT("Enter API key", "配置密钥")}</span>
                     </Button>
                   ) : !connection.enabled ? (
                     <Button
@@ -1383,67 +1383,47 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         setResumeTarget(connection);
                       }}
                     >
-                      <IconPower size={15} aria-hidden="true" />
-                      <span>{uiT("Resume key", "恢复密钥")}</span>
+                      <IconPower size={14} aria-hidden="true" />
+                      <span>{uiT("Resume", "恢复")}</span>
                     </Button>
-                  ) : !embedded && modelsHref ? (
-                    <Button asChild size="sm">
-                      <Link to={modelsHref}>{uiT("Select models", "选择可用模型")}</Link>
+                  ) : connection.rotation_pending ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={event => openRotateKeyDialog(connection, event.currentTarget)}
+                    >
+                      <span>{uiT('Review replacement', '查看换钥进度')}</span>
                     </Button>
-                  ) : null}
-                  {!legacyAdapter && !needsKey && connection.enabled && connection.identity?.last_verification_status === 'discovered_unverified' && (
+                  ) : needsVerifyBtn ? (
                     <Button
                       type="button"
                       size="sm"
                       disabled={busy}
                       onClick={event => openVerifyDialog(connection, event.currentTarget)}
                     >
-                      <span>{uiT("Continue verification", "继续实测验证")}</span>
+                      <span>{uiT("Verify models", "验证模型")}</span>
                     </Button>
-                  )}
-                  {!legacyAdapter && !needsKey && (
+                  ) : !embedded && modelsHref ? (
+                    <Button asChild size="sm">
+                      <Link to={modelsHref}>{uiT("Models", "管理模型")}</Link>
+                    </Button>
+                  ) : scopedModelsHref ? (
+                    <Button asChild size="sm" variant="outline">
+                      <Link to={scopedModelsHref}>{uiT("Models", "模型")}</Link>
+                    </Button>
+                  ) : null}
+                  {!legacyAdapter && !needsKey && !connection.rotation_pending && (
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant="ghost"
                       disabled={busy}
                       onClick={event => openRotateKeyDialog(connection, event.currentTarget)}
                     >
-                      <IconKey size={14} aria-hidden="true" />
-                      <span>{connection.rotation_pending ? uiT('Review replacement','查看待处理的换钥') : uiT("Replace key", "替换密钥")}</span>
+                      <span>{uiT("Replace key", "替换密钥")}</span>
                     </Button>
                   )}
-                  {!legacyAdapter && !needsKey && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={event => openRenameKeyDialog(connection, event.currentTarget)}
-                    >
-                      <Pencil size={14} aria-hidden="true" />
-                      <span>{uiT("Rename", "修改名称")}</span>
-                    </Button>
-                  )}
-                  {!legacyAdapter && !needsKey && (providerSlug || providerId) && (
-                    <Button asChild type="button" size="sm" variant="outline">
-                      <Link
-                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
-                      >
-                        <span>{uiT("Procurement terms", "采购约定")}</span>
-                      </Link>
-                    </Button>
-                  )}
-                  {!legacyAdapter && needsKey && <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={event => openEditEndpointDialog(connection, event.currentTarget)}
-                  >
-                    <Pencil size={14} aria-hidden="true" />
-                    <span>{uiT("Edit endpoint", "修改接口地址")}</span>
-                  </Button>}
                   {(!needsKey || connection.enabled) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -1451,95 +1431,116 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                           aria-label={uiF("Actions for {0}", [connection.name])}
                           onClick={event => { rateLimitTriggerRef.current = event.currentTarget; credentialTrigger.current = event.currentTarget; }}
                           onFocus={event => { rateLimitTriggerRef.current = event.currentTarget; credentialTrigger.current = event.currentTarget; }}>
-                          <IconDots aria-hidden="true" />
+                          <IconDots size={16} aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        {isReady && !legacyAdapter && <DropdownMenuItem onSelect={() => openVerifyDialog(connection, rateLimitTriggerRef.current)}>
-                          {uiT("Verify models", "核验可用模型")}
-                        </DropdownMenuItem>}
-                        {!needsKey && <DropdownMenuItem onSelect={() => setRateLimitTarget(connection)}>
-                          {uiT("Limits & health", "限流与健康")}
-                        </DropdownMenuItem>}
-                        {!needsKey && <DropdownMenuItem onSelect={() => openEditEndpointDialog(connection, rateLimitTriggerRef.current)}>
-                          {uiT("Edit endpoint", "修改接口地址")}
-                        </DropdownMenuItem>}
-                        {isReady && <DropdownMenuItem onSelect={() => { setError(''); setDisableTarget(connection); }}>
-                          {uiT("Disable", "停用")}
-                        </DropdownMenuItem>}
-                        {connection.has_credential && <DropdownMenuItem variant="destructive" onSelect={() => { setError(''); setDisconnectTarget(connection); }}>
-                          {uiT("Disconnect")}
-                        </DropdownMenuItem>}
+                        {!legacyAdapter && !needsKey && (
+                          <DropdownMenuItem onSelect={() => openRenameKeyDialog(connection, rateLimitTriggerRef.current)}>
+                            {uiT("Rename", "修改名称")}
+                          </DropdownMenuItem>
+                        )}
+                        {!legacyAdapter && !needsKey && (providerSlug || providerId) && (
+                          <DropdownMenuItem asChild>
+                            <Link to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}>
+                              {uiT("Procurement terms", "采购约定")}
+                            </Link>
+                          </DropdownMenuItem>
+                        )}
+                        {isReady && !legacyAdapter && (
+                          <DropdownMenuItem onSelect={() => openVerifyDialog(connection, rateLimitTriggerRef.current)}>
+                            {uiT("Verify models", "核验可用模型")}
+                          </DropdownMenuItem>
+                        )}
+                        {!needsKey && (
+                          <DropdownMenuItem onSelect={() => setRateLimitTarget(connection)}>
+                            {uiT("Limits & health", "限流与健康")}
+                          </DropdownMenuItem>
+                        )}
+                        {!needsKey && (
+                          <DropdownMenuItem onSelect={() => openEditEndpointDialog(connection, rateLimitTriggerRef.current)}>
+                            {uiT("Edit endpoint", "修改接口地址")}
+                          </DropdownMenuItem>
+                        )}
+                        {(isReady || connection.has_credential) && <DropdownMenuSeparator />}
+                        {isReady && (
+                          <DropdownMenuItem onSelect={() => { setError(''); setDisableTarget(connection); }}>
+                            {uiT("Disable", "停用")}
+                          </DropdownMenuItem>
+                        )}
+                        {connection.has_credential && (
+                          <DropdownMenuItem variant="destructive" onSelect={() => { setError(''); setDisconnectTarget(connection); }}>
+                            {uiT("Disconnect", "断开连接")}
+                          </DropdownMenuItem>
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
+                  )}
+                  {!legacyAdapter && needsKey && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={event => openEditEndpointDialog(connection, event.currentTarget)}
+                    >
+                      <span>{uiT("Edit endpoint", "修改地址")}</span>
+                    </Button>
                   )}
                 </div>
               </div>
 
               {needsKey && (
-                <p className="text-sm text-muted-foreground" role="status">
-                  {legacyAdapter ? uiT("This saved connection uses another Provider’s API format. Use the Provider preset to configure a new key.", "这条历史连接使用其他供应商的 API 格式。请通过当前供应商预设配置新密钥。") : uiT("API key not configured for this connection. Enter an API key to enable it.", "此连接尚未配置 API 密钥，请填写 API 密钥以启用。")}
+                <p className="text-xs text-muted-foreground" role="status">
+                  {legacyAdapter ? uiT("This saved connection uses another Provider’s API format. Use the Provider preset to configure a new key.", "这条历史连接使用其他供应商的 API 格式，请通过当前供应商预设配置新密钥。") : uiT("API key not configured for this connection. Enter an API key to enable it.", "此连接尚未配置密钥，填写后即可启用。")}
                 </p>
               )}
               {!needsKey && isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated) && (
                 <div
-                  className="space-y-2 border-l-2 border-amber-500 pl-3 text-sm"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/8 px-3.5 py-2.5 text-sm"
                   data-testid={`connection-isolated-notice-${connection.id}`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium text-foreground">
                       {isCoolingDown
                         ? isCooldownAwaitingVerification
-                          ? uiT(
-                              'This key is isolated after upstream failures and requires fresh execution evidence to recover.',
-                              '此密钥因上游失败处于隔离状态，等待新的有效执行证据后方可恢复。',
-                            )
-                          : uiT(
-                              'This key is temporarily isolated due to upstream failures or Retry-After wait.',
-                              '此密钥因上游故障或 Retry-After 等待暂时隔离。',
-                            )
-                        : uiT(
-                            `Upstream issues affect ${effectiveIsolatedCount} models. Check access or rate limits before retrying.`,
-                            `${effectiveIsolatedCount} 个模型受上游限制，请先检查访问权限或限流原因，再复查。`,
-                          )}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={event => {
-                        rateLimitTriggerRef.current = event.currentTarget;
-                        setRateLimitTarget(connection);
-                      }}
-                    >
-                      {uiT('Inspect & verify', '查看原因与复查')}
-                    </Button>
-                  </div>
-                  {isolatedModels.length > 0 && (
-                    <p className="font-mono text-muted-foreground break-all">
-                      {isolatedModels.slice(0, 6).map(r => r.upstream_model || r.model_alias).join(' · ')}
-                      {isolatedModels.length > 6 ? ` (+${isolatedModels.length - 6})` : ''}
+                          ? uiT('Isolated after upstream failures; awaiting fresh verification.', '上游异常隔离中，待重新验证后恢复。')
+                          : uiT('Temporarily isolated due to upstream limit or cooldown.', '上游限流或冷却中，暂时隔离。')
+                        : uiT(`${effectiveIsolatedCount} model(s) affected by upstream errors.`, `${effectiveIsolatedCount} 个模型受上游异常影响。`)}
                     </p>
-                  )}
+                    {isolatedModels.length > 0 && (
+                      <p className="font-mono text-xs text-muted-foreground break-all">
+                        {isolatedModels.slice(0, 6).map(r => r.upstream_model || r.model_alias).join(' · ')}
+                        {isolatedModels.length > 6 ? ` (+${isolatedModels.length - 6})` : ''}
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={event => {
+                      rateLimitTriggerRef.current = event.currentTarget;
+                      setRateLimitTarget(connection);
+                    }}
+                  >
+                    {uiT('Inspect', '查看原因')}
+                  </Button>
                 </div>
               )}
               {!needsKey && pausedByRotation.length > 0 && (providerSlug || providerId) && (
-                <div className="space-y-2 border-l-2 border-primary pl-3 text-sm">
+                <div className="space-y-2 rounded-lg bg-primary/6 px-3.5 py-2.5 text-sm">
                   <p className="font-medium">{uiT(
                     `Review ${pausedByRotation.length} prices paused by the key change`,
                     `换钥后有 ${pausedByRotation.length} 项报价待核对`,
                   )}</p>
-                  <p className="text-muted-foreground">{uiT(
-                    'Check the new account’s rates before enabling each model. Other models keep their current state.',
-                    '核对新账户的采购成本后逐项启用。其他型号的状态不变。',
-                  )}</p>
-                  <ul className="max-h-60 divide-y overflow-y-auto">
+                  <ul className="max-h-52 divide-y overflow-y-auto">
                     {pausedByRotation.map(model => (
                       <li key={model.model_alias} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                        <span className="break-all">{model.upstream_model || model.model_alias}</span>
+                        <span className="break-all text-xs">{model.upstream_model || model.model_alias}</span>
                         <Button size="sm" variant="outline" asChild>
                           <Link to={`${modelsHref}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}&model=${encodeURIComponent(model.model_alias)}&review=paused`}>
-                            {uiT('Review paused price', '核对停用报价')}
+                            {uiT('Review price', '核对报价')}
                           </Link>
                         </Button>
                       </li>
@@ -1548,27 +1549,25 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 </div>
               )}
               {!needsKey && (pendingModels.length > 0 || (connection.enabled && otherDisabled > 0)) && (
-                <div className="space-y-2 border-l-2 pl-3 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">
-                      {pendingModels.length > 0 && uiF('Discovered {0} model(s) awaiting pricing or verification (not callable yet)', [pendingModels.length])}
-                      {otherDisabled > 0 && <span className="block">{uiT(`Paused models · ${otherDisabled}`, `${otherDisabled} 个模型已停用`)}</span>}
-                    </span>
-                    {(providerSlug || providerId) && (
-                      <Button asChild size="xs" variant="outline">
-                        <Link
-                          to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
-                        >
-                          {uiT('Review models and costs', '查看模型与成本')}
-                        </Link>
-                      </Button>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 px-3.5 py-2 text-xs">
+                  <span className="text-muted-foreground">
+                    {pendingModels.length > 0 && (
+                      quotedCount
+                        ? uiT(`${pendingModels.length} pending (${quotedCount} priced)`, `${pendingModels.length} 个模型待处理（${quotedCount} 个已有报价）`)
+                        : uiT(`${pendingModels.length} pending pricing or verification`, `${pendingModels.length} 个模型待核价或验证`)
                     )}
-                  </div>
-                  <p className="text-muted-foreground">
-                    {!pendingModels.length
-                      ? uiT('These models stay off unless you choose to resume them.', '这些型号将保持停用，无需随其他型号一起恢复。')
-                      : quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
-                  </p>
+                    {pendingModels.length > 0 && otherDisabled > 0 && ' · '}
+                    {otherDisabled > 0 && uiT(`${otherDisabled} disabled`, `${otherDisabled} 个已停用`)}
+                  </span>
+                  {(providerSlug || providerId) && (
+                    <Button asChild size="sm" variant="ghost">
+                      <Link
+                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
+                      >
+                        {uiT('View models', '查看')}
+                      </Link>
+                    </Button>
+                  )}
                 </div>
               )}
             </li>
@@ -2073,7 +2072,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               {!rotateJob && activeConnection.rotation_pending ? (
                 <>
                   {error ? <p role="alert" className="text-sm text-destructive">{uiT(error)}</p>
-                    : <p role="status" className="text-sm">{uiT('Checking the pending replacement…','正在读取换钥进度…')}</p>}
+                    : <ListRowsSkeleton rows={2} label={uiT('Checking the pending replacement…', '正在读取换钥进度…')} />}
                   <DialogFooter>
                     <Button variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT('Close')}</Button>
                     {error && <Button disabled={busy} onClick={()=>openRotateKeyDialog(activeConnection,null)}>{uiT('Retry')}</Button>}
@@ -2090,7 +2089,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 >
                   <div className="space-y-2">
                     {pauseImpactLoading ? (
-                      <p className="text-sm" role="status">{uiT('Checking backup sources…', '正在检查备用来源…')}</p>
+                      <ListRowsSkeleton rows={1} label={uiT('Checking backup sources…', '正在检查备用来源…')} />
                     ) : currentImpact ? (
                       <div className="space-y-1 text-sm">
                         <p>{uiT(
@@ -2267,7 +2266,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         {disableTarget?.rotation_pending && <p className="text-sm">{uiT('Pausing also cancels the pending key replacement.', '暂停也会取消待处理的密钥替换。')}</p>}
         {!pauseImpactLoading && !currentImpact && <p role="alert" className="text-sm">{uiT('Backup availability is unknown.', '暂时无法确认备用来源。')}</p>}
         {pauseImpactLoading && (
-          <p className="text-xs text-muted-foreground" role="status">{uiT("Checking affected models…", "正在核对受影响模型…")}</p>
+          <ListRowsSkeleton rows={2} label={uiT("Checking affected models…", "正在核对受影响模型…")} />
         )}
         {currentImpact && currentImpact.affected_models.length > 0 && (
           <ul className="max-h-40 space-y-1 overflow-y-auto rounded-[var(--radius-panel)] border border-border/70 p-3 text-xs">

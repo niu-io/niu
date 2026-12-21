@@ -1,12 +1,19 @@
 import { fetchAllStandardTextPrices } from '@/features/retail-pricing/api';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, Info, X } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import PageHeader from '@/components/PageHeader';
+import { ListRowsSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
 import { isolationReason, publishedModelId, publishedRoute, providerOffers, awaitingInitialPrice } from '@/features/providers/model-inventory';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
@@ -18,7 +25,7 @@ import { extractUpstreamStandardPrices, requiresRequestPricing, type AdapterMode
 import { AddChannelModels, ExtraMeterNotice, PublicQuote, RequestQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
 import { Link, useSearchParams, useNavigate, useLocation } from 'react-router';
-import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
+import { IconCheck, IconCpu, IconDots, IconLoader2, IconPlus, IconRefresh } from '@tabler/icons-react';
 import type { ProviderOffer, ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import {
   request,
@@ -573,11 +580,16 @@ function EditCost({
           </div>
         )}
         {editing && !comparable && (
-          <p className="text-xs text-muted-foreground" role="status">
-            {needsBasis && listedPrice === undefined
-              ? t('Looking up the original rates for discounts…', '正在查找可用于打折的原价…')
-              : t('No matching base price. Enter your agreed rates directly. Discounts will not stack on the current cost.', '缺少同口径的原价，请直接填写协议单价。不会在当前成本上重复打折。')}
-          </p>
+          needsBasis && listedPrice === undefined ? (
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+              <IconLoader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              <span>{t('Looking up the original rates for discounts…', '正在查找可用于打折的原价…')}</span>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground" role="status">
+              {t('No matching base price. Enter your agreed rates directly. Discounts will not stack on the current cost.', '缺少同口径的原价，请直接填写协议单价。不会在当前成本上重复打折。')}
+            </p>
+          )
         )}
         {(comparable || newQuote) && (
           <div className="flex gap-2">
@@ -655,7 +667,7 @@ function EditCost({
         )}
         <div className="space-y-4">
           {draft.map((r, i) => (
-            <div key={r.rowKey} className="space-y-2">
+            <div key={r.rowKey} className="space-y-2 rounded-lg bg-muted/35 p-3">
               {converting && (
                 <p className="text-xs">
                   {mode === 'discount' ? t('Meter · settlement cost · discounted cost', '计费项 · 结算成本 · 折后成本') : t('Meter · settlement cost · quote', '计费项 · 结算成本 · 渠道报价')}
@@ -853,11 +865,16 @@ function EditCost({
             )}
           </>
         )}
-        {(!sale || checkingSale || saleError) && <p className="text-xs text-muted-foreground" role="status">
-          {checkingSale ? t('Checking the standard selling price…', '正在核对标准售价…')
-            : saleError ? t('Could not refresh the standard price.', '未能更新标准售价。')
-            : t('No confirmed standard selling price to compare.', '未取得可核对的标准售价。')}
-        </p>}
+        {(!sale || checkingSale || saleError) && (
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+            {checkingSale && <IconLoader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+            <span>
+              {checkingSale ? t('Checking the standard selling price…', '正在核对标准售价…')
+                : saleError ? t('Could not refresh the standard price.', '未能更新标准售价。')
+                : t('No confirmed standard selling price to compare.', '未取得可核对的标准售价。')}
+            </span>
+          </div>
+        )}
         {sale && (
           <div className="space-y-1 text-xs text-muted-foreground">
             <p>{t('Standard selling price', '标准售价')} · {sale.currency} / {t('1M tokens','百万 Token')}</p>
@@ -1018,20 +1035,31 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [job, setJob] = useState<{ lookup?: boolean; id: string; key: string; models: string[] } | null>(
     null,
   );
-  // Only the display filter travels with this history entry. Prices, progress and
-  // permissions always come from a fresh read of this provider's inventory.
-  type Selection = { lookup?: boolean; key: string; models: string[] };
+  // Post-action highlight & optional batch filter — never hijacks the page title
+  // or replaces the provider directory with a single-model receipt page.
+  type Selection = { lookup?: boolean; key: string; models: string[]; failed?: boolean };
   const batch: Selection | undefined = location.state?.providerSelection;
   const restored = batch?.key && Array.isArray(batch.models) && batch.models.length > 1 &&
     batch.models.every(id => typeof id === 'string') && location.state?.providerPath === path
     ? batch : null;
-  const [singleResult, setRecent] = useState<Selection | null>(null);
-  const recent = restored ?? singleResult;
+  const [recentAction, setRecentAction] = useState<Selection | null>(null);
+  const [batchFilterOnly, setBatchFilterOnly] = useState(false);
+  const recent = restored ?? recentAction;
+  const filterToBatch = Boolean(recent && recent.models.length > 1 && batchFilterOnly);
+  function clearRecent() {
+    setRecentAction(null);
+    setBatchFilterOnly(false);
+    setNotice('');
+    if (restored) {
+      setParams(scopedKey ? { key: scopedKey, scope: '1' } : {}, { replace: true });
+    }
+  }
   function keepSelection(key: string, models: string[], lookup: boolean) {
     const label = keys.find(c => c.id === key)?.identity?.short_label;
     const parent = recent?.key === key && models.every(id => recent.models.includes(id)) ? recent : null;
     const providerSelection = parent ?? { key, models, lookup };
     if (providerSelection.models.length < 2) {
+      setBatchFilterOnly(false);
       setQuery('', scopedKey !== label);
       return;
     }
@@ -1039,7 +1067,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setView('all');
     setExpanded(true);
     lookupReview.current = null;
-    setRecent(null);
+    setRecentAction(null);
+    setBatchFilterOnly(true);
     // An already tracked job owns polling. A reload will resume from this key.
     resumedKey.current = key;
     setParams(label ? { key: label, scope: '1' } : {}, {
@@ -1052,7 +1081,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [query, changeQuery] = useState(params.get('q') ?? '');
   function setQuery(value: string, clearScope = false) {
     lookupReview.current = null;
-    setRecent(null);
+    setBatchFilterOnly(false);
     changeQuery(value);
     if (restored || params.has('q') || params.has('key') || params.has('add') || (clearScope && params.has('scope'))) {
       setParams(scopedKey && !clearScope ? { key: scopedKey, scope: '1' } : {}, { replace: true });
@@ -1117,10 +1146,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready' | 'off'>(params.get('status') === 'review' ? 'review' : 'all');
   useEffect(() => {
-    if (!notice || recent) return;
-    const timer = window.setTimeout(() => setNotice(''), 4500);
+    if (!notice || recentAction) return;
+    const timer = window.setTimeout(() => setNotice(''), 5500);
     return () => window.clearTimeout(timer);
-  }, [notice, recent]);
+  }, [notice, recentAction]);
   function reload() {
     resumedKey.current = null;
     setRevision((n) => n + 1);
@@ -1346,24 +1375,36 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
         if (state && !['running', 'queued'].includes(state.status)) {
           setJob(null);
-          lookupReview.current = job.lookup && job.models.length === 1 && !['failed', 'cancelled'].includes(state.status)
+          const failed = state.status === 'failed' || state.status === 'cancelled';
+          lookupReview.current = job.lookup && job.models.length === 1 && !failed
             ? job.models[0] : null;
-          setRecent(!restored && job.models.length === 1 ? { lookup: job.lookup, key: job.key, models: job.models } : null);
+          setRecentAction(job.models.length > 0 ? { lookup: job.lookup, key: job.key, models: job.models, failed } : null);
+          if (job.models.length > 1) setBatchFilterOnly(true);
           saved(
-            state.status === 'failed' || state.status === 'cancelled'
+            failed
               ? t(
                   'Verification did not finish. Refresh the catalog or check the key.',
                   '验证未完成，请刷新上游目录或检查密钥。',
                 )
               : job.lookup
                 ? t(
-                    'Price lookup finished. Review the cost before verification.',
-                    '查价完成，请核对成本后再验证。',
+                    job.models.length === 1
+                      ? `Price lookup finished for ${job.models[0]}. Review the cost before verification.`
+                      : `Price lookup finished for ${job.models.length} models. Review costs before verification.`,
+                    job.models.length === 1
+                      ? `已查到 ${job.models[0]} 的报价，请核对成本后再验证。`
+                      : `已查完 ${job.models.length} 个模型的报价，请核对成本后再验证。`,
                   )
-                : t(
-                    `${state.discovered_count} selected · ${state.verified_count} verified · ${state.ready_count} available.`,
-                    `本次处理 ${state.discovered_count} 个模型，验证通过 ${state.verified_count} 个，可调用 ${state.ready_count} 个。`,
-                  ),
+                : job.models.length === 1
+                  ? state.ready_count > 0
+                    ? t(`${job.models[0]} is verified and ready to use.`, `${job.models[0]} 已验证并启用，现可调用。`)
+                    : state.verified_count > 0
+                      ? t(`${job.models[0]} passed verification. Publish a selling price to enable calls.`, `${job.models[0]} 已通过验证，发布售价后即可调用。`)
+                      : t(`${job.models[0]} was checked and still needs attention.`, `${job.models[0]} 检查完成，仍有待处理项。`)
+                  : t(
+                      `${state.discovered_count} processed · ${state.verified_count} verified · ${state.ready_count} ready.`,
+                      `已处理 ${state.discovered_count} 个模型：${state.verified_count} 个通过验证，${state.ready_count} 个可调用。`,
+                    ),
           );
           return;
         }
@@ -1454,7 +1495,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       if (restored) changeQuery('');
       else if (label) {
         changeQuery('');
-        setRecent(null);
+        setRecentAction(null);
+        setBatchFilterOnly(false);
         const next = new URLSearchParams({ scope: '1', key: label, model: input.alias });
         if (params.get('from') === 'keys') next.set('from', 'keys');
         setParams(next);
@@ -1499,15 +1541,20 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
   }
   // Select the actual row before deriving status, rates or mutation targets.
+  // Single-model post-action feedback NEVER hides the rest of the provider's models.
   const scope = focusKey && (params.has('q') || params.has('scope')) ? focusKey : null;
-  const exactAlias = !recent && scopedKey && !autoAdd ? params.get('model') : null;
+  const exactAlias = !filterToBatch && scopedKey && !autoAdd ? params.get('model') : null;
+  const highlightedIds = new Set(
+    recentAction ? recentAction.models.map(id => `${recentAction.key}/${id}`) : [],
+  );
   const inventoryRows = rows?.flatMap(row => {
-    if (!recent && !scope) return [row];
+    if (!filterToBatch && !scope) return [row];
     return [row, ...(row.alsoDiscovered ?? [])].filter(({ model }) =>
-      recent ? model.vendor_id === recent.key && recent.models.includes(model.upstream_model)
+      filterToBatch && recent ? model.vendor_id === recent.key && recent.models.includes(model.upstream_model)
         : (!exactAlias || model.model_alias === exactAlias) && (model.short_label ?? keys.find(c => c.id === model.vendor_id)?.identity?.short_label) === scope,
     ).map((item): Row => ({ ...item, alsoDiscovered: undefined }));
   }).sort((a,b) =>
+    Number(highlightedIds.has(`${b.model.vendor_id}/${b.model.upstream_model}`)) - Number(highlightedIds.has(`${a.model.vendor_id}/${a.model.upstream_model}`)) ||
     Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
     Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
     Number(!!b.offer) - Number(!!a.offer) ||
@@ -1527,11 +1574,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
   }, [params, setParams, exactAlias, scopedKey, inventoryRows, keys, entries, job, edit, verify, health, reviewRow, editor, autoAdd, adding, busy]);
   useEffect(() => {
-    if (!lookupReview.current || !recent?.lookup || !inventoryRows) return;
+    if (!lookupReview.current || !recentAction?.lookup || !inventoryRows) return;
     const target = lookupReview.current;
     lookupReview.current = null;
     if (job || edit || verify || health || reviewRow || editor || autoAdd || adding || busy) return;
-    const matches = inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key);
+    const matches = inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recentAction.key);
     if (matches.length !== 1) return;
     const [row] = matches;
     const details = row.model.pricing_details;
@@ -1539,12 +1586,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         !details.activation_held_reason && !details.missing_meters?.length && !requiresRequestPricing(details)) {
       setEdit(row);
     }
-  }, [recent, inventoryRows, job, edit, verify, health, reviewRow, editor, autoAdd, adding, busy]);
-  const priced = inventoryRows?.filter((r) => r.offer).length ?? 0;
-  const verified =
-    inventoryRows?.filter(
-      ({ model }) => (!model.configuredOnly && model.callable_ready) || model.probe_status === 'verified',
-    ).length ?? 0;
+  }, [recentAction, inventoryRows, job, edit, verify, health, reviewRow, editor, autoAdd, adding, busy]);
   const ready = inventoryRows?.filter((r) => r.model.callable_ready).length ?? 0;
   const bySource = new Map(entries.map(entry => [`${entry.c.id}/${entry.m.alias}`, entry]));
   const off = new Set(inventoryRows?.filter(({model, offer, sharedOwner}) =>
@@ -1564,160 +1606,275 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase()));
   });
 
-  return (
-    <section className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold">
-            {restored ? t('Selected models', '本次选择的模型') : recent ? (recent.lookup ? t('Price lookup results','本次查价结果') : t('Verification results','本次验证结果'))
-              : inventoryRows?.length ? t(`${ready} available · ${attention} need attention`, `${ready} 个可调用 · ${attention} 个待处理`) + (off.size ? t(` · ${off.size} disabled`, ` · ${off.size} 个已停用`) : '') : t('Models and costs', '模型与成本')}
-          </h2>
-          <p className="text-sm text-muted-foreground" role="status">
-            {inventoryRows?.length
-              ? inventoryRows.every((row) => row.model.configuredOnly)
-                ? t(
-                    `${inventoryRows.length} configured · ${priced} priced`,
-                    `已配置 ${inventoryRows.length} 个模型，${priced} 个有报价`,
-                  )
-                : t(
-                    `${inventoryRows.length} models · ${verified} verified · ${ready} available`,
-                    `共 ${inventoryRows.length} 个模型 · 验证通过 ${verified} 个 · 可调用 ${ready} 个`,
-                  )
-              : error
-                ? t('Model inventory unavailable', '暂时无法读取模型')
-                : rows === null || checking
-                  ? t('Finding models…', '正在查找模型…')
-                  : t('No models found', '未发现模型')}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={reload} aria-label={t('Refresh', '刷新')}>
-            <IconRefresh size={16} />
-          </Button>
-          {!eligible.length && rows && <Button size="sm" asChild>
-            <Link to={`${path}/keys`}>{t('Check API keys', '检查密钥')}</Link>
-          </Button>}
-          {eligible.length > 0 && (
-            <Button size="sm" disabled={!!job} onClick={() => setAdding(true)}>
-              <IconPlus size={16} />
-              {t('Add models', '添加模型')}
-            </Button>
-          )}
+  const singleUpdatedRow = recentAction && recentAction.models.length === 1 && rows
+    ? rows.flatMap(r => [r, ...(r.alsoDiscovered ?? [])]).find(
+        r => r.model.vendor_id === recentAction.key && r.model.upstream_model === recentAction.models[0],
+      ) ?? null
+    : null;
+  const singleUpdatedTryHref = singleUpdatedRow?.model.callable_ready
+    ? `${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(
+        singleUpdatedRow.callableId ||
+        bySource.get(`${singleUpdatedRow.model.vendor_id}/${singleUpdatedRow.model.model_alias}`)?.m.public_model_id ||
+        singleUpdatedRow.model.upstream_model,
+      )}`
+    : null;
+  const visibleCurrencies = new Set(
+    filtered.flatMap(row => {
+      const currency = row.offer?.currency || row.model.pricing_details?.currency;
+      return currency ? [currency] : [];
+    }),
+  );
+  const commonCurrency = visibleCurrencies.size === 1 ? [...visibleCurrencies][0] : '';
+  const showSearch = !exactAlias && ((inventoryRows?.length ?? 0) > 1 || Boolean(query));
+  const showFilters = !exactAlias && (inventoryRows?.length ?? 0) > 1;
+  const scopedKeyLabel = focusKey && keys.find(c => c.identity?.short_label === focusKey)?.identity?.short_label;
+  const hasScopeChip = Boolean((focusKey && params.has('scope')) || filterToBatch);
 
-        </div>
-      </div>
-      {notice && (
-        <p className="text-sm" role="status">
-          {notice}
-        </p>
-      )}
-      {!platform && !edit && !adding && !autoAdd && !verify && <PricingCurrencyNotice />}
-      {focusKey && params.has('scope') && !recent && (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span>{exactAlias ? t('Selected model only', '仅显示选中的型号') : t('Discovered with', '仅显示此密钥发现的模型')} {keys.find(c => c.identity?.short_label === focusKey)?.identity?.short_label}</span>
-          {exactAlias && params.get('from') === 'keys' && <Button size="sm" variant="outline" asChild>
-            <Link to={`${path}/keys`}>{t('Return to key status', '返回密钥与健康')}</Link>
-          </Button>}
-          {exactAlias && <Button size="sm" variant="outline" onClick={() => { setQuery(''); setView('all'); setExpanded(false); }}>
-            {t('Other models on this key', '查看此密钥的所有模型')}
-          </Button>}
-          <Button size="sm" variant="outline" onClick={() => { setQuery('', true); setView('all'); setExpanded(false); }}>
-            {t('View all models', '查看全部模型')}
-          </Button>
-        </div>
-      )}
-      {recent && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-          <span className="text-sm">
-            {restored && t(`${restored.models.length} selected. `, `已选 ${restored.models.length} 个。`)}
-            {t('Only this selection is shown. Other models are outside these counts.', '仅统计本次选择的模型，其他模型未计入。')}
+  return (
+    <section className="space-y-4">
+      <PageHeader
+        title={t('Models and costs', '模型与成本')}
+        action={
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={reload}
+              disabled={rows === null || checking}
+              aria-label={t('Refresh', '刷新')}
+              title={t('Refresh', '刷新')}
+            >
+              <IconRefresh size={16} className={rows === null || checking ? 'animate-spin' : undefined} aria-hidden="true" />
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t('More pricing options', '更多定价选项')}
+                  title={t('More pricing options', '更多定价选项')}
+                >
+                  <IconDots size={16} aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem asChild>
+                  <Link to={`${path}/models?view=text`}>{t('Procurement agreements', '采购约定')}</Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to={`${path}/models?view=media`}>{t('Media pricing', '媒体定价')}</Link>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {!eligible.length && rows && (
+              <Button size="sm" asChild>
+                <Link to={`${path}/keys`}>{t('Check API keys', '检查密钥')}</Link>
+              </Button>
+            )}
+            {eligible.length > 0 && (
+              <Button size="sm" disabled={!!job} onClick={() => setAdding(true)}>
+                <IconPlus size={15} aria-hidden="true" />
+                <span>{t('Add models', '添加模型')}</span>
+              </Button>
+            )}
+          </div>
+        }
+      />
+      {(notice || (recent && recent.models.length > 1)) && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3.5 py-2.5 text-sm"
+        >
+          <span className="min-w-0 flex-1 text-foreground">
+            {notice || t(
+              `${recent?.models.length ?? 0} models from the last selection.`,
+              `上次选择了 ${recent?.models.length ?? 0} 个模型。`,
+            )}
           </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setQuery('', true);
-              setView('all');
-              setNotice('');
-            }}
-          >
-            {t('View all models', '查看全部模型')}
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {singleUpdatedTryHref && (
+              <Button asChild size="sm" variant="outline">
+                <Link to={singleUpdatedTryHref}>{t('Try', '试用')}</Link>
+              </Button>
+            )}
+            {recent && recent.models.length > 1 && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setBatchFilterOnly(v => !v)}
+              >
+                {filterToBatch ? t('Show all models', '显示全部') : t(`Only recent (${recent.models.length})`, `仅看本次（${recent.models.length}）`)}
+              </Button>
+            )}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t('Dismiss', '关闭提示')}
+              onClick={clearRecent}
+            >
+              <X className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       )}
-      {job && (
-        <p role="status" className="text-sm break-all">
-          {job.lookup
-            ? t('Looking up prices…', '正在查找报价…')
-            : job.models.length
-              ? t('Checking selected models…', '正在验证所选模型…')
-              : t(
-                  'Checking the key and model prices. This list will update automatically.',
-                  '正在核查密钥和模型报价，完成后列表会自动更新。',
-                )}{' '}
-          {job.models.slice(0, 3).join(', ')}
-        </p>
+      {rows !== null && !platform && !edit && !adding && !autoAdd && !verify && <PricingCurrencyNotice />}
+      {job && rows !== null && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3.5 py-2.5 text-sm">
+          <IconLoader2 className="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+          <span className="break-all">
+            {job.lookup
+              ? t('Looking up prices…', '正在查找报价…')
+              : job.models.length
+                ? t(`Checking ${job.models.slice(0, 3).join(', ')}…`, `正在验证 ${job.models.slice(0, 3).join('、')}…`)
+                : t(
+                    'Checking the key and model prices. This list updates automatically.',
+                    '正在核查密钥和模型报价，完成后列表会自动更新。',
+                  )}
+          </span>
+        </div>
       )}
       {error && !verify && !resumeOffer && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
+      {rows === null && !error ? (
+        <div className="space-y-4">
+          <TableSkeleton
+            headers={[
+              t('Model', '模型'),
+              t('Purchase (/ 1M tokens)', '采购成本（/ 百万）'),
+              t('Selling (/ 1M tokens)', '标准售价（/ 百万）'),
+              t('Actions', '操作'),
+            ]}
+            columnClassNames={['px-0', 'px-0', 'px-0', 'px-0 text-right']}
+            rows={5}
+            label={job ? t('Checking the key and model prices…', '正在核查密钥与模型报价…') : t('Loading models…', '正在读取模型…')}
+          />
+        </div>
+      ) : null}
       {!!rows?.length && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-muted-foreground">
-              {t(
-                'Input / output per million tokens. Cost edits leave selling prices unchanged.',
-                '每百万 Token 的输入价 / 输出价。调整采购成本不会更改客户售价。',
-              )}
-            </p>
-            {!exactAlias && (rows.length > 1 || query) && (
-              <Input
-                type="search"
-                className="sm:max-w-64"
-                aria-label={t('Search models', '搜索模型')}
-                placeholder={t('Search models', '搜索模型')}
-                value={query}
-                onChange={(e) => {
-                  if (recent) changeQuery(e.target.value);
-                  else setQuery(e.target.value);
-                  setExpanded(false);
-                }}
-              />
-            )}
-          </div>
-          {!exactAlias && (!recent || (inventoryRows?.length ?? 0) > 1 || view !== 'all') && (
-            <div className="flex flex-wrap items-center gap-1">
-              {(['all', 'quoted', 'review', 'ready', 'off'] as const).filter(v => view === v || ((v !== 'quoted' || quoted) && (v !== 'off' || off.size))).map((v) => (
-                <Button
-                  key={v}
-                  size="sm"
-                  variant={v === view ? 'secondary' : 'ghost'}
-                  aria-pressed={v === view}
-                  onClick={() => {
-                    setView(v);
-                    setExpanded(false);
-                  }}
-                >
-                  {v === 'all'
-                    ? t(`All (${inventoryRows?.length ?? 0})`, `全部 (${inventoryRows?.length ?? 0})`)
-                    : v === 'quoted'
-                      ? t(`Review quotes (${quoted})`, `可核价 (${quoted})`)
-                    : v === 'review'
-                      ? t(`Needs attention (${attention})`, `待处理 (${attention})`)
-                      : v === 'off'
-                      ? t(`Disabled (${off.size})`, `已停用 (${off.size})`)
-                      : t(`Available (${ready})`, `可调用 (${ready})`)}
-                </Button>
-              ))}
+          {(showFilters || showSearch || hasScopeChip || keys.length > 1) && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {showFilters && (
+                  (['all', 'ready', 'quoted', 'review', 'off'] as const)
+                    .filter(v => view === v || ((v !== 'quoted' || quoted > 0) && (v !== 'review' || attention > 0) && (v !== 'off' || off.size > 0)))
+                    .map((v) => (
+                      <Button
+                        key={v}
+                        size="sm"
+                        variant="outline"
+                        aria-pressed={v === view}
+                        onClick={() => {
+                          setView(v);
+                          setExpanded(false);
+                        }}
+                      >
+                        {v === 'all'
+                          ? t(`All ${inventoryRows?.length ?? 0}`, `全部 ${inventoryRows?.length ?? 0}`)
+                          : v === 'ready'
+                            ? t(`Available ${ready}`, `可调用 ${ready}`)
+                            : v === 'quoted'
+                              ? t(`Quoted ${quoted}`, `待核价 ${quoted}`)
+                              : v === 'review'
+                                ? t(`Needs attention ${attention}`, `待处理 ${attention}`)
+                                : t(`Disabled ${off.size}`, `已停用 ${off.size}`)}
+                      </Button>
+                    ))
+                )}
+                {hasScopeChip && (
+                  <div className="inline-flex items-center gap-1 rounded-md bg-muted/70 py-1 pl-2.5 pr-1 text-xs font-medium text-foreground">
+                    <span>
+                      {filterToBatch && recent
+                        ? t(`Recent ${recent.models.length}`, `本次 ${recent.models.length} 个`)
+                        : exactAlias
+                          ? `${scopedKeyLabel ?? focusKey} · ${exactAlias}`
+                          : scopedKeyLabel ?? focusKey}
+                    </span>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="size-6"
+                      aria-label={t('Clear scope filter', '清除筛选')}
+                      onClick={() => {
+                        setBatchFilterOnly(false);
+                        setQuery('', true);
+                        setView('all');
+                        setExpanded(false);
+                      }}
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
+                {exactAlias && params.get('from') === 'keys' && (
+                  <Button size="sm" variant="ghost" asChild>
+                    <Link to={`${path}/keys`}>{t('Keys', '返回密钥')}</Link>
+                  </Button>
+                )}
+              </div>
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
+                {!focusKey && keys.length > 1 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button size="sm" variant="outline" className="shrink-0">
+                        <span>{t('All keys', '全部密钥')}</span>
+                        <ChevronDown className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuRadioGroup
+                        value=""
+                        onValueChange={label => {
+                          if (!label) return;
+                          setExpanded(false);
+                          setParams({ scope: '1', key: label }, { replace: true });
+                        }}
+                      >
+                        {keys.flatMap(c => {
+                          const label = c.identity?.short_label;
+                          if (!label) return [];
+                          return [
+                            <DropdownMenuRadioItem key={c.id} value={label}>
+                              {label}{c.identity?.key_last4 ? ` · ••••${c.identity.key_last4}` : ''}
+                            </DropdownMenuRadioItem>,
+                          ];
+                        })}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+                {showSearch && (
+                  <Input
+                    type="search"
+                    className="min-w-0 flex-1 sm:w-60 sm:flex-none"
+                    aria-label={t('Search models', '搜索模型')}
+                    placeholder={t('Search models', '搜索模型')}
+                    value={query}
+                    onChange={(e) => {
+                      if (recent && filterToBatch) changeQuery(e.target.value);
+                      else setQuery(e.target.value);
+                      setExpanded(false);
+                    }}
+                  />
+                )}
+              </div>
             </div>
           )}
-          <div className="divide-y border-y">
+          <div className="hidden items-center gap-4 border-b pb-2 text-xs font-medium text-muted-foreground lg:grid lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_16rem]">
+            <span>{t('Model', '模型')}</span>
+            <span>{commonCurrency ? t(`Purchase (${commonCurrency} / 1M)`, `采购成本（${commonCurrency} / 百万）`) : t('Purchase (/ 1M tokens)', '采购成本（/ 百万）')}</span>
+            <span>{commonCurrency ? t(`Selling (${commonCurrency} / 1M)`, `标准售价（${commonCurrency} / 百万）`) : t('Selling (/ 1M tokens)', '标准售价（/ 百万）')}</span>
+            <span className="text-right">{t('Actions', '操作')}</span>
+          </div>
+          <div className="divide-y divide-border/70 border-b border-border/70">
             {filtered.slice(0, expanded ? undefined : 50).map((row) => {
               const { model: m, offer } = row;
               const mapping = bySource.get(`${m.vendor_id}/${m.model_alias}`);
               const displayName = mapping?.m.capabilities.catalog?.name?.trim();
+              const isHighlighted = highlightedIds.has(`${m.vendor_id}/${m.upstream_model}`);
               const rates = schedule(row);
               const cost = rates[0];
               const q = m.pricing_details;
@@ -1762,14 +1919,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 ? t('Shared model not active', '共享模型未启用')
                 : m.callable_ready
                 ? m.configuredOnly
-                  ? t('Callable model', '模型可调用')
+                  ? t('Callable model', '可调用')
                   : t('Ready', '可用')
                 : sourceOff
                   ? t('Source disabled', '此来源已停用')
                 : requestPrice
                   ? t('Billed separately', '按次计费')
                 : m.unpricedImport
-                  ? t('Imported · needs pricing', '已导入，待核价')
+                  ? t('Needs pricing', '待核价')
                   : paused
                     ? t('Disabled', '已停用')
                     : m.health_isolated
@@ -1777,88 +1934,126 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       : m.configuredOnly && offer?.active
                         ? offer.route_ready
                           ? t('Route connected', '渠道已连通')
-                          : t('Configured · verify availability', '已配置，待核实可用性')
+                          : t('Verify availability', '待核实可用性')
                         : settle
                           ? t(
-                              `Confirm ${currency} to ${platform} settlement`,
-                              `待确认 ${currency} 报价如何以 ${platform} 结算`,
+                              `Confirm ${currency} to ${platform}`,
+                              `待确认 ${currency} → ${platform}`,
                             )
                           : missing.length > 0
-                            ? t('Missing usage for ', '未返回用量：') +
+                            ? t('Missing usage: ', '缺失用量：') +
                               missing
                                 .map((k) => meterLabel(k, t))
                                 .join(' / ')
                             : q?.probe_skip_reason === 'verification_budget_exhausted'
-                              ? t('Verification limit too low', '验证上限不足，尚未调用')
+                              ? t('Verification limit too low', '验证上限不足')
                             : blocked === 'below_cost_retail_conflict'
                               ? t('Selling price below cost', '售价低于成本')
                               : q?.probe_skip_reason === 'verification_currency_mismatch'
-                                ? t('Use the quoted currency for verification', '请按采购币种验证')
+                                ? t('Use quoted currency', '请按报价币种验证')
                                 : q?.probe_skip_reason === 'review_extra_meters'
-                                  ? t('Review additional charges', '待核对额外费用')
+                                  ? t('Review extra fees', '待核对额外费用')
                                 : !cost && !needsReview
                                   ? ref
-                                    ? t('Confirm the direct rate', '待确认直连报价')
-                                    : t('No confirmed price', '缺少可靠报价')
+                                    ? t('Confirm direct rate', '待确认直连价')
+                                    : t('No confirmed price', '缺少报价')
                                   : m.probe_status === 'skipped_no_budget' && cost && !q?.probe_skip_reason
-                                    ? t('Price found · not verified', '已有报价，待验证')
+                                    ? t('Price found · unverified', '已有报价 · 待验证')
                                     : m.probe_status === 'skipped_no_budget'
-                                      ? t('Check verification limit or currency', '需核对验证限额或币种')
+                                      ? t('Check limit or currency', '核对限额或币种')
                                       : q?.probe_skip_reason
                                         ? t(
-                                            'Cannot verify the upstream spending limit',
-                                            '无法确认上游费用上限',
+                                            'Cannot bound verification cost',
+                                            '无法确认费用上限',
                                           )
                                         : needsReview
-                                          ? t('Check selling currency and price', '核对售价与币种')
+                                          ? t('Check selling price', '核对售价与币种')
                                           : manual
-                                            ? t('Verified · no selling price', '验证通过，待发布售价')
+                                            ? t('Verified · unpublished', '已验证 · 待发布售价')
                                             : pending
                                               ? t('Verifying…', '验证中…')
                                               : m.probe_status === 'capability_unconfirmed'
                                                 ? t(
-                                                    'Cost saved. No usable reply.',
-                                                    '成本已确认，未收到有效回答',
+                                                    'No usable reply',
+                                                    '未收到有效回答',
                                                   )
-                                                : t('Cost saved. Verification needed.', '成本已确认，待验证');
+                                                : t('Verification needed', '待验证');
+
+              const sale = m.selling_price;
+              const sameAsSale = Boolean(
+                cost && sale && currency && sale.currency === currency &&
+                cost.prompt_rate === sale.prompt_rate &&
+                cost.completion_rate === sale.completion_rate &&
+                String(fixedFee) === String(sale.request_fee_nanos ?? '0'),
+              );
+              const refMatchesCost = Boolean(
+                cost && ref && currency && reference?.currency === currency &&
+                cost.prompt_rate === ref.prompt_rate &&
+                cost.completion_rate === ref.completion_rate,
+              );
+              const hasDetailPopover = Boolean(
+                ref || listed || router || source?.nano_ceiling || source?.write_ceiling || evidence ||
+                (cost && fields.slice(2).some(k => cost[k] != null)),
+              );
+              const showCurrencyInline = Boolean(currency && currency !== commonCurrency);
+              const saleCurrencyInline = Boolean(sale?.currency && sale.currency !== commonCurrency);
+              const extraCostNotes = [
+                cost && m.pricing_status === 'verified_official' && !router ? t('List quote', '公开价') : null,
+                fixedFee !== '0' && currency ? `${t('Fee', '固定费')} ${money(fixedFee, currency)}` : null,
+                rates.length > 1 ? t(`${rates.length} tiers`, `${rates.length} 档`) : null,
+                ...(cost ? fields.slice(2).flatMap(k => cost[k] == null || !currency ? [] : [`${meterLabel(k, t)} ${money(cost[k], currency)}`]) : []),
+              ].filter(Boolean) as string[];
+              const tryHref = `${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(row.callableId || mapping?.m.public_model_id || m.upstream_model)}`;
+              const showStateAction = !sourceOff && !requestPrice && !m.callable_ready &&
+                (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
+                (!m.operator_disabled || (offer && !offer.active));
+              const secondaryEditModel = mapping && (m.callable_ready || showStateAction || canEdit || m.unpricedImport);
+
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
-                  className="grid items-center gap-3 py-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)]"
+                  data-highlighted={isHighlighted ? 'true' : undefined}
+                  className={`grid min-w-0 items-center gap-x-4 gap-y-2.5 py-3.5 transition-colors lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_16rem] ${
+                    isHighlighted ? 'rounded-md bg-primary/6 px-2.5 -mx-2.5' : ''
+                  }`}
                 >
                   <div className="min-w-0 space-y-1">
-                    <h3 className="break-all text-sm font-semibold">{displayName || m.upstream_model}</h3>
-                    {displayName && displayName !== m.upstream_model && <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>}
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span>
-                        {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <h3 className="break-all text-sm font-semibold text-foreground">{displayName || m.upstream_model}</h3>
                       <span
-                        className={
+                        className={`inline-flex items-center gap-1 text-xs ${
                           m.callable_ready
-                            ? 'inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400'
-                            : 'text-foreground'
-                        }
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : m.health_isolated || blocked === 'below_cost_retail_conflict'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-muted-foreground'
+                        }`}
                       >
-                        {m.callable_ready && <IconCheck size={14} />}
+                        {m.callable_ready && <IconCheck size={13} aria-hidden="true" />}
                         {state}
                       </span>
                     </div>
+                    {displayName && displayName !== m.upstream_model && (
+                      <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>
+                    )}
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
+                    </p>
                     {row.sharedOwner && (
                       <p className="text-xs text-muted-foreground">
-                        {row.sharedOwner.published ? t('Shared price managed by ', '共享报价由以下密钥管理：') : t('Enable the shared model first on ', '请先在以下密钥启用共享模型：')}
-                        <Link className="underline"
+                        {row.sharedOwner.published ? t('Shared price by ', '共享报价：') : t('Enable first on ', '请先启用：')}
+                        <Link className="underline underline-offset-2"
                           to={`?scope=1&key=${encodeURIComponent(row.sharedOwner.label)}&q=${encodeURIComponent(row.sharedOwner.upstream)}`}
-                          onClick={() => { changeQuery(row.sharedOwner?.upstream ?? ''); setRecent(null); setView('all'); }}>
+                          onClick={() => { changeQuery(row.sharedOwner?.upstream ?? ''); setBatchFilterOnly(false); setView('all'); }}>
                           {row.sharedOwner.label}
                         </Link>
                       </p>
                     )}
                     {!!row.alsoDiscovered?.length && (
                       <p className="text-xs text-muted-foreground break-words">
-                        {t('Also discovered by', '同样发现此模型的密钥')}{' '}
+                        {t('Also on', '其他密钥')}{' '}
                         {row.alsoDiscovered.map(({ model: other }) => other.short_label && (
-                          <Link key={other.vendor_id} className="mr-2 underline"
+                          <Link key={other.vendor_id} className="mr-2 underline underline-offset-2"
                             onClick={() => { changeQuery(other.upstream_model); setView('all'); setExpanded(false); }}
                             to={`?scope=1&key=${encodeURIComponent(other.short_label)}&q=${encodeURIComponent(other.upstream_model)}`}>
                             {other.short_label}
@@ -1867,132 +2062,140 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </p>
                     )}
                   </div>
-                  <div className="space-y-1 text-sm">
-                    {requestPrice ? <RequestQuote price={requestPrice} /> : cost?.prompt_rate && cost.completion_rate && currency ? (
+                  <div className="min-w-0 space-y-1 text-sm">
+                    <span className="block text-xs text-muted-foreground lg:hidden">
+                      {commonCurrency ? t(`Purchase (${commonCurrency} / 1M)`, `采购成本（${commonCurrency} / 百万）`) : t('Purchase', '采购成本')}
+                    </span>
+                    {requestPrice ? (
+                      <RequestQuote price={requestPrice} />
+                    ) : cost?.prompt_rate && cost.completion_rate && currency ? (
                       <>
-                        <p className="font-medium tabular-nums">
-                          <span className="text-xs text-muted-foreground">{t('Input','输入')}</span> {money(cost.prompt_rate, currency)}{' '}
-                          <span className="text-xs text-muted-foreground">{t('Output','输出')}</span> {money(cost.completion_rate, currency)}{' '}
-                          <span className="text-xs text-muted-foreground">{currency}</span>
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {m.pricing_status === 'verified_official' && !router
-                            ? t('Provider list price', '渠道公开报价')
-                            : t('Purchase cost', '采购成本')}
-                          {fixedFee !== '0' && ` · ${t('Per request', '每次请求')} ${money(fixedFee, currency)}`}
-                          {rates.length > 1 ? ` · ${rates.length}${t(' tiers', ' 档')}` : ''}
-                          {fields.slice(2).map(k => cost[k] == null ? null : (
-                            <span key={k}> · {meterLabel(k, t)} {money(cost[k], currency)}</span>
-                          ))}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium tabular-nums text-foreground">
+                            {money(cost.prompt_rate, currency)} / {money(cost.completion_rate, currency)}
+                            {showCurrencyInline ? ` ${currency}` : ''}
+                          </span>
+                          {hasDetailPopover && (
+                            <Popover>
+                              <PopoverTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-6 text-muted-foreground"
+                                  aria-label={t(`Price details for ${m.upstream_model}`, `${m.upstream_model} 的报价明细与来源`)}
+                                >
+                                  <Info className="size-3.5" aria-hidden="true" />
+                                </Button>
+                              </PopoverTrigger>
+                              <PopoverContent align="start" className="w-72 space-y-2 text-xs">
+                                <p className="font-medium text-foreground">
+                                  {t('Quote provenance', '报价明细与来源')} · {currency} / {t('1M tokens', '百万 Token')}
+                                </p>
+                                <p className="tabular-nums text-muted-foreground">
+                                  {t('Input', '输入')} {money(cost.prompt_rate, currency)} · {t('Output', '输出')} {money(cost.completion_rate, currency)}
+                                </p>
+                                {fields.slice(2).map(k => cost[k] == null ? null : (
+                                  <p key={k} className="tabular-nums text-muted-foreground">
+                                    {meterLabel(k, t)} {money(cost[k], currency)}
+                                  </p>
+                                ))}
+                                {fixedFee !== '0' && (
+                                  <p className="tabular-nums text-muted-foreground">
+                                    {t('Per request', '每次请求')} {money(fixedFee, currency)}
+                                  </p>
+                                )}
+                                {evidence && evidence.currency !== currency && (
+                                  <p className="text-muted-foreground">
+                                    {t('Agreed rate', '约定汇率')} · 1 {evidence.currency} = {evidence.rate} {currency}
+                                  </p>
+                                )}
+                                {ref?.prompt_rate && ref.completion_rate && reference?.currency && (
+                                  <p className="tabular-nums text-muted-foreground">
+                                    {t('OpenRouter reference', 'OpenRouter 参考价')} · {money(ref.prompt_rate, reference.currency)} / {money(ref.completion_rate, reference.currency)} {reference.currency}
+                                  </p>
+                                )}
+                                {listed?.prompt_rate && listed.completion_rate && baseline?.currency && !router && (
+                                  <p className="tabular-nums text-muted-foreground">
+                                    {t('Public price', '公开报价')} · {money(listed.prompt_rate, baseline.currency)} / {money(listed.completion_rate, baseline.currency)} {baseline.currency} {source?.snapshot_date}
+                                  </p>
+                                )}
+                                {router && <ExtraMeterNotice price={baseline} />}
+                                {source?.nano_ceiling && (
+                                  <p className="text-muted-foreground">
+                                    {t('Rounded up to 9 decimal places per million tokens.', '每百万 Token 单价向上取整至小数点后 9 位。')}
+                                  </p>
+                                )}
+                                {source?.write_ceiling && (
+                                  <p className="text-muted-foreground">
+                                    {t('Cache writes use the 1-hour ceiling.', '缓存写入按 1 小时上限估算。')}
+                                  </p>
+                                )}
+                              </PopoverContent>
+                            </Popover>
+                          )}
+                        </div>
+                        {extraCostNotes.length > 0 && (
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {extraCostNotes.join(' · ')}
+                          </p>
+                        )}
                       </>
                     ) : (
                       <p className="text-xs text-muted-foreground">
                         {row.sharedOwner && !row.sharedOwner.published
-                          ? t('Confirm this key’s cost after activation.', '共享模型启用后，可为此密钥确认成本。')
+                          ? t('Confirm after shared model activates', '共享模型启用后确认')
                           : m.unpricedImport
-                          ? t(
-                              'Check the upstream price or enter your contracted rates.',
-                              '可查找上游报价，也可填写协议成本。',
-                            )
-                          : m.configuredOnly
-                            ? t('No confirmed purchase price.', '暂未确认成本。')
-                            : t('Enter your provider’s price.', '请按渠道报价填写成本。')}
+                            ? t('No confirmed quote yet', '尚未核价')
+                            : t('No cost set', '未填写成本')}
                       </p>
                     )}
                     {evidence && evidence.currency !== currency && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Agreed rate', '约定汇率')} · 1 {evidence.currency} = {evidence.rate} {currency}
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        1 {evidence.currency} = {evidence.rate} {currency}
                       </p>
                     )}
-                    {m.selling_price?.prompt_rate && m.selling_price.completion_rate && (
-                      <p className="text-xs">
-                        {t('Standard price', '标准售价')} ·{' '}
-                        {money(m.selling_price.prompt_rate, m.selling_price.currency)} /{' '}
-                        {money(m.selling_price.completion_rate, m.selling_price.currency)}{' '}
-                        {m.selling_price.currency}
-                        {m.selling_price.request_fee_nanos && m.selling_price.request_fee_nanos !== '0' &&
-                          ` · ${t('Per request', '每次请求')} ${money(m.selling_price.request_fee_nanos, m.selling_price.currency)}`}
-                      </p>
-                    )}
-                    {ref?.prompt_rate && ref.completion_rate && reference?.currency && (
-                      <p className="text-xs text-muted-foreground break-words">
-                        {t('OpenRouter reference', 'OpenRouter 参考价')} ·{' '}
-                        {money(ref.prompt_rate, reference.currency)} /{' '}
-                        {money(ref.completion_rate, reference.currency)} {reference.currency}
-                      </p>
-                    )}
-                    {listed?.prompt_rate && listed.completion_rate && baseline?.currency && !router && m.pricing_status !== 'verified_official' && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Public price', '公开报价')} · {money(listed.prompt_rate, baseline.currency)} /{' '}
-                        {money(listed.completion_rate, baseline.currency)} {baseline.currency}{' '}
-                        {source?.snapshot_date}
-                      </p>
-                    )}
-                    {ref && cost && reference?.currency !== currency && (
-                      <p className="text-xs">
-                        {t(
-                          'Different currencies. Compare rates after conversion.',
-                          '币种不同，需换算后再比较。',
-                        )}
+                    {ref?.prompt_rate && ref.completion_rate && reference?.currency && (!cost || !refMatchesCost) && (
+                      <p className="text-xs text-muted-foreground tabular-nums break-words">
+                        {t('OpenRouter ref', 'OpenRouter 参考')} · {money(ref.prompt_rate, reference.currency)} / {money(ref.completion_rate, reference.currency)}
+                        {reference.currency !== commonCurrency ? ` ${reference.currency}` : ''}
                       </p>
                     )}
                     <CostDifference costs={rates} model={m} currency={currency} />
                     {router && <ExtraMeterNotice price={baseline} />}
-                    {source?.nano_ceiling && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Rates rounded up to 9 decimal places per million tokens.', '每百万 Token 单价向上取整至小数点后 9 位。')}
-                      </p>
-                    )}
-                    {source?.write_ceiling && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Cache writes use the 1-hour ceiling.', '缓存写入按 1 小时上限估算。')}
-                      </p>
+                  </div>
+                  <div className="min-w-0 space-y-1 text-sm">
+                    <span className="block text-xs text-muted-foreground lg:hidden">
+                      {commonCurrency ? t(`Selling (${commonCurrency} / 1M)`, `标准售价（${commonCurrency} / 百万）`) : t('Selling', '标准售价')}
+                    </span>
+                    {sale?.prompt_rate && sale.completion_rate ? (
+                      <div className="space-y-0.5">
+                        <p className="tabular-nums text-foreground">
+                          {money(sale.prompt_rate, sale.currency)} / {money(sale.completion_rate, sale.currency)}
+                          {saleCurrencyInline ? ` ${sale.currency}` : ''}
+                          {sameAsSale && (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {t('at cost', '按成本')}
+                            </span>
+                          )}
+                        </p>
+                        {sale.request_fee_nanos && sale.request_fee_nanos !== '0' && (
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {t('Per request', '每次请求')} {money(sale.request_fee_nanos, sale.currency)}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">{t('Not published', '未发布')}</p>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                    {m.callable_ready && (
+                  <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap lg:justify-end">
+                    {m.callable_ready ? (
                       <Button asChild size="sm" variant="outline">
-                        <Link
-                          to={`${catalog + (catalog.includes('?') ? '&' : '?')}q=${encodeURIComponent(row.callableId || mapping?.m.public_model_id || m.upstream_model)}`}
-                        >
-                          {t('Try in workspace', '在工作空间试用')}
-                        </Link>
+                        <Link to={tryHref}>{t('Try', '试用')}</Link>
                       </Button>
-                    )}
-                    {mapping && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={!!job}
-                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, callableId: row.callableId, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
-                      >
-                        {sourceOff ? t('Review disabled source', '查看停用来源') : t('Edit model', '编辑模型')}
-                      </Button>
-                    )}
-                    {m.unpricedImport && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={!!job}
-                        onClick={() => {
-                          resetBudget();
-                          setPreview(undefined);
-                          setVerify(m);
-                          setError('');
-                        }}
-                      >
-                        {t('Look up rates', '查找报价')}
-                      </Button>
-                    )}
-                    {canEdit && (
-                      <Button variant="outline" size="sm" onClick={() => setEdit(row)}>
-                        {t('Adjust cost', '调整成本')}
-                      </Button>
-                    )}
-                    {!sourceOff && !requestPrice && !m.callable_ready && (!row.sharedOwner || (row.sharedOwner.published && (!canEdit || m.health_isolated))) &&
-                      (!m.operator_disabled || (offer && !offer.active)) &&
-                      (offer && !offer.active ? (
+                    ) : showStateAction ? (
+                      offer && !offer.active ? (
                         <Button
                           size="sm"
                           variant="outline"
@@ -2001,7 +2204,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                             setReviewRow(row);
                           }}
                         >
-                          {t('Review paused offer', '核对已停用的报价')}
+                          {t('Enable price', '启用报价')}
                         </Button>
                       ) : paused || (m.health_isolated && issue === 'credential_cooling_down') ? (
                         <Button size="sm" variant="outline" asChild>
@@ -2013,7 +2216,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         </Button>
                       ) : settle ? (
                         <Button size="sm" variant="outline" disabled={!!job} onClick={() => setEdit(row)}>
-                          {t('Confirm settlement', '确认结算成本')}
+                          {t('Confirm settlement', '确认结算')}
                         </Button>
                       ) : canCorrect ? (
                         <Button size="sm" variant="outline" disabled={!!job} onClick={() => setEdit(row)}>
@@ -2044,58 +2247,160 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         >
                           {manual ? t('Publish price', '发布售价') : t('Verify and enable', '验证并启用')}
                         </Button>
-                      ))}
+                      )
+                    ) : m.unpricedImport ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!job}
+                        onClick={() => {
+                          resetBudget();
+                          setPreview(undefined);
+                          setVerify(m);
+                          setError('');
+                        }}
+                      >
+                        {t('Look up rates', '查找报价')}
+                      </Button>
+                    ) : null}
+                    {canEdit && (
+                      <Button variant="ghost" size="sm" onClick={() => setEdit(row)}>
+                        {t('Adjust cost', '调整成本')}
+                      </Button>
+                    )}
+                    {secondaryEditModel && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={t(`More actions for ${m.upstream_model}`, `${m.upstream_model} 的更多操作`)}
+                          >
+                            <IconDots size={16} aria-hidden="true" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            disabled={!!job}
+                            onSelect={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, callableId: row.callableId, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
+                          >
+                            {sourceOff ? t('Review disabled source', '查看停用来源') : t('Edit model', '编辑模型')}
+                          </DropdownMenuItem>
+                          {m.unpricedImport && showStateAction && (
+                            <DropdownMenuItem
+                              disabled={!!job}
+                              onSelect={() => {
+                                resetBudget();
+                                setPreview(undefined);
+                                setVerify(m);
+                                setError('');
+                              }}
+                            >
+                              {t('Look up rates', '查找报价')}
+                            </DropdownMenuItem>
+                          )}
+                          {canEdit && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem asChild>
+                                <Link to={`${path}/models?view=text&q=${encodeURIComponent(m.model_alias)}`}>
+                                  {t('Procurement agreements', '采购约定')}
+                                </Link>
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                    {!secondaryEditModel && mapping && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!!job}
+                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, callableId: row.callableId, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
+                      >
+                        {sourceOff ? t('Review disabled source', '查看停用来源') : t('Edit model', '编辑模型')}
+                      </Button>
+                    )}
                   </div>
                 </article>
               );
             })}
           </div>
-          {recent && !filtered.length && (!!query || view !== 'all') && (
-            <div className="space-y-2 text-sm">
-              <p>{t('No matches in this selection.', '本次选择中没有符合条件的模型。')}</p>
-              <Button variant="outline" onClick={() => { changeQuery(''); setView('all'); }}>
+          {filterToBatch && !filtered.length && (!!query || view !== 'all') && (
+            <Empty className="min-h-32 py-8">
+              <EmptyHeader>
+                <EmptyTitle>{t('No matches in this selection', '本次选择中没有符合条件的模型')}</EmptyTitle>
+              </EmptyHeader>
+              <Button variant="outline" size="sm" onClick={() => { changeQuery(''); setView('all'); }}>
                 {t('Clear filters', '清空筛选')}
+              </Button>
+            </Empty>
+          )}
+          {filterToBatch && !filtered.length && !query && view === 'all' && (
+            <div className="flex justify-center py-6">
+              <Button variant="outline" size="sm" onClick={reload}>
+                {t('Refresh models', '重新读取模型')}
               </Button>
             </div>
           )}
-          {recent && !filtered.length && !query && view === 'all' && (
-            <Button variant="outline" onClick={reload}>
-              {t('Refresh results', '重新读取验证结果')}
-            </Button>
-          )}
-          {!recent && !filtered.length && (
-            <div className="space-y-2 text-sm">
-              <p>
-                {!query && view === 'review'
-                  ? t('No models need attention.', '没有待处理的模型。')
-                  : exactAlias ? t('The selected model was not found on this key.', '此密钥下未找到刚才选择的型号。') : t('No matching models', '未找到匹配的模型')}
-              </p>
-              {query && eligible.length > 0 && (
-                <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
-                  {t('Search upstream', '在上游目录查找')}
-                </Button>
-              )}
-            </div>
+          {!filterToBatch && !filtered.length && (
+            <Empty className="min-h-36 py-8">
+              <EmptyHeader>
+                <EmptyTitle>
+                  {!query && view === 'review'
+                    ? t('No models need attention', '没有待处理的模型')
+                    : exactAlias
+                      ? t('Selected model not found on this key', '此密钥下未找到该模型')
+                      : t('No matching models', '未找到匹配的模型')}
+                </EmptyTitle>
+              </EmptyHeader>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {(query || view !== 'all') && (
+                  <Button variant="outline" size="sm" onClick={() => { setQuery(''); setView('all'); }}>
+                    {t('Clear filters', '清空筛选')}
+                  </Button>
+                )}
+                {query && eligible.length > 0 && (
+                  <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+                    {t('Search upstream', '在上游目录查找')}
+                  </Button>
+                )}
+              </div>
+            </Empty>
           )}
           {filtered.length > 50 && !expanded && (
-            <Button variant="outline" onClick={() => setExpanded(true)}>
+            <Button variant="outline" size="sm" onClick={() => setExpanded(true)}>
               {t('Show all', '显示全部')}
             </Button>
           )}
         </>
       )}
       {rows && !rows.length && !checking && !error && (
-        <p className="text-sm">
-          {t('Check your endpoint and key, or add a model manually.', '检查接口地址和密钥，或手动添加模型。')}
-        </p>
+        <Empty className="min-h-52 py-12">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <IconCpu size={18} aria-hidden="true" />
+            </EmptyMedia>
+            <EmptyTitle>{t('No models added yet', '尚未添加模型')}</EmptyTitle>
+            <EmptyDescription>
+              {eligible.length > 0
+                ? t('Pick models from the connected API key to review pricing and enable them.', '从已连接的密钥中选择模型，核对报价后即可启用。')
+                : t('Check the API key status first, then add models from its catalog.', '请先检查密钥状态，再从上游目录添加模型。')}
+            </EmptyDescription>
+          </EmptyHeader>
+          {eligible.length > 0 ? (
+            <Button size="sm" onClick={() => setAdding(true)}>
+              <IconPlus size={15} aria-hidden="true" />
+              <span>{t('Add models', '添加模型')}</span>
+            </Button>
+          ) : (
+            <Button size="sm" asChild>
+              <Link to={`${path}/keys`}>{t('Check API keys', '检查密钥')}</Link>
+            </Button>
+          )}
+        </Empty>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button asChild variant="link" size="sm">
-          <Link to={`${path}/models?view=text`}>
-            {t('Advanced pricing and agreements', '高级定价与采购约定')}
-          </Link>
-        </Button>
-      </div>
       {(adding || autoAdd) && eligible.length > 0 && (
         <AddChannelModels
           token={token}
@@ -2276,24 +2581,24 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <DialogTitle>
                 {verify.unpricedImport
                   ? t('Look up rates', '查找报价')
-                  : t('Verify and publish at cost', '验证并按成本价发布')}
+                  : t(`Verify and enable ${verify.upstream_model}`, `验证并启用 ${verify.upstream_model}`)}
               </DialogTitle>
               <DialogDescription>
                 {verify.unpricedImport
                   ? t(
-                      'Look up pricing only. No paid model call or price publication.',
-                      '只查询报价，不发起付费模型调用，也不发布售价。',
+                      'Check pricing only. No paid call or publication.',
+                      '只查询报价，不发起付费调用，也不发布售价。',
                     )
                   : t(
-                      `Check only this model for up to ${capLabel}. Publish a missing price at verified cost. Existing prices and customer access stay unchanged.`,
-                      `仅验证此模型，平台最多支付 ${capLabel}。没有售价时按验证后的成本发布，不改变已有售价和客户权限。`,
+                      `Platform pays up to ${capLabel}. Missing selling prices publish at cost; existing prices stay unchanged.`,
+                      `平台最多支付 ${capLabel} 实测。无售价时按成本发布，已有售价不变。`,
                     )}
               </DialogDescription>
             </DialogHeader>
-            <p className="text-sm break-all">{verify.upstream_model}</p>
+            {verify.unpricedImport && <p className="text-sm break-all">{verify.upstream_model}</p>}
             <ExtraMeterNotice price={verify.pricing_details?.public_reference ?? verify.pricing_details} />
             {lookingUp ? (
-              <p role="status">{t('Reading provider prices…', '正在读取渠道报价…')}</p>
+              <ListRowsSkeleton rows={2} label={t('Reading provider prices…', '正在读取渠道报价…')} />
             ) : previewModel && (publicPrice || previewModel.openrouter_text_price) ? (
               <PublicQuote model={previewModel} imported />
             ) : lookup ? (
@@ -2321,13 +2626,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     `验证上限至少需要 ${probeCurrency} ${decimal(String(minimumBudget))}，尚未发起调用。`)}
               </p>
             )}
-            {verify.pricing_details?.currency && (
-              <p className="text-sm">
+            {verify.pricing_details?.currency && verify.pricing_details.currency !== probeCurrency && (
+              <p className="text-sm text-amber-700 dark:text-amber-400">
                 {t(
-                  'Match the quoted currency. No currency conversion is applied.',
-                  '请选择与采购报价一致的币种，系统不会自动换汇。',
-                )}{' '}
-                {verify.pricing_details.currency}
+                  `Switch verification currency to ${verify.pricing_details.currency} to match this quote.`,
+                  `请将验证币种改为报价币种 ${verify.pricing_details.currency}。`,
+                )}
               </p>
             )}
             {error && (

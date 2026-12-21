@@ -397,13 +397,18 @@ export default function ProviderConnectDialog({
                 </p>
               ) : activeJob ? (
                 <div className="space-y-1.5">
-                  <p className="font-medium">
-                    {format('Discovered {0} · priced {1} · live-verified {2} · ready {3}', [
-                      activeJob.discovered_count,
-                      activeJob.priced_count,
-                      activeJob.verified_count,
-                      activeJob.ready_count,
-                    ])}
+                  <p className="font-medium tabular-nums">
+                    {discovery
+                      ? t(
+                          `Found ${activeJob.discovered_count} · priced ${activeJob.priced_count}`,
+                          `已发现 ${activeJob.discovered_count} 个 · 有报价 ${activeJob.priced_count} 个`,
+                        )
+                      : format('Discovered {0} · priced {1} · live-verified {2} · ready {3}', [
+                          activeJob.discovered_count,
+                          activeJob.priced_count,
+                          activeJob.verified_count,
+                          activeJob.ready_count,
+                        ])}
                   </p>
                   {activeJob.probe_spent_nanos > 0 && (
                     <p className="text-xs text-muted-foreground">
@@ -462,7 +467,7 @@ export default function ProviderConnectDialog({
                     </div>
                     <Button asChild variant="outline" size="sm">
                       <Link onClick={onClose} to={`${nextHref}&model=${encodeURIComponent(row.model_alias)}`}>
-                        {row.callable_ready ? t('Cost and trial', '成本与试用') : t('Review cost', '核对成本')}
+                        {row.callable_ready ? t('Try', '试用') : t('Review cost', '核对成本')}
                       </Link>
                     </Button>
                   </div>

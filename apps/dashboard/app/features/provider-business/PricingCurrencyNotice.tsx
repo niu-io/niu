@@ -17,7 +17,7 @@ export function PricingCurrencyNotice() {
     window.addEventListener('focus', checkOnReturn);
     return () => window.removeEventListener('focus', checkOnReturn);
   }, [reload]);
-  if (!ready) return <p role="status">{t('Checking currency…', '正在读取计费币种…')}</p>;
+  if (!ready) return null;
   return (
     <div role="status" className="space-y-2 rounded-lg border p-3 text-sm">
       <p>
