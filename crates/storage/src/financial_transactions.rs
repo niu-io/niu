@@ -113,6 +113,22 @@ impl Store {
         )
         .await
     }
+
+    /// Platform reports aggregate complete dispatch and posting snapshots across
+    /// several ledgers. Keep lock waits bounded while allowing the same
+    /// five-second statement budget as other reporting reads, so concurrent
+    /// report tiles do not turn valid statements into SQLSTATE 57014 failures.
+    pub(crate) async fn begin_bounded_report_snapshot(
+        &self,
+    ) -> Result<Transaction<'static, Postgres>, StoreError> {
+        self.begin_tx_with(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; \
+             SET LOCAL lock_timeout='250ms'; \
+             SET LOCAL statement_timeout='5s'; \
+             SET LOCAL jit=off",
+        )
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -137,6 +153,25 @@ mod tests {
         assert_eq!(settings.1, "2s");
         assert_eq!(settings.2, "250ms");
         assert_eq!(settings.3, "off");
+        rollback_tx(snapshot).await.unwrap();
+    }
+
+    #[sqlx::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn bounded_report_snapshot_keeps_report_statement_budget(pool: sqlx::PgPool) {
+        let store = Store::from_pool(pool);
+        let mut snapshot = store.begin_bounded_report_snapshot().await.unwrap();
+        let settings: (String, String, String) = sqlx::query_as(
+            "SELECT current_setting('transaction_isolation'), \
+                    current_setting('statement_timeout'), \
+                    current_setting('jit')",
+        )
+        .fetch_one(&mut *snapshot)
+        .await
+        .unwrap();
+        assert_eq!(settings.0, "repeatable read");
+        assert_eq!(settings.1, "5s");
+        assert_eq!(settings.2, "off");
         rollback_tx(snapshot).await.unwrap();
     }
 
