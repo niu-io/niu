@@ -4,7 +4,7 @@ import { DialogFooter } from '@/components/ui/dialog';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState, type ReactNode, type FormEvent } from 'react';
-import { IconChevronDown as ChevronDown } from "@tabler/icons-react";
+import { IconChevronDown as ChevronDown, IconLoader2 as Loader2 } from "@tabler/icons-react";
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -343,7 +343,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
                 chooseTarget(catalogQuery.trim());
               }}><span className="min-w-0 truncate">{uiT("Use model ID “")}{catalogQuery.trim()}”</span></DropdownMenuItem>
             </>}
-            {visibleCatalog.length === 0 && <p role="status" className="p-2 text-sm text-muted-foreground">{catalogLoading ? uiT("Loading provider models…") : catalogError ? uiT("Catalog unavailable. Enter a model ID above.") : uiT("No matching models. You can enter a model ID above.")}</p>}
+            {visibleCatalog.length === 0 && <div role="status" className="flex items-center gap-1.5 p-2 text-sm text-muted-foreground">{catalogLoading ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" /><span>{uiT("Loading provider models…")}</span></> : catalogError ? uiT("Catalog unavailable. Enter a model ID above.") : uiT("No matching models. You can enter a model ID above.")}</div>}
           </DropdownMenuContent>
         </DropdownMenu>
         {catalogError && <div className="grid justify-items-start gap-2 text-sm text-muted-foreground" role="status">{uiT("The Provider catalog could not be loaded:")}{" "}{uiT(catalogError)}{" "}{uiT("You can still enter an upstream model ID.")}{onRetryCatalog && <Button type="button" variant="outline" size="sm" disabled={disabled || catalogLoading} onClick={onRetryCatalog}>{uiT("Retry model catalog")}</Button>}</div>}
@@ -380,7 +380,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
             return { ...current, catalog: { ...current.catalog, name: name || null } };
           });
         }} />
-      <p className="break-all text-xs text-muted-foreground">{uiT('Renaming keeps the model ID and price. Clear the name to follow the upstream catalog on the next sync.', '只改名称不影响调用和价格。清空后，下次同步将使用上游名称。')}</p>
+      <p className="break-all text-xs text-muted-foreground">{uiT('Keeps the model ID and price unchanged.', '不影响调用 ID 与价格。')}</p>
       <p className="break-all font-mono text-xs">{callableId || model.public_model_id || model.alias}</p>
     </div>}
     {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
@@ -393,10 +393,10 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     {model&&stopping&&<div className="space-y-2 rounded-lg border p-3 text-sm">
       <p className="break-all font-medium">{model.public_model_id||model.alias} · {model.upstream_model}</p>
       <p>{uiT('This route will stop accepting new requests. Without a verified alternative, callers will lose access. You can re-enable the route here.', '这条渠道将停止接受新请求。如果没有已验证的备用渠道，调用此模型的用户将无法继续使用。可在这里重新启用。')}</p>
-      {impactToken&&!personal&&<p role="status">{!impact ? uiT('Checking other sources…','正在查询其他渠道…') : <>
+      {impactToken&&!personal&&<div role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">{!impact ? <><Loader2 size={13} className="animate-spin" aria-hidden="true" /><span>{uiT('Checking other sources…','正在查询其他渠道…')}</span></> : <>
         {impact.names.length ? uiT('Other verified sources','其他已验证渠道') : uiT('No verified alternative found.','未找到已验证的备用渠道。')} {impact.names.join(' / ')}
         {impact.incomplete&&uiT(' Some sources could not be checked.',' 部分渠道未能核实。')}
-      </>}</p>}
+      </>}</div>}
       <Label><Checkbox checked={stopConfirmed} disabled={disabled} onCheckedChange={v=>setStopConfirmed(v===true)}/>{uiT('Confirm stopping this route','确认停用这条渠道')}</Label>
     </div>}
     {model&&publicCatalog!==model.public_catalog&&!personal&&<p className="text-sm">{uiT('Catalog visibility does not grant or revoke workspace access.','这里只改变公开目录展示，不会授予或撤销工作空间权限。')}</p>}
@@ -414,7 +414,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     </div>}
     <fieldset className="model-capabilities" disabled={disabled}>
       <legend>{uiT("Model capabilities & overrides", "模型能力与覆盖开关")}</legend>
-      <p>{uiT("Standard Chat capabilities (function tools, streaming tools, structured output) are enabled by default for OpenAI-compatible Chat models. Uncheck only to disable a broken or unsupported upstream feature.", "OpenAI 兼容对话模型默认启用标准能力（函数工具、流式工具与结构化输出）；仅在上游不支持或存在故障时取消勾选以主动关闭。")}</p>
+      <p>{uiT("Standard chat capabilities are enabled by default. Uncheck only to disable an unsupported feature.", "默认开启标准对话能力，仅在上游不支持时关闭。")}</p>
       {changingTarget && onQualifyProtocols && <p>{uiT("Save the new model before testing its protocols.", "请先保存新型号，再验证它支持的协议。")}</p>}
       {model && !changingTarget && onQualifyProtocols && (adapter === 'openai' || adapter === 'openrouter' || adapter === 'anthropic') && !capabilities.supports_embeddings && !capabilities.video_schema && (
         <div className="space-y-2 rounded-md border border-border/70 p-3">

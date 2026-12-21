@@ -96,130 +96,49 @@ function describeJobFailure(
 
   if (context === 'rotate') {
     if (code === 'verification_incomplete') return uiT(
-      'The current key is still active. Check prices and the verification budget for the models below.',
-      '原密钥仍在使用。以下模型尚未通过验证，请核对采购价和本次预算。',
+      'Current key stays active. Review prices and budget for the models below.',
+      '原密钥仍生效。请核对以下模型的报价和预算。',
     );
-    if (isAuth) {
-      return uiT(
-        'The candidate API key was rejected by the Provider (HTTP 401/403). It did not take over — your original API key remains active and serving requests. You can check the key and try again.',
-        '候选 API 密钥未通过上游鉴权（HTTP 401/403），未接手服务。原密钥保持生效并继续承接请求，请核对新密钥后重试。',
-      );
-    }
-    if (is451) {
-      return uiT(
-        'The candidate check was blocked by an upstream regional restriction (HTTP 451). The key was not switched; your original key remains active.',
-        '候选密钥受上游地区限制（HTTP 451），未切换。原密钥继续提供服务。',
-      );
-    }
-    if (isQuota) {
-      return uiT(
-        'The Provider rate-limited or reported quota exhaustion (HTTP 429) on the candidate key. Your original key remains active; retry shortly.',
-        '候选密钥触发上游限流或配额不足（HTTP 429），未接手服务。原密钥保持生效，请稍后重试。',
-      );
-    }
-    if (isPricing) {
-      return uiT(
-        'No discovered models on the candidate key have verified applicable pricing yet. Your original key remains active.',
-        '候选密钥发现的模型尚无经核实的适用采购价格，未切换。原密钥继续提供服务。',
-      );
-    }
-    if (isTimeout || isNetwork) {
-      return uiT(
-        'Could not reach the Provider while verifying the candidate key. Your original key remains active; retry when connectivity recovers.',
-        '核验候选密钥时未能连通上游，未接手服务。原密钥继续提供服务，可稍后重试。',
-      );
-    }
-    return uiT(
-      'Candidate verification did not pass, so the key was not switched. Your original API key remains active and serving requests.',
-      '候选密钥核验未通过，未接手服务。原密钥保持生效并继续提供服务，可重试或更换其他密钥。',
-    );
+    if (isAuth) return uiT('New key rejected (401/403). Current key stays active.', '新密钥鉴权失败（401/403），原密钥仍生效。');
+    if (is451) return uiT('Region blocked (451). Current key stays active.', '受地区限制（451），原密钥仍生效。');
+    if (isQuota) return uiT('Rate limited (429). Current key stays active; retry later.', '新密钥限流或余额不足（429），原密钥仍生效。');
+    if (isPricing) return uiT('No verified prices on new key. Current key stays active.', '新密钥模型暂无核实报价，原密钥仍生效。');
+    if (isTimeout || isNetwork) return uiT('Could not reach provider. Current key stays active.', '未能连通上游，原密钥仍生效。');
+    return uiT('Check failed. Current key stays active.', '核验未通过，原密钥仍生效。');
   }
 
   if (context === 'resume') {
-    if (isAuth) {
-      return uiT(
-        'Re-verification failed upstream authentication (HTTP 401/403). This key remains paused and isolated from traffic. Replace the key or check permissions before retrying.',
-        '重新验证未通过上游鉴权（HTTP 401/403），该密钥继续保持停用与隔离，不会接单。请核对权限或替换密钥后重试。',
-      );
-    }
-    if (is451) {
-      return uiT(
-        'Re-verification hit an upstream regional restriction (HTTP 451). This key remains paused and isolated from traffic.',
-        '重新验证遇到上游地区限制（HTTP 451），该密钥继续保持停用与隔离。',
-      );
-    }
+    if (isAuth) return uiT('Auth failed (401/403). Key stays paused.', '鉴权失败（401/403），密钥保持停用。');
+    if (is451) return uiT('Region blocked (451). Key stays paused.', '受地区限制（451），密钥保持停用。');
     if (isCandidateMissing) {
-      if (code === 'resume_no_models_discovered') {
-        return uiT(
-          'Upstream returned no discoverable models for this key. This key remains paused; check the endpoint or model permissions before retrying.',
-          '上游未返回任何可发现模型，该密钥继续保持停用与隔离。请核对接入地址或上游模型权限后重试。',
-        );
-      }
-      return uiT(
-        'Discovered model candidates were not registered in routing yet, so activation did not proceed. Retry re-verification to save candidates cleanly.',
-        '已发现的模型候选尚未登记为路由记录，未启用接单。请重试重新验证以自动保存候选模型。',
-      );
+      return code === 'resume_no_models_discovered'
+        ? uiT('No models returned. Key stays paused.', '未发现模型，密钥保持停用。')
+        : uiT('Models not registered yet. Retry verification.', '模型候选未登记，请重试验证。');
     }
-    if (isPricing) {
-      return uiT(
-        'Models were discovered, but no model has verified applicable procurement pricing or active procurement terms yet. This key remains paused — set procurement terms, then retry.',
-        '已发现模型，但尚无经核实的适用采购报价或采购约定，该密钥继续保持停用与隔离。请补充采购约定后重试。',
-      );
-    }
+    if (isPricing) return uiT('Missing purchase prices or terms. Key stays paused.', '缺少采购报价或约定，密钥保持停用。');
     if (isRetailPending) {
       if (code === 'resume_retail_below_cost' || code === 'retail_below_cost') {
-        return uiT(
-          'Upstream check and procurement pricing succeeded, but the existing standard selling price or promotion is below the verified purchase cost. Adjust retail pricing before resuming.',
-          '上游实测与采购约定均已通过，但现行标准售价或活动价低于核定采购成本。请先前往标准售价页调整价格后再恢复。',
-        );
+        return uiT('Selling price is below cost. Adjust pricing first.', '现行售价低于采购成本，请先调整售价。');
       }
       if (code === 'resume_retail_currency_mismatch' || code === 'retail_currency_mismatch') {
-        return uiT(
-          'Upstream check and procurement pricing succeeded, but the platform settlement currency is unset or does not match the procurement currency. Check currency settings or set retail pricing.',
-          '上游实测与采购约定均已通过，但平台结算币种未配置或与采购币种不一致，无法自动发布标准售价。请核对币种设置后重试。',
-        );
+        return uiT('Platform currency does not match purchase currency.', '平台币种与采购币种不一致。');
       }
       if (code === 'resume_existing_offer_inactive') {
-        return uiT(
-          'Upstream check succeeded, but an existing procurement offer for this model is paused or pending authorization and was not overwritten. Review offers before resuming.',
-          '上游实测已通过，但该模型已有未启用或待授权的采购报价，平台未覆盖原记录。请核对采购报价后再恢复。',
-        );
+        return uiT('Existing offer is paused. Review offers before resuming.', '已有报价处于暂停状态，请核对后再恢复。');
       }
-      return uiT(
-        'Upstream check and procurement pricing succeeded, but no standard retail price is published yet. Authorize publishing a standard retail price below or set one in Retail pricing, then retry.',
-        '上游实测与采购约定均已通过，但该模型尚未发布标准售价，密钥继续保持停用与隔离。可在下方明确授权按核定成本发布标准售价后重试，或前往「标准售价」手动定价。',
-      );
+      return uiT('Missing standard selling price. Authorize publishing below or set one manually.', '缺少标准售价，可在下方授权发布或前往标准售价设置。');
     }
     if (code === 'activation_storage_error' || code === 'verification_storage_error') {
-      return uiT(
-        'Upstream verification ran, but saving the activated route encountered an internal storage error. This key remains paused and isolated and will not automatically replay paid probes.',
-        '上游实测已完成，但路由激活写入遇到内部存储异常。该密钥继续保持停用与隔离，不会自动重复发起计费探测。',
-      );
+      return uiT('Verified, but saving failed. Key stays paused; no auto-retry.', '验证已完成但保存失败，密钥保持停用，未自动重发。');
     }
-    return uiT(
-      'Live re-verification did not confirm any callable model, so this key remains paused and isolated from traffic.',
-      '实测复验未能确认任何可调用模型，该密钥继续保持停用与隔离。',
-    );
+    return uiT('No callable models verified. Key stays paused.', '未验证到可调用模型，密钥保持停用。');
   }
 
-  if (isAuth) {
-    return uiT('Upstream rejected the API key (HTTP 401/403).', '上游拒绝了此 API 密钥（HTTP 401/403）。');
-  }
-  if (is451) {
-    return uiT('Upstream region restriction (HTTP 451); the API key was not marked invalid.', '上游返回地区限制（HTTP 451），未将密钥判为无效。');
-  }
-  if (isCandidateMissing) {
-    return uiT('Discovered model candidates could not be registered; no probe budget was spent.', '已发现的模型候选未能登记，未消耗探测预算，请核对地址后重试。');
-  }
-  if (isRetailPending) {
-    return uiT(
-      'Upstream check and procurement pricing succeeded, but standard retail pricing has not been published yet.',
-      '上游实测与采购约定均已通过，但尚未发布标准售价，请前往「标准售价」或授权发布。',
-    );
-  }
-  if (isPricing) {
-    return uiT('Models discovered, waiting for verified pricing or procurement terms.', '已发现模型，等待确认官方报价或补充采购约定。');
-  }
+  if (isAuth) return uiT('API key rejected (401/403).', '密钥被上游拒绝（401/403）。');
+  if (is451) return uiT('Region restricted (451). Key remains valid.', '地区限制（451），未标记密钥失效。');
+  if (isCandidateMissing) return uiT('Could not register models; no budget spent.', '模型候选未能登记，未消耗预算。');
+  if (isRetailPending) return uiT('Verified, awaiting standard selling price.', '已通过验证，待发布标准售价。');
+  if (isPricing) return uiT('Waiting for verified prices or procurement terms.', '等待核实报价或采购约定。');
   return msg || uiT('Verification did not complete.', '核验未完成。');
 }
 
@@ -1589,9 +1508,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         }}
       >
         <DialogHeader>
-          <DialogTitle>{uiT("Rate limit, cooldown & model health", "限流、冷却与模型健康")}</DialogTitle>
+          <DialogTitle>{uiT("Limits & health", "限流与健康")}</DialogTitle>
           <DialogDescription>
-            {rateLimitTarget?.name} · <span className="font-mono">{rateLimitTarget?.api_base}</span>
+            {rateLimitTarget?.name}
           </DialogDescription>
         </DialogHeader>
         {rateLimitTarget && (
@@ -1757,17 +1676,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <DialogTitle>{providerId ? uiT("Add API key", "添加密钥") : uiT("Add provider")}</DialogTitle>
           <DialogDescription>
             {quickMode
-              ? reviewFirst ? reviewNotice : uiT("Check the catalog and prices without publishing or changing access.", "保存后查询模型和报价，不发布售价，不改变访问权限。")
-              : uiT('Confirm the endpoint before saving. Only models and prices are checked, without paid verification or publication.', '请确认密钥发送地址。保存后只免费查询模型和报价，不付费验证，也不发布售价。')}
+              ? reviewFirst ? reviewNotice : uiT("Free catalog and price lookup.", "保存后免费查目录和报价。")
+              : uiT('Free catalog and price lookup after saving.', '保存后免费查目录和报价。')}
           </DialogDescription>
         </DialogHeader>
         {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
         {addingConnection ? (
           quickMode && keyTarget ? (
             <form onSubmit={event => void submitQuickAddKey(event)} className="space-y-4">
-              <p className="break-all text-sm">{uiT('Key destination', '密钥发送至')} · {keyTarget.api_base}</p>
               <div className="grid gap-2">
-                <Label htmlFor="quick-add-provider-key">{uiT("API key", "密钥")}</Label>
+                <Label htmlFor="quick-add-provider-key">{uiT("API key", "API 密钥")}</Label>
                 <Input
                   id="quick-add-provider-key"
                   type="password"
@@ -1781,12 +1699,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   placeholder={uiT("Paste a provider key")}
                 />
                 <QwenTokenPlanKeyHint apiKey={quickAddSecret} apiBase={keyTarget.api_base} integrationOrPresetId={resolvedBrand} />
+                <p className="break-all text-xs text-muted-foreground">{keyTarget.api_base}</p>
               </div>
-              {!reviewFirst && <Label className="flex items-center gap-2">
-                <Checkbox checked={verifyNewKey} disabled={busy} onCheckedChange={v => setVerifyNewKey(v === true)} />
-                {uiT(`Auto-select and test models on this key for up to ${capLabel} total`, `自动选择这把密钥下的模型试通，平台合计最多支付 ${capLabel}`)}
-              </Label>}
-              {connectionBudget(busy, verifyNewKey)}
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-alias">{uiT("Display label (optional)", "显示名称（选填）")}</Label>
                 <Input
@@ -1799,16 +1713,28 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   placeholder={uiT("Auto-labeled if left blank", "留空自动生成短标签")}
                 />
               </div>
-              <DialogFooter className="flex-wrap justify-between gap-2">
-                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setQuickAddSecret(''); setQuickAddCustomMode(true); }}>
-                  {uiT("Custom endpoint…", "自定义地址…")}
-                </Button>
-                <div className="flex gap-2">
-                  <Button type="button" variant="outline" disabled={busy} onClick={() => setAddingConnection(false)}>{uiT("Cancel")}</Button>
-                  <Button type="submit" disabled={busy || !quickAddSecret.trim()}>
-                    {busy ? uiT("Saving…") : !verifyNewKey || reviewFirst ? uiT("Save and check prices","保存并查价") : uiT("Add and verify","添加并验证")}
+              <details className="text-sm">
+                <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+                  {uiT("Advanced options", "高级选项")}
+                </summary>
+                <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                  {!reviewFirst && (
+                    <Label className="flex cursor-pointer items-center gap-2 text-xs font-normal">
+                      <Checkbox checked={verifyNewKey} disabled={busy} onCheckedChange={v => setVerifyNewKey(v === true)} />
+                      {uiT(`Auto-verify eligible models (up to ${capLabel})`, `自动试通已核价模型（上限 ${capLabel}）`)}
+                    </Label>
+                  )}
+                  {connectionBudget(busy, verifyNewKey)}
+                  <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" disabled={busy} onClick={() => { setQuickAddSecret(''); setQuickAddCustomMode(true); }}>
+                    {uiT("Use custom endpoint", "自定义接口地址")}
                   </Button>
                 </div>
+              </details>
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => setAddingConnection(false)}>{uiT("Cancel")}</Button>
+                <Button type="submit" disabled={busy || !quickAddSecret.trim()}>
+                  {busy ? uiT("Saving…") : !verifyNewKey || reviewFirst ? uiT("Save and check prices","保存并查价") : uiT("Add and verify","添加并验证")}
+                </Button>
               </DialogFooter>
             </form>
           ) : (
@@ -1835,12 +1761,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     <Dialog open={Boolean(resumeTarget)} onOpenChange={open => { if (!open && !busy) { setResumeTarget(null); setResumeJob(null); setResumeAutoPublishRetail(false); } }}>
       <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
         <DialogHeader>
-          <DialogTitle>{uiT("Re-verify & resume API key", "重新验证并恢复密钥")}</DialogTitle>
+          <DialogTitle>{uiT("Re-verify & resume", "重新验证并恢复")}</DialogTitle>
           <DialogDescription>
-            {uiT(
-              `Re-checks upstream access, models, pricing, and availability before restoring traffic (platform pays verification cost, up to ${capLabel} this run). Stays paused if any check fails.`,
-              `恢复前会重新核验上游访问、模型、报价与可用性（由平台支付验证费用，本次最多 ${capLabel}）；任一环节未通过则继续保持停用与隔离。`,
-            )}
+            {uiT(`Up to ${capLabel}. Stays paused if verification fails.`, `预算上限 ${capLabel}；未通过则保持停用。`)}
           </DialogDescription>
         </DialogHeader>
         {resumeTarget && (
@@ -1852,46 +1775,31 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         )}
         {(!resumeJob || resumeJob.status === 'failed' || resumeJob.status === 'waiting_pricing') && budgetFields(busy)}
         {(!resumeJob || (resumeJob.status === 'failed' && isRetailPendingJob(resumeJob))) && (
-          <div className="space-y-2 rounded-[var(--radius-panel)] border border-border/70 p-3.5 text-sm">
-            <div className="flex items-start gap-2.5">
-              <Checkbox
-                id="resume-auto-publish-retail"
-                checked={resumeAutoPublishRetail}
-                disabled={busy}
-                onCheckedChange={checked => setResumeAutoPublishRetail(checked === true)}
-                className="mt-0.5"
-              />
-              <div className="space-y-1">
-                <Label htmlFor="resume-auto-publish-retail" className="leading-snug font-medium">
-                  {uiT(
-                    "Authorize publishing standard retail price for verified models with no existing price",
-                    "同时授权为已核实成本且尚无标准售价的模型发布标准售价",
-                  )}
-                </Label>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {uiT(
-                    "Applies only to models verified on this key in the platform settlement currency that do not yet have a standard selling price (using approved margin policy or verified cost). Never overwrites existing prices or grants access to all customers.",
-                    "仅适用于本次核实通过、与平台结算币种一致且尚无现行标准售价的模型（按已批准毛利规则或核定成本原价发布）；不会覆盖已有售价，也不会自动授予全体客户调用权限。",
-                  )}
-                </p>
-              </div>
-            </div>
+          <div className="flex items-start gap-2.5 border-t border-border/60 pt-3 text-sm">
+            <Checkbox
+              id="resume-auto-publish-retail"
+              checked={resumeAutoPublishRetail}
+              disabled={busy}
+              onCheckedChange={checked => setResumeAutoPublishRetail(checked === true)}
+              className="mt-0.5"
+            />
+            <Label htmlFor="resume-auto-publish-retail" className="cursor-pointer text-xs font-normal leading-snug">
+              {uiT(
+                "Fill missing selling prices at verified cost (existing prices stay unchanged)",
+                "为缺失售价的模型按核定成本发布标准售价（已有售价不变）",
+              )}
+            </Label>
           </div>
         )}
         {resumeJob && (
-          <div className="space-y-2 rounded-[var(--radius-panel)] border border-border/70 p-3.5 text-sm" role="status">
+          <div className="space-y-1.5 border-t border-border/60 pt-3 text-sm" role="status">
             {['queued', 'running'].includes(resumeJob.status) && (
-              <p>{uiT("Running durable re-verification in the background… This key stays paused until verification passes.", "正在后台持久执行重新验证… 验证通过前该密钥保持停用与隔离。")}</p>
+              <p className="text-muted-foreground">{uiT("Verifying in background… key stays paused until done.", "正在后台验证，通过前保持停用。")}</p>
             )}
             {resumeJob.status === 'succeeded' && resumeJob.ready_count > 0 && (
-              <div className="space-y-1">
-                <p className="font-medium text-emerald-700 dark:text-emerald-400">
-                  {uiF("Re-verified and resumed · {0} model(s) ready.", [resumeJob.ready_count])}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {uiT("No live traffic requests have been served since recovery yet.", "恢复后尚未承接首笔实际请求。")}
-                </p>
-              </div>
+              <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                {uiT(`Resumed · ${resumeJob.ready_count} model(s) ready.`, `已恢复 · ${resumeJob.ready_count} 个模型可用。`)}
+              </p>
             )}
             {(resumeJob.status === 'failed' || resumeJob.status === 'waiting_pricing' || (resumeJob.status === 'succeeded' && resumeJob.ready_count === 0)) && (
               <p className="text-destructive" role="alert">
@@ -1976,60 +1884,33 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
             {!verifyJob ? (
               <div className="space-y-4">
-                <div className="space-y-1.5 rounded-[var(--radius-panel)] border border-border/70 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+                <div className="space-y-2 text-xs text-muted-foreground">
                   {budgetFields(busy)}
-                  <p>{uiT(`Platform pays verification cost, up to ${capLabel} this run.`, `由平台支付验证费用，本次最多 ${capLabel}。`)}</p>
-                  <p>
-                    {uiT(
-                      "Publishes verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.",
-                      "为已验证且没有售价的模型按采购价发布，不改变已有售价或客户权限。",
-                    )}
-                  </p>
+                  <p>{uiT(`Up to ${capLabel}. Existing prices and access stay unchanged.`, `预算上限 ${capLabel}。已有售价和客户权限不变。`)}</p>
                 </div>
-                <details>
-                  <summary className="cursor-pointer text-sm text-muted-foreground">
-                    {uiT("Verification details", "详细条件")}
-                  </summary>
-                  <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
-                    <li>
-                      {uiT(
-                        "Uses the saved API key to check official pricing and test only models with verified rates and verifiable token limits.",
-                        "复用已保存密钥核对官方报价，仅对有核实价格且可约束用量的模型执行验证。",
-                      )}
-                    </li>
-                    <li>
-                      {uiT(
-                        "Initial selling prices apply only to verified models in the matching platform currency with no existing selling price, block below-cost conflicts, never grant access to all customers, and record an audit trail.",
-                        "标准售价仅适用于同币种、已验证且尚无现行售价的模型，自动阻断低于成本冲突，不向全体客户自动授权，并保留审计记录。",
-                      )}
-                    </li>
-                  </ul>
-                </details>
                 {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
                 <DialogFooter className="flex-wrap gap-2">
                   <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
                   <Button type="button" variant="outline" disabled={busy} onClick={() => void startCredentialVerification(activeConnection, false)}>
-                    {busy ? uiT("Starting verification…", "正在启动验证…") : uiT("Verify only", "仅验证，不发布售价")}
+                    {busy ? uiT("Starting…", "启动中…") : uiT("Verify only", "仅验证")}
                   </Button>
                   <Button type="button" disabled={busy} onClick={() => void startCredentialVerification(activeConnection, true)}>
-                    {busy ? uiT("Starting verification…", "正在启动验证…") : uiT("Verify & publish prices", "验证并发布售价")}
+                    {busy ? uiT("Starting…", "启动中…") : uiT("Verify & publish", "验证并发布")}
                   </Button>
                 </DialogFooter>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-1.5 rounded-[var(--radius-panel)] border border-border/70 p-3.5 text-sm" role="status">
-                  <p className="font-medium">
-                    {uiF("Discovered {0} · priced {1} · live-verified {2} · ready {3}", [
-                      verifyJob.discovered_count,
-                      verifyJob.priced_count,
-                      verifyJob.verified_count,
-                      verifyJob.ready_count,
-                    ])}
+                <div className="space-y-1.5 text-sm" role="status">
+                  <p className="font-medium tabular-nums">
+                    {uiT(
+                      `Found ${verifyJob.discovered_count} · priced ${verifyJob.priced_count} · verified ${verifyJob.verified_count} · ready ${verifyJob.ready_count}`,
+                      `已发现 ${verifyJob.discovered_count} 个 · 有报价 ${verifyJob.priced_count} 个 · 已验证 ${verifyJob.verified_count} 个 · 可用 ${verifyJob.ready_count} 个`,
+                    )}
                   </p>
                   {['queued', 'running'].includes(verifyJob.status) && (
                     <p className="text-xs text-muted-foreground">
-                      {uiT("Verification is running durably in the background; closing this window will not interrupt it.", "核验正在后台持久执行，关闭弹窗不会中断当前进度。")}
+                      {uiT("Safe to close; runs in background.", "可关闭窗口，后台会继续。")}
                     </p>
                   )}
                   {verifyJob.error_message && (
@@ -2125,10 +2006,10 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     />
                     {budgetFields(busy)}
                     <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
-                    <p className="text-xs leading-relaxed text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       {uiT(
-                        `Niu pays up to ${capLabel} to test the new key. A failed check keeps the old key. A successful check can switch automatically. You will be asked before any prices are paused.`,
-                        `平台最多支付 ${capLabel} 实测新密钥。失败时保留原密钥。通过后可直接切换，若需暂停报价，会先请你确认。`,
+                        `Budget cap ${capLabel}. Keeps the old key if verification fails.`,
+                        `验证上限 ${capLabel}，失败时保留原密钥。`,
                       )}
                     </p>
                   </div>
@@ -2142,7 +2023,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 </form>
               ) : (
                 <div className="space-y-4">
-                  <div className="space-y-2 rounded-[var(--radius-panel)] border border-border/70 p-3.5 text-sm" role="status">
+                  <div className="space-y-2 text-sm" role="status">
                     {['queued', 'running'].includes(rotateJob.status) && (
                       <p>{uiT("Verifying candidate API key in the background… Your active key remains in service.", "正在后台核验候选密钥… 当前密钥持续提供服务。")}</p>
                     )}
@@ -2255,12 +2136,18 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <DialogDescription>
             {currentImpact ? (
               currentImpact.models_losing_all_coverage > 0
-                ? uiF("{0} active model(s) will lose all coverage if this key is paused ({1} total affected). The stored API key is kept and can be re-enabled anytime.", [currentImpact.models_losing_all_coverage, currentImpact.affected_model_count])
+                ? uiT(
+                    `${currentImpact.models_losing_all_coverage} model(s) will have no backup (${currentImpact.affected_model_count} affected). Key is kept for recovery.`,
+                    `${currentImpact.models_losing_all_coverage} 个模型将无备用来源（共影响 ${currentImpact.affected_model_count} 个），密钥会保留以便恢复。`,
+                  )
                 : currentImpact.affected_model_count > 0
-                  ? uiF("All {0} affected model(s) still have healthy backup keys that will continue serving traffic. The stored API key is kept and can be re-enabled anytime.", [currentImpact.affected_model_count])
-                  : uiT("No active models currently depend on this key. The stored API key is kept and can be re-enabled anytime.", "当前没有启用中的模型依赖此密钥。暂停后会保留密钥，随时可重新启用。")
-            ) : uiT('Pausing stops new requests on this key. Models without a verified backup will be unavailable. The key is kept for recovery.',
-              '暂停后此密钥不再接收新请求。没有可用备用来源的模型将中断，密钥会保留以便恢复。')}
+                  ? uiT(
+                      `${currentImpact.affected_model_count} affected model(s) have backup keys. Key is kept for recovery.`,
+                      `受影响的 ${currentImpact.affected_model_count} 个模型均有备用密钥，密钥会保留以便恢复。`,
+                    )
+                  : uiT("No active models use this key. It can be re-enabled anytime.", "无启用中模型依赖此密钥，随时可恢复。")
+            ) : uiT('Stops new requests on this key. Key is kept for recovery.',
+              '暂停后不再接收新请求，密钥会保留以便恢复。')}
           </DialogDescription>
         </DialogHeader>
         {disableTarget?.rotation_pending && <p className="text-sm">{uiT('Pausing also cancels the pending key replacement.', '暂停也会取消待处理的密钥替换。')}</p>}
@@ -2269,9 +2156,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <ListRowsSkeleton rows={2} label={uiT("Checking affected models…", "正在核对受影响模型…")} />
         )}
         {currentImpact && currentImpact.affected_models.length > 0 && (
-          <ul className="max-h-40 space-y-1 overflow-y-auto rounded-[var(--radius-panel)] border border-border/70 p-3 text-xs">
+          <ul className="max-h-40 divide-y divide-border/60 overflow-y-auto border-y border-border/60 text-xs">
             {currentImpact.affected_models.map(item => (
-              <li key={item.alias} className="flex items-center justify-between gap-2">
+              <li key={item.alias} className="flex items-center justify-between gap-2 py-1.5">
                 <span className="truncate font-mono">{item.alias}</span>
                 <Badge variant={item.loses_all_coverage ? 'destructive' : 'secondary'}>
                   {item.loses_all_coverage
@@ -2296,8 +2183,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <DialogTitle>{uiT("Disconnect this Provider connection?")}</DialogTitle>
           <DialogDescription>
             {disconnectRemaining > 0
-              ? uiF("Other enabled API keys on this endpoint ({0} remaining) will continue serving traffic automatically. This key's stored credential will be erased while requests, billing, incidents, and audit history are retained.", [disconnectRemaining])
-              : uiT("New requests stop immediately, all model bindings are disabled and the stored credential is erased. In-flight requests may finish. Requests, billing, incidents and audit history are retained.")}
+              ? uiT(
+                  `${disconnectRemaining} other key(s) keep serving. This key is erased; history is kept.`,
+                  `其余 ${disconnectRemaining} 把密钥继续提供服务；本密钥已清除，历史记录保留。`,
+                )
+              : uiT("Stops new requests and erases the key. Billing and audit history are kept.", "立即停止新请求并清除密钥，保留账单与审计记录。")}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

@@ -390,7 +390,7 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
       {previous && unavailable && !loading && <p role="alert" className="text-sm">{uiT("The original model or specification is no longer eligible. Review its current offer and capability configuration.")}</p>}
       {connectionBlocked && <p role="alert" className="text-sm">{uiT("This model’s Provider connection is unavailable. Restore its API key and model route before publishing a rate.")}</p>}
       {offerBlocked && <p role="alert" className="text-sm">{uiT("This offer is paused or needs its current configuration. Enable it from Media rates, or set a new rate instead of replacing the old one.")}</p>}
-      {needsProvision && !connectionBlocked && <p className="text-sm text-muted-foreground">{uiT("Saving this rate creates the offer binding for the current video configuration and enables the offer for commercial supply. This records your authorization for this configuration; existing jobs keep their original route and prices.")}</p>}
+      {needsProvision && !connectionBlocked && <p className="text-xs text-muted-foreground">{uiT("Saves and enables the offer for this configuration.", "保存后将绑定并启用此配置的报价。")}</p>}
       <div className="min-w-0 space-y-2">
         <Label htmlFor="media-rate-price">{uiT("Price")}</Label>
         <div className="flex min-w-0 items-center gap-3">

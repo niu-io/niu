@@ -63,16 +63,16 @@ export function useProbeBudget(base?: string) {
   const channelCurrency = knownCurrency ?? probeCurrency;
   const reviewFirst = !!failed || !currency || currency !== channelCurrency || probeCurrency !== channelCurrency;
   const reviewNotice = !currency || failed
-    ? t('Check models and prices for free. Confirm the platform currency before verification.', '免费查询模型和报价。请在验证前确认平台结算币种。')
+    ? t('Set platform currency before running paid verification.', '先免费查价，完成平台币种设置后再验证。')
     : currency !== channelCurrency
-      ? t(`Provider prices are in ${channelCurrency}. Review the ${currency} settlement cost before verification. No paid call or price publication now.`,
-          `渠道以 ${channelCurrency} 报价。先免费查价，再确认 ${currency} 结算成本。本次不发起付费调用，也不发布售价。`)
-      : t(`The verification budget must use ${channelCurrency}. This step only checks models and prices for free.`,
-          `验证预算需使用 ${channelCurrency}。本次只免费查询模型和报价。`);
+      ? t(`Quoted in ${channelCurrency}; confirm ${currency} cost before verification.`,
+          `渠道以 ${channelCurrency} 报价，核对 ${currency} 成本后再验证。`)
+      : t(`Verification budget uses ${channelCurrency}.`,
+          `验证预算使用 ${channelCurrency}。`);
   const currencyNotice = currency && currency !== probeCurrency
     ? t(
-        `Verification uses ${probeCurrency}. New prices in ${probeCurrency} cannot be published automatically in ${currency}.`,
-        `验证使用 ${probeCurrency}。若采购价为 ${probeCurrency}，无法自动发布 ${currency} 售价。`,
+        `Uses ${probeCurrency}; cannot auto-publish in ${currency}.`,
+        `使用 ${probeCurrency}，不会自动发布 ${currency} 售价。`,
       )
     : null;
   const capLabel = `${probeCurrency} ${capNanos / 1e9}`;

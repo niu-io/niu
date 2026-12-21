@@ -1238,11 +1238,45 @@ it('keeps the full provider model list mounted after single-model actions withou
     'app/features/provider-business/AddChannelModels.tsx',
     'app/features/provider-business/PricingCurrencyNotice.tsx',
     'app/features/provider-business/ModelDirectory.tsx',
+    'app/features/provider-business/ProviderProcurementAgreements.tsx',
+    'app/features/provider-business/MediaRateHistory.tsx',
     'app/features/providers/components/ProvidersView.tsx',
+    'app/features/providers/components/ConnectionModelHealth.tsx',
+    'app/features/providers/components/CredentialCooldown.tsx',
+    'app/features/providers/components/CredentialRequestLimit.tsx',
+    'app/features/providers/components/ModelMappingForm.tsx',
+    'app/features/customers/detail-page.tsx',
+    'app/features/customers/unit-accounts.tsx',
+    'app/features/executions/components/GatewayActivity.tsx',
+    'app/features/executions/components/RequestGuardrails.tsx',
+    'app/features/executions/components/ActivityCharts.tsx',
+    'app/features/keys/components/KeyGuardrails.tsx',
+    'app/features/keys/components/KeySettingsEditor.tsx',
+    'app/features/keys/components/KeyHistoryDialog.tsx',
+    'app/features/keys/components/KeyPolicyHistory.tsx',
+    'app/features/keys/components/KeyGuardrailHistory.tsx',
+    'app/features/generations/SessionHistory.tsx',
+    'app/shell/WorkspaceSwitcher.tsx',
     'app/shell/AppLayout.tsx',
   ]) {
     const src = readFileSync(resolve(rel), 'utf8');
-    expect(src, rel).not.toMatch(/<p[^>]*role="status"[^>]*>\s*\{[^}]*(?:Loading|Reading|Checking|正在读取|正在加载|正在查找|正在检查|正在核对)[^}]*\}\s*<\/p>/);
+    expect(src, rel).not.toMatch(/<p[^>]*role="status"[^>]*>\s*\{[^}]*(?:Loading|Reading|Checking|Calculating|正在读取|正在加载|正在查找|正在检查|正在核对)[^}]*\}\s*<\/p>/);
+  }
+  const connect = readFileSync(resolve('app/features/providers/components/ProviderConnectDialog.tsx'), 'utf8');
+  expect(connect).toContain("t('Get key', '获取密钥')");
+  expect(connect.indexOf('preset.website')).toBeLessThan(connect.indexOf('<details'));
+  const agreements = readFileSync(resolve('app/features/provider-business/ProviderProcurementAgreements.tsx'), 'utf8');
+  expect(agreements).toContain("useState<EntryMode>('discount')");
+  expect(agreements).toContain('<TableSkeleton');
+  const mediaHistory = readFileSync(resolve('app/features/provider-business/MediaRateHistory.tsx'), 'utf8');
+  expect(mediaHistory).not.toContain('provider-empty-state');
+  for (const rel of [
+    'app/features/providers/components/ConnectionModelHealth.tsx',
+    'app/features/providers/components/CredentialCooldown.tsx',
+    'app/features/providers/components/CredentialRequestLimit.tsx',
+  ]) {
+    const src = readFileSync(resolve(rel), 'utf8');
+    expect(src, rel).not.toMatch(/uiT\(['"]Loading…['"]\)/);
   }
 });
 

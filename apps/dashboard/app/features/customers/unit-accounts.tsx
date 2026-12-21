@@ -7,6 +7,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconGift,
+  IconLoader2,
   IconReceiptRefund,
 } from '@tabler/icons-react';
 import { formatUnitAtoms, money, unitAmountFromAtoms, unitAmountToAtoms } from '@/lib/money';
@@ -1269,7 +1270,12 @@ export function CompanyBrandedUnitsDialog({
                 </DropdownMenu>
               </div>
 
-              {loadingReversal && <p role="status" className="text-sm text-muted-foreground">{uiT("Calculating refund amount…")}</p>}
+              {loadingReversal && (
+                <div role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <IconLoader2 size={14} className="animate-spin" aria-hidden="true" />
+                  <span>{uiT("Calculating refund amount…")}</span>
+                </div>
+              )}
               {previewError && (
                 <Alert variant="destructive">
                   <AlertDescription>

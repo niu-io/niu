@@ -445,3 +445,11 @@ Before replacing a Provider key, show current model coverage and backup availabi
 For a healthy legacy route, resolve its exact callable catalog ID consistently in Provider search, model status and workspace trial links. Prefer the configured public ID when listed, then the exact published channel alias. Do not infer availability from display names, upstream names or similar versions.
 
 Model editing must preserve the selected key and model through save and review. Show the exact published ID when available. Let administrators return to the original upstream model without replacing its draft name or metadata. Disable unchanged saves in the form and in its submit handler.
+
+### Simple dialogs, structured inputs, and loading polish
+
+- Keep primary onboarding and creation dialogs minimal: preset connection asks only for the API key with a visible `Get key` link beside the label (custom connection asks for URL, protocol, API key, and optional name). Optional auto-verification, probe caps, aliases, and profile-only modes live inside a single collapsed `Advanced options` disclosure while preserving free `discover_only` defaults and explicit consent on paid calls.
+- Prefer structured inputs over natural-language round-trips: procurement agreements default to direct `Discount %` and `Per-1M rates` inputs that construct deterministic backend terms directly; contract-wording parsing (`Parse wording`) is an optional secondary mode for complex multi-clause terms.
+- Never nest boxed cards inside modal dialogs; use calm hairline dividers (`border-t border-border/60`) and concise one-line status descriptions instead of multi-paragraph disclaimers or legalistic checkbox essays.
+- Replace legacy `.provider-empty-state` slabs with transparent, card-free `<Empty>` primitives.
+- Never render bare `<p role="status">Loading…</p>` text or bare `Loading…` labels anywhere in the dashboard: use `<TableSkeleton>` / `<ListRowsSkeleton>` for collections, `<Skeleton>` for charts, and inline `IconLoader2` spinners for compact controls.

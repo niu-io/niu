@@ -1,5 +1,6 @@
 import { readLocale as readUILocale, useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useState } from 'react';
+import { IconLoader2 } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { request } from '../api';
 import type { VendorCooldown } from '@niu-io/sdk/admin';
@@ -92,9 +93,7 @@ export default function CredentialCooldown({
   const isAwaitingVerification =
     Boolean(state?.active) && Boolean(state?.awaiting_verification) && !hasUpstreamRetryAfter;
 
-  const statusSummary = loading
-    ? uiT('Loading…')
-    : error || !state
+  const statusSummary = error || !state
       ? uiT('Unavailable')
       : !state.active
         ? uiT('No active cooldown')
@@ -105,8 +104,8 @@ export default function CredentialCooldown({
             )
           : isAwaitingVerification
             ? uiT(
-                'Cooldown elapsed — awaiting fresh valid execution evidence to recover',
-                '冷却期已过，等待新的有效执行证据后方可恢复',
+                'Cooldown elapsed — awaiting verification to recover',
+                '冷却已结束，待验证后恢复',
               )
             : uiT(
                 'New requests temporarily paused by circuit breaker',
@@ -114,13 +113,20 @@ export default function CredentialCooldown({
               );
 
   return (
-    <div className="mt-3 rounded-xl bg-muted/55 p-3.5" data-testid="credential-cooldown">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="border-t border-border/60 pt-4" data-testid="credential-cooldown">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{uiT('Temporary cooldown')}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">{statusSummary}</p>
+          {loading ? (
+            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+              <IconLoader2 size={13} className="animate-spin" aria-hidden="true" />
+              <span>{uiT('Checking cooldown…', '正在检查冷却状态…')}</span>
+            </div>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">{statusSummary}</p>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="shrink-0">
           <Button
             type="button"
             variant="ghost"
@@ -178,11 +184,11 @@ export default function CredentialCooldown({
                     )}
             </p>
           )}
-          <p>
+          <p className="text-xs">
             {state.qualifying_failures.toLocaleString(readUILocale())}{' '}
             {uiT(
-              'qualifying pre-execution failures (401/502/503/529 or connection error) in the rolling 60-second window.',
-              '次符合条件的前置失败（401/502/503/529 或连接错误，滚动 60 秒窗口内）。',
+              'recent errors in the last 60s (401/502/503/529 or connection).',
+              '次近 60 秒前置错误（401/502/503/529 或连接失败）。',
             )}
           </p>
           {state.active && (

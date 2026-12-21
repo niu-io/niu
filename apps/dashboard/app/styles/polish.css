@@ -38,7 +38,6 @@
   .dashboard-login-topbar { gap: 4px; flex-wrap: wrap; }
   .dashboard-login-nav { flex-wrap: wrap; }
   .dashboard-login-nav [data-slot="button"] { padding-inline: 5px; }}
-.provider-empty-state { flex: 1; }
 
 .operator-detail:has(> .operator-detail-empty) { display: flex; flex-direction: column; }
 

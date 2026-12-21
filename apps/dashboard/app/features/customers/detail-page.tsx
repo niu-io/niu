@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-r
 import { IconAlertTriangle, IconArrowLeft, IconBuilding, IconCheck, IconChevronDown, IconCopy, IconCreditCard, IconDots, IconPlus, IconRefresh, IconSettings, IconUserPlus } from '@tabler/icons-react';
 import { NiuAdminClient, type CustomerBalance } from '@niu-io/sdk/admin';
 import PageHeader from '@/components/PageHeader';
-import { TableSkeleton } from '@/components/PageSkeletons';
+import { ListRowsSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1385,7 +1385,7 @@ export function CustomerDetail({
             </DialogDescription>
           </DialogHeader>
           {limitLoading ? (
-            <p className="text-sm text-muted-foreground" role="status">{uiT('Loading current limit…', '正在读取当前限额…')}</p>
+            <ListRowsSkeleton rows={2} label={uiT('Loading current limit…', '正在读取当前限额…')} />
           ) : (
             <form
               className="space-y-4"

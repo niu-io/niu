@@ -300,7 +300,7 @@ export default function OperatorDetails({ operator, organizations, projects, ses
             <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString(readUILocale())}</time>
           </li>;
         })}</ol>}
-      {eventsLoading && events.length > 0 && <p className="operator-activity-loading" role="status">{uiT("Loading older activity…")}</p>}
+      {eventsLoading && events.length > 0 && <div className="operator-activity-loading flex items-center gap-1.5 text-sm text-muted-foreground" role="status"><Loader2 size={14} className="animate-spin" aria-hidden="true" /><span>{uiT("Loading older activity…")}</span></div>}
     </section>
     <div className="operator-revoke-row flex-wrap">
       <div><strong>{uiT("Revoke user access")}</strong><p>{operator.project_id ? uiT("This user will lose access to this workspace. All of their access sessions will be revoked.") : uiT("This user will lose access to every workspace in the organization. All of their access sessions will be revoked.")}</p></div>

@@ -33,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { TableSkeleton } from '@/components/PageSkeletons';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -55,6 +56,16 @@ import { readLocale, useLocale } from '@/shell/ui-locale';
 
 type ScopeKind = 'account' | 'credential' | 'model';
 type BasisKind = 'official_list' | 'channel_advertised' | 'custom_net';
+type EntryMode = 'discount' | 'rates' | 'text';
+
+function parsePerMillionNanos(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d{1,10}(\.\d{1,9})?$/.test(trimmed)) return null;
+  const [whole, frac = ''] = trimmed.split('.');
+  const nanos = BigInt(whole) * 1_000_000_000n + BigInt(frac.padEnd(9, '0'));
+  if (nanos > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(nanos);
+}
 
 type ConflictPayload = {
   error?: { code?: string; message?: string };
@@ -420,6 +431,8 @@ export default function ProviderProcurementAgreements({
 
   // Edit / Create agreement single-level dialog state
   const [editorOpen, setEditorOpen] = useState(false);
+  const [entryMode, setEntryMode] = useState<EntryMode>('discount');
+  const [discountPercent, setDiscountPercent] = useState('90');
   const [expression, setExpression] = useState('');
   const [scopeKind, setScopeKind] = useState<ScopeKind>('credential');
   const [editorVendorId, setEditorVendorId] = useState<string>('');
@@ -608,9 +621,41 @@ export default function ProviderProcurementAgreements({
       }
 
       setExpression(target?.raw_expression ?? '');
-      setQuickInputRate('');
-      setQuickOutputRate('');
-      setQuickCachedRate('');
+      const existingTerms = Array.isArray(target?.terms_json) ? (target.terms_json as StructuredProcurementTerm[]) : [];
+      const singleMult = existingTerms.length === 1 && existingTerms[0].term_kind === 'multiplier' && !existingTerms[0].applies_to_dimension && existingTerms[0].multiplier_num != null && existingTerms[0].multiplier_den === 10_000;
+      const onlyFixedRates = existingTerms.length > 0 && existingTerms.every(term => term.term_kind === 'fixed_fee' && term.extra_amount_nanos != null && ['input_tokens', 'output_tokens', 'cached_input_tokens'].includes(term.applies_to_dimension ?? ''));
+      if (!target) {
+        setEntryMode('discount');
+        setDiscountPercent('90');
+        setQuickInputRate('');
+        setQuickOutputRate('');
+        setQuickCachedRate('');
+      } else if (singleMult) {
+        setEntryMode('discount');
+        setDiscountPercent(String((existingTerms[0].multiplier_num ?? 10_000) / 100));
+        setQuickInputRate('');
+        setQuickOutputRate('');
+        setQuickCachedRate('');
+      } else if (onlyFixedRates) {
+        const formatRate = (dim: string) => {
+          const found = existingTerms.find(term => term.applies_to_dimension === dim);
+          if (!found || found.extra_amount_nanos == null) return '';
+          const n = BigInt(found.extra_amount_nanos);
+          const frac = (n % 1_000_000_000n).toString().padStart(9, '0').replace(/0+$/, '');
+          return frac ? `${n / 1_000_000_000n}.${frac}` : String(n / 1_000_000_000n);
+        };
+        setEntryMode('rates');
+        setDiscountPercent('100');
+        setQuickInputRate(formatRate('input_tokens'));
+        setQuickOutputRate(formatRate('output_tokens'));
+        setQuickCachedRate(formatRate('cached_input_tokens'));
+      } else {
+        setEntryMode('text');
+        setDiscountPercent('90');
+        setQuickInputRate('');
+        setQuickOutputRate('');
+        setQuickCachedRate('');
+      }
       setExpectedRevision(target ? target.revision : null);
       setParsed(null);
       setParsedSignature('');
@@ -759,70 +804,120 @@ export default function ProviderProcurementAgreements({
     }
   }
 
-  function applyDirectUnitRates() {
-    const inVal = quickInputRate.trim();
-    const outVal = quickOutputRate.trim();
-    const cachedVal = quickCachedRate.trim();
-    if (!inVal || !outVal) {
-      setParseError(
-        t(
-          'Enter both input and output per-1M token prices (enter 0 for free).',
-          '请同时填写输入与输出的每百万 token 单价（免费填 0）。',
-        ),
-      );
-      return;
-    }
-    const curLabel =
-      isZh
-        ? currency === 'CNY'
-          ? '人民币'
-          : currency === 'EUR'
-            ? '欧元'
-            : '美元'
-        : currency;
-    const parts = isZh
-      ? [
-          `每百万输入 ${inVal} ${curLabel}`,
-          `每百万输出 ${outVal} ${curLabel}`,
-          ...(cachedVal ? [`每百万缓存读取 ${cachedVal} ${curLabel}`] : []),
-        ]
-      : [
-          `${currency} ${inVal} per 1M input tokens`,
-          `${currency} ${outVal} per 1M output tokens`,
-          ...(cachedVal ? [`${currency} ${cachedVal} per 1M cached input tokens`] : []),
-        ];
-    const nextExpr = parts.join(isZh ? '，' : ', ');
-    setBasisKind('custom_net');
-    setExpression(nextExpr);
-    setParseError('');
-  }
+  const discountBps = /^\d{1,3}(\.\d{1,2})?$/.test(discountPercent.trim())
+    ? Math.round(Number(discountPercent.trim()) * 100)
+    : -1;
+  const directRatesValid = useMemo(() => {
+    const inp = parsePerMillionNanos(quickInputRate);
+    const out = parsePerMillionNanos(quickOutputRate);
+    const cached = quickCachedRate.trim() ? parsePerMillionNanos(quickCachedRate) : 0;
+    return inp !== null && out !== null && cached !== null;
+  }, [quickInputRate, quickOutputRate, quickCachedRate]);
+  const structuredReady =
+    entryMode === 'discount'
+      ? discountBps >= 0 && discountBps <= 10_000
+      : entryMode === 'rates'
+        ? directRatesValid
+        : Boolean(parseIsFresh && parsed && parsed.intent !== 'cancel_target');
 
   async function submitAgreement(targetStatus: 'active' | 'scheduled' | 'draft') {
     if (!windowResolution.ok) {
       setSaveError(windowResolution.error);
       return;
     }
-    if (!parseIsFresh || !parsed) {
-      setSaveError(t('Parse and review the terms before saving.', '保存前请先点击解析并核对条款。'));
-      return;
-    }
-    if (parsed.intent === 'cancel_target') {
-      setSaveError(
-        t(
-          'Cancellation wording cannot create a new agreement. Close this dialog and use Cancel on the active agreement.',
-          '取消类表述不能新建折扣约定；请关闭弹窗并在既有生效约定上执行取消操作。',
-        ),
-      );
-      return;
-    }
-    if (targetStatus !== 'draft' && (parsed.parse_status !== 'deterministic' || parsed.parse_gaps.length > 0)) {
-      setSaveError(
-        t(
-          'Ambiguous terms cannot be published as active. Clarify the wording or save as a draft.',
-          '存在未明确条款，无法直接发布生效；请补充明确表述或先存为草稿。',
-        ),
-      );
-      return;
+
+    let termsToSave: StructuredProcurementTerm[];
+    let rawExpr: string;
+    let resolvedBasis: BasisKind = basisKind;
+    let waitStatus: 'resolved' | 'awaiting_official_reference' = 'resolved';
+
+    if (entryMode === 'discount') {
+      if (discountBps < 0 || discountBps > 10_000) {
+        setSaveError(t('Enter a discount between 0% and 100%.', '请输入 0% 到 100% 之间的比例。'));
+        return;
+      }
+      const pctText = (discountBps / 100).toString();
+      rawExpr = isZh ? `全局 ${pctText}%` : `${pctText}% of base rate`;
+      termsToSave = [
+        {
+          term_kind: 'multiplier',
+          applies_to_dimension: null,
+          multiplier_num: discountBps,
+          multiplier_den: 10_000,
+          threshold_nanos: null,
+          extra_amount_nanos: null,
+          cap_tokens: null,
+          cap_months: null,
+          minimum_spend_nanos: null,
+          account_shared: false,
+          effective_from: windowResolution.startUtc,
+          effective_until: windowResolution.endUtc,
+          metadata: { source_clause: rawExpr, restores_at_period_end: Boolean(windowResolution.endUtc) },
+        },
+      ];
+      if (basisKind === 'official_list' && discountBps !== 10_000) {
+        waitStatus = 'awaiting_official_reference';
+      }
+    } else if (entryMode === 'rates') {
+      const inp = parsePerMillionNanos(quickInputRate);
+      const out = parsePerMillionNanos(quickOutputRate);
+      const cached = quickCachedRate.trim() ? parsePerMillionNanos(quickCachedRate) : null;
+      if (inp === null || out === null || (quickCachedRate.trim() && cached === null)) {
+        setSaveError(t('Enter valid per-1M token prices for input and output (0 for free).', '请填写有效的每百万 token 输入与输出单价（免费填 0）。'));
+        return;
+      }
+      resolvedBasis = 'custom_net';
+      rawExpr = isZh
+        ? `${[`输入 ${quickInputRate.trim()}`, `输出 ${quickOutputRate.trim()}`, ...(cached !== null ? [`缓存读取 ${quickCachedRate.trim()}`] : [])].join('，')} ${currency}/1M`
+        : `${[`${currency} ${quickInputRate.trim()} in`, `${quickOutputRate.trim()} out`, ...(cached !== null ? [`${quickCachedRate.trim()} cached`] : [])].join(', ')} / 1M`;
+      const mkTerm = (dim: string, nanos: number): StructuredProcurementTerm => ({
+        term_kind: 'fixed_fee',
+        applies_to_dimension: dim,
+        multiplier_num: null,
+        multiplier_den: null,
+        threshold_nanos: null,
+        extra_amount_nanos: nanos,
+        cap_tokens: null,
+        cap_months: null,
+        minimum_spend_nanos: null,
+        account_shared: false,
+        effective_from: windowResolution.startUtc,
+        effective_until: windowResolution.endUtc,
+        metadata: { currency: currency.trim().toUpperCase(), rate_unit: 'per_1m_tokens' },
+      });
+      termsToSave = [
+        mkTerm('input_tokens', inp),
+        mkTerm('output_tokens', out),
+        ...(cached !== null ? [mkTerm('cached_input_tokens', cached)] : []),
+      ];
+    } else {
+      if (!parseIsFresh || !parsed) {
+        setSaveError(t('Parse and review the terms before saving.', '保存前请先点击解析并核对条款。'));
+        return;
+      }
+      if (parsed.intent === 'cancel_target') {
+        setSaveError(
+          t(
+            'Cancellation wording cannot create a new agreement. Close this dialog and use Cancel on the active agreement.',
+            '取消类表述不能新建折扣约定；请关闭弹窗并在既有生效约定上执行取消操作。',
+          ),
+        );
+        return;
+      }
+      if (targetStatus !== 'draft' && (parsed.parse_status !== 'deterministic' || parsed.parse_gaps.length > 0)) {
+        setSaveError(
+          t(
+            'Ambiguous terms cannot be published as active. Clarify the wording or save as a draft.',
+            '存在未明确条款，无法直接发布生效；请补充明确表述或先存为草稿。',
+          ),
+        );
+        return;
+      }
+      termsToSave = parsed.terms;
+      rawExpr = expression.trim();
+      if (parsed.requires_verified_official_basis && basisKind === 'official_list') {
+        waitStatus = 'awaiting_official_reference';
+      }
     }
 
     const chosenConn = editorVendorId ? connectionsById.get(editorVendorId) : undefined;
@@ -877,19 +972,16 @@ export default function ProviderProcurementAgreements({
             account_scope_key: resolvedAccountKey,
             scope_kind: scopeKind,
             model_aliases: aliases,
-            basis_kind: basisKind,
+            basis_kind: resolvedBasis,
             currency: currency.trim().toUpperCase(),
             timezone: windowResolution.timezone,
             effective_from: startIso,
             effective_until: windowResolution.endUtc,
             status: effectiveStatus,
-            pricing_wait_status:
-              parsed.requires_verified_official_basis && basisKind === 'official_list'
-                ? 'awaiting_official_reference'
-                : 'resolved',
+            pricing_wait_status: waitStatus,
             expected_revision: expectedRevision,
-            raw_expression: expression.trim(),
-            terms: parsed.terms,
+            raw_expression: rawExpr,
+            terms: termsToSave,
             idempotency_key: idempotencyKeyRef.current,
           }),
         },
@@ -1005,19 +1097,19 @@ export default function ProviderProcurementAgreements({
 
   return (
     <section
-      className="mb-6 space-y-4 rounded-[var(--radius-panel)] border border-border/60 bg-card p-5"
+      className="mb-6 space-y-4"
       aria-labelledby="procurement-agreements-heading"
       data-testid="provider-procurement-agreements"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           <h2 id="procurement-agreements-heading" className="text-[15px] font-semibold">
             {t('Procurement agreements', '采购约定')}
           </h2>
           <p className="text-xs text-muted-foreground">
             {t(
-              'Scoped to each procurement account and key revision. Changes affect provider costs only. Customer prices stay unchanged.',
-              '按采购账户与密钥版本隔离生效，仅影响供应商成本核算，绝不改变客户售价。',
+              'Account-scoped discounts or net rates. Selling prices stay unchanged.',
+              '按账户与密钥隔离的采购折扣或净价，不影响客户售价。',
             )}
           </p>
         </div>
@@ -1103,7 +1195,9 @@ export default function ProviderProcurementAgreements({
         </Alert>
       )}
 
-      {!loading && agreements.length === 0 ? (
+      {loading && agreements.length === 0 ? (
+        <TableSkeleton columns={5} rows={4} label={t('Loading agreements…', '正在加载采购约定…')} />
+      ) : agreements.length === 0 ? (
         <Empty className="min-h-32 bg-transparent py-5">
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -1112,8 +1206,8 @@ export default function ProviderProcurementAgreements({
             <EmptyTitle>{t('No custom procurement agreements', '暂无自定义采购约定')}</EmptyTitle>
             <EmptyDescription>
               {t(
-                'Standard verified official pricing applies automatically when available. Add a procurement agreement only when this account has private discounts, caps, or minimums.',
-                '可用时系统将自动沿用经核实的原厂公开报价；仅当此采购账户拥有私约折扣、阶梯封顶或月最低消费时在此补充。',
+                'List prices apply by default. Add an agreement only for private discounts or net rates.',
+                '默认沿用公开价；仅在有私约折扣或固定净价时补充。',
               )}
             </EmptyDescription>
           </EmptyHeader>
@@ -1239,112 +1333,163 @@ export default function ProviderProcurementAgreements({
           }}
         >
           <DialogHeader>
-            <DialogTitle>{expectedRevision == null ? t('Add agreement','新增采购约定') : t('Edit procurement terms', '修改采购约定')}</DialogTitle>
+            <DialogTitle>{expectedRevision == null ? t('Add agreement','新增采购约定') : t('Edit agreement', '修改采购约定')}</DialogTitle>
             <DialogDescription>
               {t(
-                'Applies only to this procurement account. Niu parses and shows exact scope and terms before saving, and never modifies customer prices.',
-                '确认前请核对适用密钥、模型与计费条款。客户售价不变。',
+                'Changes apply to provider cost only. Customer prices stay unchanged.',
+                '仅影响供应商采购成本，客户售价不变。',
               )}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
-            {/* Primary input FIRST: procurement wording */}
-            <div className="grid gap-1.5">
-              <Label htmlFor="agreement-expression">{t('Procurement terms wording', '采购约定原文')}</Label>
-              <Textarea
-                id="agreement-expression"
-                rows={3}
-                autoFocus
-                value={expression}
-                disabled={saving}
-                onChange={e => setExpression(e.target.value)}
-                placeholder={t(
-                  'e.g. $1 per 1M input, $2 per 1M output; or 20% off list price; or 本月输入八折，图片原价',
-                  '例如：每百万输入 1 美元，每百万输出 2 美元；下浮二成；本月输入八折，图片原价',
-                )}
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <p className="text-xs text-muted-foreground">
-                  {t('Supports direct per-1M token prices and discounts off official list price. Nothing activates until you confirm.', '支持直接填写每百万 token 单价或原厂价折扣；未明确确认前不会生效。')}
-                </p>
+            {/* Structured input FIRST — NLP parsing is an optional tab for complex contract wording */}
+            <fieldset className="m-0 flex flex-wrap gap-1.5 border-0 border-b border-border/60 p-0 pb-3" aria-label={t('Agreement input mode', '约定录入方式')}>
+              {([
+                ['discount', 'Discount %', '快捷折扣'],
+                ['rates', 'Per-1M rates', '固定单价'],
+                ['text', 'Parse wording', '文本解析'],
+              ] as const).map(([key, en, zh]) => (
                 <Button
+                  key={key}
                   type="button"
-                  variant="secondary"
                   size="sm"
-                  disabled={parsing || saving || !expression.trim() || !windowResolution.ok}
-                  onClick={() => void runParsePreview()}
+                  variant={entryMode === key ? 'secondary' : 'ghost'}
+                  aria-pressed={entryMode === key}
+                  disabled={saving || parsing}
+                  onClick={() => { setEntryMode(key); setSaveError(''); setParseError(''); }}
                 >
-                  <IconSparkles size={14} aria-hidden="true" />
-                  <span>{parsing ? t('Parsing…', '解析中…') : t('Parse & preview', '解析并预览')}</span>
+                  {t(en, zh)}
                 </Button>
-              </div>
-            </div>
+              ))}
+            </fieldset>
 
-            {/* Optional direct unit-rate helper for custom/self-hosted channels without official list prices */}
-            <details className="rounded-lg border border-border/60 px-3.5 py-2.5 text-sm">
-              <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">
-                {t('Or fill direct per-1M token prices (for custom / self-hosted channels)', '或直接按每百万 token 填入单价（自定义 / 自建渠道适用）')}
-              </summary>
-              <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                <div className="grid gap-1">
-                  <Label htmlFor="quick-input-rate" className="text-xs">{format('Input / 1M ({0})', [currency])}</Label>
+            {entryMode === 'discount' && (
+              <div className="space-y-2.5">
+                <Label htmlFor="agreement-discount-pct">{t('Share of base price paid (%)', '按基准价支付比例（%）')}</Label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {['95', '90', '80', '70'].map(v => (
+                    <Button
+                      key={v}
+                      type="button"
+                      size="sm"
+                      variant={discountPercent === v ? 'secondary' : 'outline'}
+                      aria-pressed={discountPercent === v}
+                      disabled={saving}
+                      onClick={() => { setDiscountPercent(v); setSaveError(''); }}
+                    >
+                      {isZh ? `${Number(v) / 10} 折` : `${v}%`}
+                    </Button>
+                  ))}
                   <Input
-                    id="quick-input-rate"
-                    type="text"
+                    id="agreement-discount-pct"
+                    className="w-24 tabular-nums"
                     inputMode="decimal"
-                    value={quickInputRate}
                     disabled={saving}
+                    value={discountPercent}
                     onKeyDown={preventInputEnter}
-                    onChange={e => setQuickInputRate(e.target.value)}
-                    placeholder="1"
+                    onChange={e => { setDiscountPercent(e.target.value); setSaveError(''); }}
+                    placeholder="90"
                   />
+                  <span className="text-sm text-muted-foreground">%</span>
                 </div>
-                <div className="grid gap-1">
-                  <Label htmlFor="quick-output-rate" className="text-xs">{format('Output / 1M ({0})', [currency])}</Label>
-                  <Input
-                    id="quick-output-rate"
-                    type="text"
-                    inputMode="decimal"
-                    value={quickOutputRate}
-                    disabled={saving}
-                    onKeyDown={preventInputEnter}
-                    onChange={e => setQuickOutputRate(e.target.value)}
-                    placeholder="2"
-                  />
-                </div>
-                <div className="grid gap-1">
-                  <Label htmlFor="quick-cached-rate" className="text-xs">{format('Cached / 1M (opt.)', [currency])}</Label>
-                  <Input
-                    id="quick-cached-rate"
-                    type="text"
-                    inputMode="decimal"
-                    value={quickCachedRate}
-                    disabled={saving}
-                    onKeyDown={preventInputEnter}
-                    onChange={e => setQuickCachedRate(e.target.value)}
-                    placeholder="0.2"
-                  />
-                </div>
+                {discountBps >= 0 && discountBps <= 10_000 && (
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {formatMultiplier(discountBps, 10_000, t, isZh)} · {basisLabel(basisKind, t)} · {currency}
+                  </p>
+                )}
               </div>
-              <div className="mt-2.5 flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {t('Fills the wording above as a net contract so you can parse & review.', '会按净价合同填入上方原文，再点击「解析并预览」核对。')}
-                </span>
-                <Button type="button" size="xs" variant="outline" disabled={saving} onClick={applyDirectUnitRates}>
-                  {t('Apply to wording', '填入原文')}
-                </Button>
-              </div>
-            </details>
+            )}
 
-            {/* Scope / Basis / Effective window / Timezone collapsed by default, always listed explicitly in review */}
-            <details className="rounded-lg border border-border/60 px-3.5 py-2.5 text-sm">
-              <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">
-                {format('Scope, currency & effective window · {0} · {1} · {2}', [
-                  basisLabel(basisKind, t),
-                  currency,
-                  timezone,
-                ])}
+            {entryMode === 'rates' && (
+              <div className="space-y-2">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="quick-input-rate" className="text-xs">{t(`Input / 1M (${currency})`, `输入 / 百万 (${currency})`)}</Label>
+                    <Input
+                      id="quick-input-rate"
+                      type="text"
+                      inputMode="decimal"
+                      value={quickInputRate}
+                      disabled={saving}
+                      onKeyDown={preventInputEnter}
+                      onChange={e => { setQuickInputRate(e.target.value); setSaveError(''); }}
+                      placeholder="1"
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="quick-output-rate" className="text-xs">{t(`Output / 1M (${currency})`, `输出 / 百万 (${currency})`)}</Label>
+                    <Input
+                      id="quick-output-rate"
+                      type="text"
+                      inputMode="decimal"
+                      value={quickOutputRate}
+                      disabled={saving}
+                      onKeyDown={preventInputEnter}
+                      onChange={e => { setQuickOutputRate(e.target.value); setSaveError(''); }}
+                      placeholder="2"
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="quick-cached-rate" className="text-xs">{t(`Cached / 1M (opt.)`, `缓存读取 / 百万 (选填)`)}</Label>
+                    <Input
+                      id="quick-cached-rate"
+                      type="text"
+                      inputMode="decimal"
+                      value={quickCachedRate}
+                      disabled={saving}
+                      onKeyDown={preventInputEnter}
+                      onChange={e => { setQuickCachedRate(e.target.value); setSaveError(''); }}
+                      placeholder="0.2"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {t('Saved directly as a custom net contract (0 for free).', '直接按净价合同保存，免费请填 0。')}
+                </p>
+              </div>
+            )}
+
+            {entryMode === 'text' && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="agreement-expression">{t('Contract wording', '合同或约定原文')}</Label>
+                <Textarea
+                  id="agreement-expression"
+                  rows={3}
+                  autoFocus
+                  value={expression}
+                  disabled={saving}
+                  onChange={e => setExpression(e.target.value)}
+                  placeholder={t(
+                    'e.g. 20% off list price, monthly minimum $500',
+                    '例如：本月输入八折，图片原价；月最低消费 500 美元',
+                  )}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <p className="text-xs text-muted-foreground">
+                    {t('Use for tiered caps, minimums, or multi-clause terms.', '适用于阶梯封顶、保底消费或多条款原文。')}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={parsing || saving || !expression.trim() || !windowResolution.ok}
+                    onClick={() => void runParsePreview()}
+                  >
+                    <IconSparkles size={14} aria-hidden="true" />
+                    <span>{parsing ? t('Parsing…', '解析中…') : t('Parse & preview', '解析并预览')}</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Scope / Basis / Effective window / Timezone collapsed by default */}
+            <details className="border-t border-border/60 pt-3 text-sm">
+              <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+                {t(
+                  `Scope, currency & dates · ${basisLabel(basisKind, t)} · ${currency} · ${timezone}`,
+                  `适用范围、币种与日期 · ${basisLabel(basisKind, t)} · ${currency} · ${timezone}`,
+                )}
               </summary>
               <div className="mt-3 space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
@@ -1563,13 +1708,13 @@ export default function ProviderProcurementAgreements({
               </p>
             )}
 
-            {parseError && (
+            {entryMode === 'text' && parseError && (
               <Alert variant="destructive">
                 <AlertDescription>{parseError}</AlertDescription>
               </Alert>
             )}
 
-            {parsed && (
+            {entryMode === 'text' && parsed && (
               <div
                 className="space-y-3 rounded-[var(--radius-panel)] border border-border/70 bg-muted/30 p-3.5 text-sm"
                 data-testid="agreement-parse-preview"
@@ -1701,7 +1846,7 @@ export default function ProviderProcurementAgreements({
             <Button type="button" variant="outline" disabled={saving} onClick={() => setEditorOpen(false)}>
               {t('Cancel', '取消')}
             </Button>
-            {parseIsFresh && parsed && parsed.intent !== 'cancel_target' && (
+            {entryMode === 'text' && parseIsFresh && parsed && parsed.intent !== 'cancel_target' && (
               <Button
                 type="button"
                 variant="outline"
@@ -1716,11 +1861,10 @@ export default function ProviderProcurementAgreements({
               disabled={
                 saving ||
                 !windowResolution.ok ||
-                !parseIsFresh ||
-                !parsed ||
-                parsed.intent === 'cancel_target' ||
-                parsed.parse_status !== 'deterministic' ||
-                parsed.parse_gaps.length > 0
+                !structuredReady ||
+                (entryMode === 'text' &&
+                  (parsed?.parse_status !== 'deterministic' ||
+                    parsed.parse_gaps.length > 0))
               }
               onClick={() => void submitAgreement('active')}
             >
@@ -1728,7 +1872,7 @@ export default function ProviderProcurementAgreements({
                 ? t('Saving…', '保存中…')
                 : conflictActive
                   ? t('Confirm over latest version', '按最新版本确认约定')
-                  : t('Confirm agreement', '确认约定')}
+                  : t('Save agreement', '保存约定')}
             </Button>
           </DialogFooter>
         </DialogContent>

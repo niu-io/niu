@@ -180,7 +180,7 @@ describe('configured video model purchase-rate entry points', () => {
     await user.click(screen.getByRole('button', {name:'Set rate for seedance-test'}));
     expect(await screen.findByRole('dialog', {name:'Publish media rate'})).toBeTruthy();
     await waitFor(() => expect(screen.getByLabelText('Model').textContent).toContain('seedance-test · Video credential'));
-    expect(screen.getByText(/creates the offer binding/)).toBeTruthy();
+    expect(screen.getByText(/Saves and enables the offer/)).toBeTruthy();
     expect(document.body.textContent).not.toContain('private-channel');
   });
 

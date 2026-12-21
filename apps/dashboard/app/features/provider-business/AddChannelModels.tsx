@@ -142,8 +142,7 @@ export function ExtraMeterNotice({price}: {price?: AdapterModelPrice | null}) {
   const names = [...new Set(meters.map(m => labels.get(m) ?? t('other charges', '其他费用')))].join(t(', ', '、'));
   return (
     <p className="text-xs text-muted-foreground">
-      {t(`Token prices exclude separate charges for ${names}. Confirm the terms before publishing.`,
-        `Token 报价未包含${names}的单独费用。发布前请核对渠道条款。`)}
+      {t(`Excludes separate charges for ${names}.`, `未包含${names}的单独费用。`)}
     </p>
   );
 }
@@ -168,7 +167,7 @@ export function RequestQuote({price}: {price: AdapterModelPrice}) {
       {input && output && (input !== '0' || output !== '0') && (
         <p>{t('USD per million tokens', '美元／百万 Token')} · {t('Input', '输入')} {input} · {t('Output', '输出')} {output}</p>
       )}
-      <p className="text-xs text-muted-foreground">{t('Token pricing cannot settle this fee. Automatic publication is unavailable.', '仅按 Token 定价无法结算这笔费用，暂不支持自动发布。')}</p>
+      <p className="text-xs text-muted-foreground">{t('Fixed per-request fee; cannot auto-publish as token-only.', '含按次费用，暂不支持按纯 Token 自动发布。')}</p>
     </div>
   );
 }
@@ -334,8 +333,8 @@ export function AddChannelModels({
             {!picking && connection
               ? [(connection.provider ?? connection.supplier)?.name, label(connection)].join(' · ')
               : t(
-                  'Choose models from the catalog for this saved key. Existing models stay unchanged.',
-                  '从已保存密钥的上游目录中选择，不改变已有模型。',
+                  'Choose models from this key’s catalog.',
+                  '从当前密钥的上游目录中选择模型。',
                 )}
           </DialogDescription>
         </DialogHeader>
@@ -518,54 +517,31 @@ export function AddChannelModels({
             ))}
           </div>
         )}
-        {!picking && !changed && catalog && <div className="space-y-3 rounded-lg border p-3 text-sm">
+        {!picking && !changed && catalog && <div className="space-y-2.5 border-t border-border/60 pt-3 text-sm">
           {!needsReview && (
-            <Label className="items-start">
+            <Label className="cursor-pointer items-center gap-2 text-xs font-normal">
               <Checkbox checked={review} disabled={busy} onCheckedChange={value => setReview(value === true)} />
-              {t('Review costs and discounts before verification', '先核对成本或设置折扣')}
+              {t('Import first to set discount or review cost', '先导入核价或设置折扣')}
             </Label>
           )}
 
           {lookup ? (
-            <div className="space-y-1">
-              {(!platform || currencyFailed) ? <p>{reviewNotice}</p> : <>
-                <p>{needsReview
-                  ? priced
-                    ? t('Import the full selection for free. Review the priced models first, then fill in the others.', '免费导入全部所选模型。可先处理有报价的模型，其余留待补价。')
-                    : t('Import to review the marked costs before verification.', '导入后按标注核对成本，再决定是否验证。')
-                  : t('After import, apply a discount or edit individual rates.', '导入后可设置折扣或逐项调整单价。')}</p>
-                <p>{t('No paid calls or price publication.', '本次不发起付费调用，也不发布售价。')}</p>
-              </>}
-            </div>
-          ) : <>
-          <p>
-            {t(
-              `Verification costs the platform up to ${capLabel} total.`,
-              `平台承担验证费用，本次最多 ${capLabel}。`,
-            )}
-          </p>
-          {budgetFields(busy)}
-          {!lookup && wrongBudget && <p role="alert">{t('Select the quoted currency to verify.', '请选择与渠道报价一致的验证币种。')}</p>}
-          {selected.length > 1 && (
-            <p>
-              {t(
-                'Selected models share this budget. Models that exceed the remaining amount stay pending.',
-                '所选模型共用本次预算。余额不足时，未验证的模型保留待验证。',
-              )}
+            <p className="text-xs text-muted-foreground">
+              {(!platform || currencyFailed) ? reviewNotice : needsReview
+                ? t('Free import — no calls or prices published until you confirm costs.', '免费导入，不发起调用、不发布售价，导入后核对成本。')
+                : t('Free import — adjust discounts or rates before verifying.', '免费导入，调整折扣或单价后再验证。')}
             </p>
-          )}
-          <Label className="items-start">
-            <Checkbox checked={publish} disabled={busy} onCheckedChange={(v) => setPublish(v === true)} />
-            {t('Publish missing prices at verified cost', '验证通过后，按采购成本补齐缺失的售价')}
-          </Label>
-          <p className="text-xs text-muted-foreground">
-            {publish
-              ? t(
-                  'Existing prices stay unchanged. Unconfirmed costs require review.',
-                  '已有售价不变。无法确认成本时，等你核价后再发布。',
-                )
-              : t('Check costs first. No prices will be published.', '先查看成本，本次不发布售价。')}
-          </p>
+          ) : <>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>{t(`Verification cap: ${capLabel} total`, `验证上限：合计 ${capLabel}`)}</span>
+              {selected.length > 1 && <span>{t('Shared across selection', '所选模型共用')}</span>}
+            </div>
+            {budgetFields(busy)}
+            {!lookup && wrongBudget && <p role="alert" className="text-xs text-destructive">{t('Switch to the quote currency to verify.', '请选择与渠道报价一致的验证币种。')}</p>}
+            <Label className="cursor-pointer items-center gap-2 text-xs font-normal">
+              <Checkbox checked={publish} disabled={busy} onCheckedChange={(v) => setPublish(v === true)} />
+              {t('Fill missing selling prices at verified cost', '验证通过后按成本补齐缺失售价')}
+            </Label>
           </>}
         </div>}
 

@@ -1,6 +1,6 @@
 import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { IconHeartbeat, IconRefresh } from '@tabler/icons-react';
+import { IconHeartbeat, IconLoader2, IconRefresh } from '@tabler/icons-react';
 import type {
   ProviderRateRecovery,
   ProviderRateRecoveryInput,
@@ -10,6 +10,7 @@ import type {
 } from '@niu-io/sdk/admin';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ListRowsSkeleton } from '@/components/PageSkeletons';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { readLocale as readUILocale, useLocale as useUILocale } from '@/shell/ui-locale';
 import { request } from '../api';
@@ -242,28 +243,24 @@ function RateRecovery({
       <h4 className="font-medium">{t('Automatic checks after rate limits', '限流后自动验证')}</h4>
       {active ? (
         <>
-          <p role="status">
+          <p role="status" className="text-xs text-muted-foreground tabular-nums">
             {t('Remaining', '剩余')} {recovery.currency} {remaining} / {recovery.cap_nanos / 1e9}
-            {' · '}{t('Expires', '到期时间')} {formatDateTime(recovery.expires_at)}
+            {' · '}{t('Expires', '到期')} {formatDateTime(recovery.expires_at)}
           </p>
-          <p className="text-muted-foreground">{t(
-            'Only after a 429 wait. If the remaining limit cannot cover a check, it stops. Revoking stops new reservations.',
-            '仅在 429 等待结束后验证。余额不足以覆盖验证上限时停止。撤销后不再预留新费用。',
-          )}</p>
           <Button type="button" size="sm" variant="outline" disabled={busy || saving} onClick={() => void save(false)}>
             {t('Revoke authorization', '撤销授权')}
           </Button>
         </>
       ) : editing ? (
         <>
-          <p>{t(
-            'After an HTTP 429 wait, the platform may pay for verification across enabled models on this key. Each check uses its full estimated upper bound from this limit. Actual charges are recorded separately. Expires after 24 hours or a key revision change. No renewal.',
-            '上游 429 等待结束后，平台可为这把密钥下已启用的模型付费验证。每次按预计费用上限扣减授权额度，实际费用单独记录。24 小时后或密钥版本变化时失效，不自动续期。',
+          <p className="text-xs text-muted-foreground">{t(
+            'Allows paid checks after a 429 wait for 24 hours (no auto-renewal).',
+            '429 等待结束后自动验证，24 小时或换钥后失效，不自动续期。',
           )}</p>
           {budgetFields(busy || saving, 'recovery')}
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" disabled={busy || saving} onClick={() => void save(true)}>
-              {t(`Authorize up to ${capLabel}`, `授权总额 ${capLabel}`)}
+              {t(`Authorize ${capLabel}`, `授权 ${capLabel}`)}
             </Button>
             <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEditing(false)}>
               {t('Cancel', '取消')}
@@ -271,16 +268,16 @@ function RateRecovery({
           </div>
         </>
       ) : (
-        <>
-          <p className="text-muted-foreground">{t('Paid recovery is off. A one-time check never enables automatic spending.', '自动付费验证已关闭。单次验证不会开启自动扣费。')}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">{t('Off. Single checks never enable auto-spend.', '已关闭。')}</p>
           <Button type="button" size="sm" variant="outline" disabled={busy || saving} onClick={() => {
             resetBudget();
             setEditing(true);
             setFailed(false);
           }}>
-            {t('Set a 24-hour limit', '设置 24 小时额度')}
+            {t('Set 24h limit', '设置 24 小时额度')}
           </Button>
-        </>
+        </div>
       )}
       {failed && <p role="alert">{t('Could not confirm the change. Refresh and check the current authorization.', '未能确认变更，请刷新核对当前授权。')}</p>}
     </section>
@@ -439,56 +436,58 @@ export default function ConnectionModelHealth({
   }
 
   return (
-    <div className="mt-3 rounded-xl bg-muted/55 p-3.5" data-testid="connection-model-health">
+    <div className="border-t border-border/60 pt-4" data-testid="connection-model-health">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           {scoped ? (
-            loading ? <p>{uiT('Loading…')}</p> : entry ? (
+            loading ? <ListRowsSkeleton rows={1} label={uiT('Checking model health…', '正在检查模型健康…')} /> : entry ? (
               <div className="space-y-2 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   {healthBadge(entry, uiT)}
                   <span className="text-xs text-muted-foreground">{formatDateTime(entry.last_checked_at)}</span>
                 </div>
                 <p>{automatic
-                  ? uiT('Automatic verification scheduled. No manual retry needed.', '已安排自动验证，无需手动重试。')
+                  ? uiT('Auto-verification scheduled.', '已安排自动验证，无需手动重试。')
                   : entry.status === 'rate_limited' && recovery?.active && entry.auto_recheck_state === 'budget_required'
-                    ? uiT('Automatic check stopped. Check the currency and remaining limit.', '自动验证已停止，请核对报价币种和剩余额度。')
+                    ? uiT('Auto-check stopped. Check currency and limit.', '自动验证已停止，请核对币种和剩余额度。')
                     : nextStep(entry, uiT)}</p>
                 {allIsolatedBlockedByRetryAfter && (
-                  <p>{uiT('Upstream wait', '上游要求等待')} · {formatDurationCompact(entry.retry_after_remaining_seconds ?? 0, isZh)}</p>
+                  <p>{uiT('Upstream wait', '上游等待')} · {formatDurationCompact(entry.retry_after_remaining_seconds ?? 0, isZh)}</p>
                 )}
               </div>
-            ) : !error && <p>{uiT('Refresh the model list to check current access.', '请刷新模型列表，核对当前访问状态。')}</p>
+            ) : !error && <p className="text-sm text-muted-foreground">{uiT('Refresh models to check access.', '请刷新模型列表核对状态。')}</p>
           ) : (<>
           <h3 className="flex items-center gap-1.5 text-sm font-medium">
             <IconHeartbeat size={15} aria-hidden="true" className="text-muted-foreground" />
-            <span>{uiT('Per-model upstream health', '模型级上游健康状态')}</span>
+            <span>{uiT('Model health', '模型健康')}</span>
           </h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {loading
-              ? uiT('Loading…')
-              : isolatedEntries.length > 0
+          {loading ? (
+            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+              <IconLoader2 size={13} className="animate-spin" aria-hidden="true" />
+              <span>{uiT('Checking health…', '正在检查健康状态…')}</span>
+            </div>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">
+              {isolatedEntries.length > 0
                 ? allIsolatedBlockedByRetryAfter && minRetryAfterRemaining !== null
-                  ? uiF(
-                      '{0} model(s) are in an upstream Retry-After wait window ({1} remaining); verification probes are blocked until it elapses.',
-                      [isolatedEntries.length, formatDurationCompact(minRetryAfterRemaining, isZh)],
+                  ? uiT(
+                      `${isolatedEntries.length} model(s) waiting for upstream Retry-After (${formatDurationCompact(minRetryAfterRemaining, isZh)} left).`,
+                      `${isolatedEntries.length} 个模型等待上游限流结束（剩余 ${formatDurationCompact(minRetryAfterRemaining, isZh)}）。`,
                     )
                   : awaitingVerificationCount > 0
-                    ? uiF(
-                        '{0} model(s) remain isolated from routing until new valid execution evidence succeeds.',
-                        [isolatedEntries.length],
+                    ? uiT(
+                        `${isolatedEntries.length} model(s) awaiting verification before routing resumes.`,
+                        `${isolatedEntries.length} 个模型待验证通过后恢复路由。`,
                       )
-                    : uiF(
-                        '{0} model(s) currently isolated due to upstream 403/404/429/451 responses.',
-                        [isolatedEntries.length],
+                    : uiT(
+                        `${isolatedEntries.length} model(s) isolated by upstream errors.`,
+                        `${isolatedEntries.length} 个模型因上游异常隔离。`,
                       )
                 : entries.length > 0
-                  ? uiF('{0} model(s) checked · all currently healthy.', [entries.length])
-                  : uiT(
-                      'No per-model failures recorded. Run a budgeted verification probe to confirm live upstream access.',
-                      '暂无单模型异常记录。如需确认实时上游可用性，可发起带预算的单次验证。',
-                    )}
-          </p>
+                  ? uiT(`${entries.length} model(s) healthy.`, `${entries.length} 个模型正常。`)
+                  : uiT('No model failures recorded.', '暂无模型异常。')}
+            </p>
+          )}
           </>)}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -523,14 +522,14 @@ export default function ConnectionModelHealth({
 
       {confirmingProbe && !automatic && !allIsolatedBlockedByRetryAfter && (
         <div
-          className="mt-3 rounded-lg border border-border/70 bg-background/85 p-3 text-xs space-y-2"
+          className="mt-3 space-y-2 border-t border-border/60 pt-3 text-xs"
           data-testid="health-probe-confirm"
         >
           {budgetFields(probing,'protocol')}
-          <p className="text-foreground">
+          <p className="text-muted-foreground">
             {scoped
-              ? uiT('The platform pays for one check of this model only. No automatic retries.', '平台只支付此模型本次验证费用，不会自动付费重试。')
-              : uiT('The platform pays for one run across up to 50 enabled models on this key. The limit covers the entire run.', '本次由平台支付，最多验证这把密钥下 50 个已启用模型，所有模型共用本次上限。')}
+              ? uiT('One-time check for this model only.', '仅验证此模型一次，不自动重试。')
+              : uiT('One-time check for up to 50 enabled models on this key.', '最多验证 50 个已启用模型，共用上限。')}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -572,26 +571,14 @@ export default function ConnectionModelHealth({
         </p>
       )}
 
-      {recovery && expectedRevision != null && showRecovery && (
-        <RateRecovery
-          key={recovery.version}
-          token={token}
-          vendorId={vendorId}
-          revision={expectedRevision}
-          apiBase={apiBase}
-          recovery={recovery}
-          refresh={loadHealth}
-          busy={loading || probing || confirmingProbe}
-        />
-      )}
       {!scoped && !loading && entries.length > 0 && (
-        <div className="mt-3 max-h-56 overflow-y-auto rounded-md border bg-background/70">
+        <div className="mt-3 max-h-56 overflow-x-auto overflow-y-auto rounded-md border bg-background/70">
           <Table aria-label={uiT('Per-model health status', '单模型健康状态')}>
             <TableHeader>
               <TableRow>
                 <TableHead>{uiT('Model')}</TableHead>
                 <TableHead>{uiT('Status')}</TableHead>
-                <TableHead className="text-right">{uiT('Checked', '检测时间')}</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">{uiT('Checked', '检测时间')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -604,11 +591,14 @@ export default function ConnectionModelHealth({
                       {detail && (
                         <div className="mt-0.5 text-[11px] text-muted-foreground">{detail}</div>
                       )}
+                      <div className="mt-0.5 text-[11px] text-muted-foreground tabular-nums sm:hidden">
+                        {formatDateTime(entry.last_checked_at)}
+                      </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap align-top">
                       {healthBadge(entry, uiT)}
                     </TableCell>
-                    <TableCell className="text-right text-xs text-muted-foreground tabular-nums whitespace-nowrap align-top">
+                    <TableCell className="hidden text-right text-xs text-muted-foreground tabular-nums whitespace-nowrap align-top sm:table-cell">
                       {formatDateTime(entry.last_checked_at)}
                     </TableCell>
                   </TableRow>
@@ -617,6 +607,18 @@ export default function ConnectionModelHealth({
             </TableBody>
           </Table>
         </div>
+      )}
+      {recovery && expectedRevision != null && showRecovery && (
+        <RateRecovery
+          key={recovery.version}
+          token={token}
+          vendorId={vendorId}
+          revision={expectedRevision}
+          apiBase={apiBase}
+          recovery={recovery}
+          refresh={loadHealth}
+          busy={loading || probing || confirmingProbe}
+        />
       )}
     </div>
   );

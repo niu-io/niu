@@ -488,15 +488,10 @@ function EditCost({
         <DialogHeader>
           <DialogTitle>{editing ? t('Adjust cost', '调整成本') : newQuote ? t('Confirm cost', '确认采购成本') : t('Enter cost', '填写成本')}</DialogTitle>
           <DialogDescription className="break-words">
-            {m.upstream_model} ·{' '}
+            {m.upstream_model}
             {editing
-              ? t(
-                  'This channel only. Selling prices stay unchanged.',
-                  '仅调整本渠道的采购成本，客户售价不变。',
-                )
-              : (m.short_label || '') +
-                ' · ' +
-                t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
+              ? ` · ${t('Selling prices stay unchanged.', '客户售价不变。')}`
+              : m.short_label ? ` · ${m.short_label}` : ''}
           </DialogDescription>
         </DialogHeader>
         {row.referenceOnly && <PublicQuote model={row.referenceOnly} imported />}
@@ -583,11 +578,11 @@ function EditCost({
           needsBasis && listedPrice === undefined ? (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
               <IconLoader2 className="size-3.5 animate-spin" aria-hidden="true" />
-              <span>{t('Looking up the original rates for discounts…', '正在查找可用于打折的原价…')}</span>
+              <span>{t('Checking list price for discounts…', '正在查找公开基准价…')}</span>
             </div>
           ) : (
             <p className="text-xs text-muted-foreground" role="status">
-              {t('No matching base price. Enter your agreed rates directly. Discounts will not stack on the current cost.', '缺少同口径的原价，请直接填写协议单价。不会在当前成本上重复打折。')}
+              {t('No matching list price; enter agreed rates directly.', '无同口径基准价，请直接填写单价。')}
             </p>
           )
         )}
@@ -665,9 +660,9 @@ function EditCost({
             )}
           </div>
         )}
-        <div className="space-y-4">
+        <div className="space-y-3">
           {draft.map((r, i) => (
-            <div key={r.rowKey} className="space-y-2 rounded-lg bg-muted/35 p-3">
+            <div key={r.rowKey} className="space-y-2 border-y border-border/60 py-3">
               {converting && (
                 <p className="text-xs">
                   {mode === 'discount' ? t('Meter · settlement cost · discounted cost', '计费项 · 结算成本 · 折后成本') : t('Meter · settlement cost · quote', '计费项 · 结算成本 · 渠道报价')}
@@ -876,13 +871,13 @@ function EditCost({
           </div>
         )}
         {sale && (
-          <div className="space-y-1 text-xs text-muted-foreground">
-            <p>{t('Standard selling price', '标准售价')} · {sale.currency} / {t('1M tokens','百万 Token')}</p>
-            <p>{fields.flatMap(k => sale[k] == null ? [] : [`${meterLabel(k,t)} ${money(sale[k],sale.currency)}`]).join(' · ')}</p>
-            {sale.context_tiers?.map(tier => <p key={tier.minimum_input_tokens}>
-              {t(`From ${tier.minimum_input_tokens} tokens`, `输入达到 ${tier.minimum_input_tokens} Token`)} · {fields.flatMap(k => tier[k] == null ? [] : [`${meterLabel(k,t)} ${money(tier[k],sale.currency)}`]).join(' · ')}
-            </p>)}
-            {sale.request_fee_nanos != null && sale.request_fee_nanos !== '0' && <p>{t('Per request','每次请求')} {money(sale.request_fee_nanos,sale.currency)}</p>}
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+            <span className="font-medium text-foreground/80">{t('Standard price', '标准售价')}</span>
+            <span>{fields.flatMap(k => sale[k] == null ? [] : [`${meterLabel(k,t)} ${money(sale[k],sale.currency)}`]).join(' · ')}</span>
+            {sale.context_tiers?.map(tier => <span key={tier.minimum_input_tokens}>
+              ({t(`≥${tier.minimum_input_tokens}`, `≥${tier.minimum_input_tokens}`)}: {fields.flatMap(k => tier[k] == null ? [] : [`${meterLabel(k,t)} ${money(tier[k],sale.currency)}`]).join(' · ')})
+            </span>)}
+            {sale.request_fee_nanos != null && sale.request_fee_nanos !== '0' && <span>{t('Req', '次')} {money(sale.request_fee_nanos,sale.currency)}</span>}
           </div>
         )}
         {aboveSale.length > 0 && <p role="alert" className="text-sm text-destructive">
@@ -927,13 +922,13 @@ function EditCost({
           </Label>
         )}
         {!editing && currency && supported && (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {row.sharedOwner ? t(
-              `Verify this key for up to ${currency} 0.002. The shared price on ${row.sharedOwner.label} stays unchanged.`,
-              `平台最多支付 ${currency} 0.002，仅验证本密钥。不更改 ${row.sharedOwner.label} 管理的共享报价。`,
+              `Verify cap ${currency} 0.002. Shared price on ${row.sharedOwner.label} stays unchanged.`,
+              `验证上限 ${currency} 0.002，不改动 ${row.sharedOwner.label} 的共享报价。`,
             ) : t(
-              `Verification costs the platform up to ${currency} 0.002. Publishing sets a missing selling price to the verified cost. Existing prices and customer access stay unchanged.`,
-              `平台最多支付 ${currency} 0.002 验证此模型。选择发布后，验证通过即按采购成本补齐缺失的标准售价。已有售价和客户权限不变。`,
+              `Verify cap ${currency} 0.002. Publishing fills missing selling prices at cost; existing prices stay unchanged.`,
+              `验证上限 ${currency} 0.002。发布时仅按成本补齐缺失售价，已有售价不变。`,
             )}
           </p>
         )}
@@ -2586,12 +2581,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <DialogDescription>
                 {verify.unpricedImport
                   ? t(
-                      'Check pricing only. No paid call or publication.',
-                      '只查询报价，不发起付费调用，也不发布售价。',
+                      'Free price lookup — no calls or prices published.',
+                      '免费查价，不调用、不发布售价。',
                     )
                   : t(
-                      `Platform pays up to ${capLabel}. Missing selling prices publish at cost; existing prices stay unchanged.`,
-                      `平台最多支付 ${capLabel} 实测。无售价时按成本发布，已有售价不变。`,
+                      `Cap ${capLabel}. Missing selling prices publish at cost.`,
+                      `上限 ${capLabel}。无售价时按成本发布，已有售价不变。`,
                     )}
               </DialogDescription>
             </DialogHeader>

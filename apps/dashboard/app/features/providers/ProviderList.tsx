@@ -570,10 +570,10 @@ export default function ProviderList() {
                   ? uiT('This Provider has API keys or models and cannot be deleted. Audit history is retained.')
                   : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')
                 : profileOnly
-                  ? uiT('Save a provider profile now and connect an API key later.', '先保存供应商资料，之后再添加密钥。')
+                  ? uiT('Save a provider profile now and add a key later.', '先保存资料，稍后再添加密钥。')
                   : uiT(
-                    'Enter the endpoint and API key. The host name is used by default.',
-                    '填写接口地址和 API 密钥即可接入，默认使用主机名。',
+                    'Free catalog and price lookup after connecting.',
+                    '连接后免费查目录和报价，不扣费、不发布售价。',
                   )}
             </DialogDescription>
           </DialogHeader>
@@ -622,54 +622,8 @@ export default function ProviderList() {
                     placeholder={uiT('Paste your API key', '粘贴您的 API 密钥')}
                   />
                 </div>
-                {!customProbeAuthorized && !reviewFirst && <p className="text-sm text-muted-foreground">
-                  {uiT('Check models and prices for free. Select a model before testing or publishing.', '接入后先免费查询模型和报价。你可以选定型号后再试通或发布。')}
-                </p>}
-                {customApiBase.trim() && customApiKey.trim() && (
-                  <div className="space-y-2.5 border-y py-3 text-sm">
-                    {reviewFirst ? <p>{reviewNotice}</p> : <>
-                    <div className="flex items-start gap-2.5">
-                      <Checkbox
-                        id="custom-probe-auth"
-                        checked={customProbeAuthorized}
-                        onCheckedChange={checked => {
-                          const next = checked === true;
-                          setCustomProbeAuthorized(next);
-                          if (!next) setCustomPublishAtCost(false);
-                        }}
-                        disabled={busy}
-                        className="mt-0.5"
-                      />
-                      <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs leading-snug">
-                        {uiT(
-                          `Automatically test eligible models on this key. Platform pays up to ${capLabel} in total.`,
-                          `从这把密钥下自动选择已核价模型试通，平台合计最多支付 ${capLabel}。`,
-                        )}
-                      </Label>
-                    </div>
-                    {customProbeAuthorized && connectionBudget(busy)}
-                    {customProbeAuthorized && (
-                      <div className="flex items-start gap-2.5 border-t border-border/60 pt-2.5">
-                        <Checkbox
-                          id="custom-retail-consent"
-                          checked={customPublishAtCost}
-                          onCheckedChange={checked => setCustomPublishAtCost(checked === true)}
-                          disabled={busy}
-                          className="mt-0.5"
-                        />
-                        <Label htmlFor="custom-retail-consent" className="cursor-pointer text-xs leading-snug">
-                          {uiT(
-                            'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Preserve existing prices and access. Review missing quotes separately.',
-                            '直连按厂商报价，其他渠道参考 OpenRouter。初始售价等于成本。已有售价和权限不变，缺少报价时单独确认。',
-                          )}
-                        </Label>
-                      </div>
-                    )}
-                    </>}
-                  </div>
-                )}
                 </>}
-                <div className="space-y-2">
+                <div className="grid gap-2">
                   <Label htmlFor="supplier-name">{profileOnly ? uiT('Provider name','供应商名称') : uiT('Provider name (optional)','供应商名称（可选）')}</Label>
                   <Input
                     id="supplier-name"
@@ -680,36 +634,87 @@ export default function ProviderList() {
                     placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
                   />
                 </div>
-                {profileOnly && <details>
-                  <summary className="cursor-pointer text-sm text-muted-foreground">{uiT('Optional profile details', '可选品牌资料')}</summary>
-                  <div className="mt-3 space-y-4">
-                    <div className="space-y-2"><Label htmlFor="provider-create-website">{uiT('Website (optional)')}</Label><Input id="provider-create-website" type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" /></div>
-                    <div className="space-y-2"><Label htmlFor="provider-create-description">{uiT('Description (optional)')}</Label><Textarea id="provider-create-description" rows={3} maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder={uiT('A short description of this Provider.')} /></div>
-                    <div className="space-y-2">
-                      <Label htmlFor="provider-create-logo">{uiT('Logo URL (optional)')}</Label>
-                      <div className="flex min-w-0 items-center gap-3"><ProviderMark url={logo} /><Input id="provider-create-logo" type="url" maxLength={2048} value={logo} onChange={event => setLogo(event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="provider-create-logo-help" /></div>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild><Button type="button" variant="outline" aria-label={uiT('Choose Provider logo')} disabled={busy}>{providerLogoPresets.find(p => p.url === logo)?.name ?? (logo ? uiT('Custom logo') : uiT('Default logo'))}<IconChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
-                        <DropdownMenuContent align="start">
-                          <DropdownMenuRadioGroup value={logo} onValueChange={setLogo}>
-                            <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT('Default logo')}</DropdownMenuRadioItem>
-                            {providerLogoPresets.map(p => <DropdownMenuRadioItem key={p.name} value={p.url}><img src={p.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(p.url) ? ' dark:invert' : ''}`} />{p.name}</DropdownMenuRadioItem>)}
-                          </DropdownMenuRadioGroup>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                      <p id="provider-create-logo-help" className="text-sm text-muted-foreground">{uiT('Choose a preset or enter a public image URL. Leave empty to use the default logo.')}</p>
-                    </div>
+                <details className="text-sm">
+                  <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+                    {uiT('Advanced options', '高级选项')}
+                  </summary>
+                  <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                    {!profileOnly && (
+                      reviewFirst ? (
+                        <p className="text-xs text-muted-foreground">{reviewNotice}</p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          <div className="flex items-start gap-2.5">
+                            <Checkbox
+                              id="custom-probe-auth"
+                              checked={customProbeAuthorized}
+                              onCheckedChange={checked => {
+                                const next = checked === true;
+                                setCustomProbeAuthorized(next);
+                                if (!next) setCustomPublishAtCost(false);
+                              }}
+                              disabled={busy}
+                              className="mt-0.5"
+                            />
+                            <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs font-normal leading-snug">
+                              {uiT(
+                                `Auto-verify eligible models (up to ${capLabel})`,
+                                `自动试通已核价模型（上限 ${capLabel}）`,
+                              )}
+                            </Label>
+                          </div>
+                          {customProbeAuthorized && connectionBudget(busy)}
+                          {customProbeAuthorized && (
+                            <div className="flex items-start gap-2.5">
+                              <Checkbox
+                                id="custom-retail-consent"
+                                checked={customPublishAtCost}
+                                onCheckedChange={checked => setCustomPublishAtCost(checked === true)}
+                                disabled={busy}
+                                className="mt-0.5"
+                              />
+                              <Label htmlFor="custom-retail-consent" className="cursor-pointer text-xs font-normal leading-snug">
+                                {uiT(
+                                  'Publish missing selling prices at verified cost',
+                                  '按核定成本补齐缺失的售价',
+                                )}
+                              </Label>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    )}
+                    {profileOnly && (
+                      <div className="space-y-4">
+                        <div className="grid gap-2"><Label htmlFor="provider-create-website">{uiT('Website (optional)')}</Label><Input id="provider-create-website" type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" /></div>
+                        <div className="grid gap-2"><Label htmlFor="provider-create-description">{uiT('Description (optional)')}</Label><Textarea id="provider-create-description" rows={3} maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder={uiT('A short description of this Provider.')} /></div>
+                        <div className="grid gap-2">
+                          <Label htmlFor="provider-create-logo">{uiT('Logo URL (optional)')}</Label>
+                          <div className="flex min-w-0 items-center gap-3"><ProviderMark url={logo} /><Input id="provider-create-logo" type="url" maxLength={2048} value={logo} onChange={event => setLogo(event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="provider-create-logo-help" /></div>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild><Button type="button" variant="outline" aria-label={uiT('Choose Provider logo')} disabled={busy}>{providerLogoPresets.find(p => p.url === logo)?.name ?? (logo ? uiT('Custom logo') : uiT('Default logo'))}<IconChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
+                            <DropdownMenuContent align="start">
+                              <DropdownMenuRadioGroup value={logo} onValueChange={setLogo}>
+                                <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT('Default logo')}</DropdownMenuRadioItem>
+                                {providerLogoPresets.map(p => <DropdownMenuRadioItem key={p.name} value={p.url}><img src={p.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(p.url) ? ' dark:invert' : ''}`} />{p.name}</DropdownMenuRadioItem>)}
+                              </DropdownMenuRadioGroup>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                          <p id="provider-create-logo-help" className="text-xs text-muted-foreground">{uiT('Choose a preset or enter a public image URL.', '选择预设图标或填写公开图片地址。')}</p>
+                        </div>
+                      </div>
+                    )}
+                    <Label className="flex cursor-pointer items-center gap-2 text-xs font-normal">
+                      <Checkbox checked={profileOnly} onCheckedChange={value => {
+                        setProfileOnly(value === true);
+                        resetConsent();
+                        setCustomApiKey('');
+                        setError('');
+                      }} />
+                      {uiT('Save a profile without connecting', '仅保存资料，暂不接入')}
+                    </Label>
                   </div>
-                </details>}
-                {(!customApiBase && !customApiKey || profileOnly) && <Label className="flex items-center gap-2 text-sm">
-                  <Checkbox checked={profileOnly} onCheckedChange={value => {
-                    setProfileOnly(value === true);
-                    resetConsent();
-                    setCustomApiKey('');
-                    setError('');
-                  }} />
-                  {uiT('Save a profile without connecting', '仅保存资料，暂不接入')}
-                </Label>}
+                </details>
               </fieldset>
             )}
             {error && <p role="alert" className="text-destructive">{error}</p>}
@@ -726,7 +731,7 @@ export default function ProviderList() {
                   : dialog === 'delete'
                     ? uiT('Delete Provider')
                     : !profileOnly
-                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect and check prices','接入并查价') : customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect and verify', '接入并试通')
+                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect & check prices','连接并查价') : customPublishAtCost ? uiT('Connect & publish prices','连接并发布售价') : uiT('Connect & verify', '连接并试通')
                       : uiT('Save profile', '保存资料')}
               </Button>
             </DialogFooter>

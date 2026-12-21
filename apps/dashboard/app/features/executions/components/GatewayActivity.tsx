@@ -771,7 +771,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     return uiT("Review the recorded upstream status and routing. Do not infer a cause that the recorded evidence does not support.");
   }
   return <>
-    {linkedLoading && <p role="status">{uiT("Loading linked request…")}</p>}
+    {linkedLoading && <ListRowsSkeleton rows={2} label={uiT("Loading linked request…")} />}
     {linkedError && <div role="alert" className="page-error"><span>{uiT(linkedError)}</span><Button variant="outline" size="sm" onClick={()=>setLinkedRevision(value=>value+1)}>{uiT("Retry linked request")}</Button><Button variant="outline" size="sm" onClick={() => { closeRequest(); requestSearchInput.current?.focus(); }}>{uiT("Back to requests", "返回请求列表")}</Button></div>}
     {error && <div role="alert" className="page-error"><div><p>{uiT(error)}</p>{requests.length > 0 && <p className="mt-1 text-sm text-muted-foreground">{uiT("Showing the last loaded requests. Refresh to get current activity.", "当前显示上次加载的请求。请刷新以获取最新活动。")}</p>}</div><Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>{uiT("Try again")}</Button></div>}
     {!project && <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><Activity aria-hidden="true"/></EmptyMedia><EmptyTitle>{uiT("Choose a workspace")}</EmptyTitle><EmptyDescription>{uiT("Select or create a workspace to view its activity.")}</EmptyDescription></EmptyHeader></Empty>}
