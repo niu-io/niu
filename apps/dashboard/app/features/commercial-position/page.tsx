@@ -458,44 +458,47 @@ function CommercialStatement({ token }: { token: string }) {
     }
 
     const force = refresh > 0 || priorAttempt > 0;
-    const currentPromise = fetchQuery(
-      scope,
-      currentBundleKey,
-      signal => fetchPeriodBundle(token, currency, { from: interval.from, until: interval.until }, signal),
-      { signal: controller.signal, force, awaitRevalidate: true, freshMs: 30_000 },
-    );
-    const priorPromise = fetchQuery(
-      scope,
-      priorBundleKey,
-      signal => fetchPeriodBundle(token, currency, { from: interval.priorFrom, until: interval.priorUntil }, signal),
-      { signal: controller.signal, force, awaitRevalidate: true, freshMs: 30_000 },
-    ).catch(reason => {
-      if (controller.signal.aborted) return null;
-      // A missing prior snapshot is a valid empty comparison. Other failures
-      // keep the last loaded comparison and are surfaced below.
-      if (reason instanceof VendorRequestError && reason.status === 404) return null;
-      setPriorError(true);
-      return null;
-    });
-
-    void Promise.all([currentPromise, priorPromise])
-      .then(([curr, prior]) => {
+    // Load the current period first so its totals are usable immediately, then
+    // load the comparison. This keeps the report within the database's
+    // concurrent-read budget while still preserving current totals if the
+    // comparison fails.
+    void (async () => {
+      try {
+        const curr = await fetchQuery(
+          scope,
+          currentBundleKey,
+          signal => fetchPeriodBundle(token, currency, { from: interval.from, until: interval.until }, signal),
+          { signal: controller.signal, force, awaitRevalidate: true, freshMs: 30_000 },
+        );
         if (controller.signal.aborted) return;
         setPosition(curr.position);
         setSummary(curr.summary);
-        if (prior) {
+        setLoading(false);
+        try {
+          const prior = await fetchQuery(
+            scope,
+            priorBundleKey,
+            signal => fetchPeriodBundle(token, currency, { from: interval.priorFrom, until: interval.priorUntil }, signal),
+            { signal: controller.signal, force, awaitRevalidate: true, freshMs: 30_000 },
+          );
+          if (controller.signal.aborted || !prior) return;
           setPriorPosition(prior.position);
           setPriorSummary(prior.summary);
+        } catch (reason) {
+          if (controller.signal.aborted) return;
+          // A missing prior snapshot is a valid empty comparison. Other failures
+          // keep the last loaded comparison and are surfaced below.
+          if (reason instanceof VendorRequestError && reason.status === 404) return;
+          setPriorError(true);
         }
-      })
-      .catch(reason => {
+      } catch (reason) {
         if (!controller.signal.aborted) {
           setError(reason instanceof Error ? reason.message : 'Commercial statement could not be loaded.');
         }
-      })
-      .finally(() => {
+      } finally {
         if (!controller.signal.aborted) setLoading(false);
-      });
+      }
+    })();
 
     return () => controller.abort();
   }, [scope, token, currency, currentBundleKey, priorBundleKey, interval.from, interval.until, interval.priorFrom, interval.priorUntil, refresh, priorAttempt]);
