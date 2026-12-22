@@ -37,13 +37,13 @@ it('turns a failed directory read into a retryable status instead of a false mis
   </MemoryRouter>;
 
   const view = render(page());
-  expect(await screen.findByText('The Provider directory could not be loaded. Retry before opening this Provider.')).toBeTruthy();
-  expect(screen.queryByText('Provider unavailable.')).toBeNull();
+  expect(await screen.findByText('The Provider directory could not be loaded. Retrying automatically…')).toBeTruthy();
+  expect(screen.queryByText('Provider unavailable')).toBeNull();
 
-  await user.click(screen.getByRole('button',{name:'Retry Provider directory'}));
+  await user.click(screen.getByRole('button',{name:'Retry'}));
   expect(reload).toHaveBeenCalledTimes(1);
   view.rerender(page());
 
   expect(await screen.findByRole('heading',{name:'Provider admin loaded'})).toBeTruthy();
-  expect(screen.queryByText('The Provider directory could not be loaded. Retry before opening this Provider.')).toBeNull();
+  expect(screen.queryByText('The Provider directory could not be loaded. Retrying automatically…')).toBeNull();
 });
