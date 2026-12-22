@@ -768,8 +768,42 @@ function EditCost({
                     </div>
                   ),
               )}
-              {!editing && mode === 'detail' && (
-                <div className="flex flex-wrap gap-1">
+            </div>
+          ))}
+        </div>
+        {increased.length > 0 && <p role="status" className="text-sm font-medium text-amber-800 dark:text-amber-300">
+          {t('Higher than current cost','高于当前成本')} · {increased.join(t(', ', '、'))}
+        </p>}
+        {(showRequestFee || referenceFee !== '0' || exceptions.has('fee')) && (
+          <div className="space-y-2 border-t border-border/60 pt-3">
+            <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
+            {mode === 'detail' && (
+              <Input id="cost-request-fee" inputMode="decimal" value={feeDraft} disabled={busy}
+                onChange={e => {keepException('fee'); setFeeDraft(e.target.value);}} />
+            )}
+            <p className="text-xs text-muted-foreground">
+              {mode === 'detail' ? t('Added once per request on top of tokens. Enter 0 if none.', '按次加收，无此费用填 0。')
+                : exceptions.has('fee') ? t('Manual fee per request','手动设置的请求费') : t('Discounted fee per request', '折后每次请求费用')}
+              {fee != null && currency && (converting || mode === 'discount') && ` · ${money(fee.toString(),currency)}`}
+            </p>
+            {!editing && fee != null && fee >= 2000000n && (
+              <p className="text-xs">{t('If the verification limit is insufficient, the price is saved for a separate check with your chosen cap.', '如验证额度不足，将保留报价，稍后可单独调整上限再验证。')}</p>
+            )}
+          </div>
+        )}
+        {!editing && mode === 'detail' && (
+          <details className="text-sm">
+            <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+              {t('Advanced billing', '高级计费项')}
+            </summary>
+            <div className="mt-2.5 space-y-2.5 border-t border-border/60 pt-2.5">
+              {draft.map((r, i) => (
+                <div key={r.rowKey} className="flex flex-wrap items-center gap-1.5">
+                  {draft.length > 1 && (
+                    <span className="w-full text-xs text-muted-foreground">
+                      {i ? t(`Tier ${i + 1}`, `阶梯 ${i + 1}`) : t('Base', '基础价')}
+                    </span>
+                  )}
                   {fields.slice(2).map((k) => (
                     <Button
                       key={k}
@@ -789,46 +823,30 @@ function EditCost({
                     </Button>
                   ))}
                 </div>
-              )}
+              ))}
+              <div className="flex flex-wrap items-center gap-2">
+                {!(showRequestFee || referenceFee !== '0' || exceptions.has('fee')) && (
+                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setShowRequestFee(true)}>
+                    {t('+ Per-request fee', '+ 按次固定费用')}
+                  </Button>
+                )}
+                {!fixedSource && draft.length < 33 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmed(false);
+                      setDraft([...draft, { rowKey: crypto.randomUUID(), minimum_input_tokens: '', prompt_rate: '', completion_rate: '' }]);
+                    }}
+                  >
+                    {t('+ Context tier', '+ 长上下文阶梯')}
+                  </Button>
+                )}
+              </div>
             </div>
-          ))}
-        </div>
-        {increased.length > 0 && <p role="status" className="text-sm font-medium text-amber-800 dark:text-amber-300">
-          {t('Higher than current cost','高于当前成本')} · {increased.join(t(', ', '、'))}
-        </p>}
-        {(showRequestFee || referenceFee !== '0' || exceptions.has('fee')) ? (
-          <div className="space-y-2 border-t border-border/60 pt-3">
-            <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
-            {mode === 'detail' && (
-              <Input id="cost-request-fee" inputMode="decimal" value={feeDraft} disabled={busy}
-                onChange={e => {keepException('fee'); setFeeDraft(e.target.value);}} />
-            )}
-            <p className="text-xs text-muted-foreground">
-              {mode === 'detail' ? t('Added once per request on top of tokens. Enter 0 if none.', '按次加收，无此费用填 0。')
-                : exceptions.has('fee') ? t('Manual fee per request','手动设置的请求费') : t('Discounted fee per request', '折后每次请求费用')}
-              {fee != null && currency && (converting || mode === 'discount') && ` · ${money(fee.toString(),currency)}`}
-            </p>
-            {!editing && fee != null && fee >= 2000000n && (
-              <p className="text-xs">{t('If the verification limit is insufficient, the price is saved for a separate check with your chosen cap.', '如验证额度不足，将保留报价，稍后可单独调整上限再验证。')}</p>
-            )}
-          </div>
-        ) : mode === 'detail' ? (
-          <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs text-muted-foreground hover:text-foreground" disabled={busy} onClick={() => setShowRequestFee(true)}>
-            {t('+ Add per-request fee', '+ 添加按次固定费用')}
-          </Button>
-        ) : null}
-        {!editing && !fixedSource && draft.length < 33 && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              setConfirmed(false);
-              setDraft([...draft, { rowKey: crypto.randomUUID(), minimum_input_tokens: '', prompt_rate: '', completion_rate: '' }]);
-            }}
-          >
-            {t('Add a context tier', '添加长上下文阶梯')}
-          </Button>
+          </details>
         )}
         {supported && converting && (
           <>
@@ -2019,6 +2037,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 cost.prompt_rate === ref.prompt_rate &&
                 cost.completion_rate === ref.completion_rate,
               );
+              const refExceedsCost = Boolean(
+                cost && ref && currency && reference?.currency === currency &&
+                ((cost.prompt_rate && ref.prompt_rate && /^\d+$/.test(cost.prompt_rate) && /^\d+$/.test(ref.prompt_rate) && BigInt(cost.prompt_rate) > BigInt(ref.prompt_rate)) ||
+                  (cost.completion_rate && ref.completion_rate && /^\d+$/.test(cost.completion_rate) && /^\d+$/.test(ref.completion_rate) && BigInt(cost.completion_rate) > BigInt(ref.completion_rate))),
+              );
               const hasDetailPopover = Boolean(
                 ref || listed || router || source?.nano_ceiling || source?.write_ceiling || evidence ||
                 (cost && fields.slice(2).some(k => cost[k] != null)),
@@ -2185,7 +2208,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         1 {evidence.currency} = {evidence.rate} {currency}
                       </p>
                     )}
-                    {ref?.prompt_rate && ref.completion_rate && reference?.currency && (!cost || !refMatchesCost) && (
+                    {ref?.prompt_rate && ref.completion_rate && reference?.currency && (!cost || (refExceedsCost && !refMatchesCost)) && (
                       <p className="text-xs text-muted-foreground tabular-nums break-words">
                         {t('OpenRouter ref', 'OpenRouter 参考')} · {money(ref.prompt_rate, reference.currency)} / {money(ref.completion_rate, reference.currency)}
                         {reference.currency !== commonCurrency ? ` ${reference.currency}` : ''}

@@ -238,6 +238,25 @@ function RateRecovery({
       setSaving(false);
     }
   }
+  if (!active && !editing && !failed) {
+    return (
+      <details className="mt-3 border-t pt-3 text-sm">
+        <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+          {t('Automatic checks after rate limits (Off)', '限流后自动验证（已关闭）')}
+        </summary>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">{t('Single checks never enable auto-spend.', '单次验证不会开启自动扣费。')}</p>
+          <Button type="button" size="sm" variant="outline" disabled={busy || saving} onClick={() => {
+            resetBudget();
+            setEditing(true);
+            setFailed(false);
+          }}>
+            {t('Set 24h limit', '设置 24 小时额度')}
+          </Button>
+        </div>
+      </details>
+    );
+  }
   return (
     <section className="mt-3 space-y-2 border-t pt-3 text-sm">
       <h4 className="font-medium">{t('Automatic checks after rate limits', '限流后自动验证')}</h4>

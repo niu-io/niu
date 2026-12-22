@@ -1403,6 +1403,12 @@ it('keeps reference prices visible without asking for another import after provi
   expect(settings).not.toContain('Manage keys');
   expect(costs).toContain('keys.length > 1 && !focusKey');
   expect(costs).toContain("import { formatRateMoney as money } from '@/lib/money'");
+  expect(costs).toContain("t('Advanced billing', '高级计费项')");
+  expect(costs).toContain('const refExceedsCost = Boolean(');
+  const cooldown = readFileSync(resolve('app/features/providers/components/CredentialCooldown.tsx'), 'utf8');
+  expect(cooldown).toContain('(state.active || state.qualifying_failures > 0)');
+  const health = readFileSync(resolve('app/features/providers/components/ConnectionModelHealth.tsx'), 'utf8');
+  expect(health).toContain('if (!active && !editing && !failed)');
 });
 
 it('separates paused replacement prices from unrelated models and targets a single review', () => {

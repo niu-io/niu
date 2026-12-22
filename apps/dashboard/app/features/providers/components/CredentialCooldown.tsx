@@ -139,7 +139,7 @@ export default function CredentialCooldown({
           </Button>
         </div>
       </div>
-      {state && !loading && !error && (
+      {state && !loading && !error && (state.active || state.qualifying_failures > 0) && (
         <div className="mt-2 space-y-1 text-sm text-muted-foreground">
           {hasUpstreamRetryAfter && state.retry_after_remaining_seconds && (
             <p>

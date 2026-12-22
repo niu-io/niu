@@ -275,12 +275,12 @@ export default function ProviderList() {
     [providerPresets, visible, presetQuery],
   );
 
-  const modelFamily = (item: ProviderPreset) =>
-    item.id === 'openrouter'
-      ? uiT('Multi-model router', '多模型聚合')
-      : item.id === 'volcengine'
-        ? uiT('Doubao / Ark', '豆包 / 方舟')
-        : item.modelFamily;
+  const modelFamily = (item: ProviderPreset) => {
+    if (item.id === 'openrouter') return uiT('Multi-model router', '多模型聚合');
+    if (item.id === 'volcengine') return uiT('Doubao / Ark', '豆包 / 方舟');
+    if (item.modelFamily && item.name.toLowerCase().includes(item.modelFamily.toLowerCase())) return '';
+    return item.modelFamily;
+  };
   return (
     <>
       {(preset || connected) && (

@@ -326,21 +326,22 @@ describe('ModelCosts UX redesign', () => {
     expect(status.querySelector('table')).toBeTruthy();
   });
 
-  it('hides redundant OpenRouter reference lines when identical to purchase cost, keeps differing references visible, and promotes header actions', async () => {
+  it('hides OpenRouter reference lines on calm rows when equal or cheaper, surfaces them when cost exceeds reference, and promotes header actions', async () => {
     renderCosts('/admin/providers/google-ai-studio', { readyNeon: true });
 
     const neonRow = (await screen.findByRole('heading', { name: 'gemini-4-neon' })).closest('article')!;
     const flashRow = screen.getByRole('heading', { name: 'gemini-2.5-flash' }).closest('article')!;
 
-    // Identical OpenRouter reference ($3 / $15) must NOT repeat in the neon row
+    // Identical OpenRouter reference ($3.00 / $15.00) must NOT clutter the main row
     expect(neonRow.textContent).not.toContain('OpenRouter 参考');
     expect(neonRow.textContent).toContain('按成本');
     // Concise Try action label (not verbose 在工作空间试用)
     expect(within(neonRow).getByRole('link', { name: '试用' })).toBeTruthy();
     expect(neonRow.textContent).not.toContain('在工作空间试用');
 
-    // Differing OpenRouter reference ($0.4 / $2.5 vs $0.3 / $2.5) stays visible on flash row
-    expect(flashRow.textContent).toContain('OpenRouter 参考');
+    // Cheaper-than-OpenRouter ($0.30 / $2.50 vs $0.40 / $2.50) also stays tucked inside the info popover
+    expect(flashRow.textContent).not.toContain('OpenRouter 参考');
+    expect(flashRow.textContent).toContain('$0.30 / $2.50');
 
     // Header actions live inside #dashboard-page-actions
     const headerActions = document.getElementById('dashboard-page-actions')!;
