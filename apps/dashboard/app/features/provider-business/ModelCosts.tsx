@@ -1126,7 +1126,35 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     ).then(({data}) => {
       if (controller.signal.aborted) return;
       const matches = data.filter(m => m.id === lookup.upstream_model);
-      setPreview({target: lookup, model: matches.length === 1 ? matches[0] : undefined});
+      if (matches.length !== 1) {
+        setPreview({ target: lookup, model: undefined });
+        return;
+      }
+      const matched = matches[0];
+      const direct = matched.public_text_price;
+      if (direct?.bands.length) {
+        const quote = quoteFromPreview(direct);
+        setVerify(null);
+        setPreview(undefined);
+        setEdit({
+          model: {
+            ...lookup,
+            pricing_status: 'verified_official',
+            pricing_details: {
+              ...quote,
+              public_reference: quote,
+              openrouter: matched.openrouter_text_price ? quoteFromPreview(matched.openrouter_text_price) : undefined,
+            },
+          },
+        });
+        return;
+      }
+      setVerify(null);
+      setPreview(undefined);
+      setEdit({
+        model: lookup,
+        referenceOnly: matched.openrouter_text_price ? matched : undefined,
+      });
     }).catch(() => {
       if (!controller.signal.aborted) setPreview({target: lookup, failed: true});
     });

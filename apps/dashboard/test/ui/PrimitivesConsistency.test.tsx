@@ -1383,6 +1383,15 @@ it('keeps reference prices visible without asking for another import after provi
   expect(costs).toContain('<PublicQuote model={row.referenceOnly} imported />');
   expect(costs).toContain('setEdit({model: lookup, referenceOnly:');
   expect(costs).toContain('setPreview({target: lookup, failed: true})');
+  expect(costs).toContain('if (matches.length !== 1) {\n        setPreview({ target: lookup, model: undefined });');
+  expect(costs).toContain('setVerify(null);\n      setPreview(undefined);\n      setEdit({');
+  const directory = readFileSync(resolve('app/features/provider-business/ModelDirectory.tsx'), 'utf8');
+  expect(directory).toContain("variant={discover ? 'secondary' : 'outline'}");
+  expect(directory).toContain(".filter((which) => which === 'all' || counts(which) > 0 || filter === which)");
+  expect(directory).toContain('<Empty className="min-h-40 bg-transparent py-10">');
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  expect(keys).toContain('const hasIsolated = isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated);');
+  expect(keys).toContain('const hasPending = pendingModels.length > 0 || (connection.enabled && otherDisabled > 0);');
 });
 
 it('separates paused replacement prices from unrelated models and targets a single review', () => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams, useLocation } from 'react-router';
-import { IconPlus, IconRefresh } from '@tabler/icons-react';
+import { IconLoader2, IconPlus, IconRefresh } from '@tabler/icons-react';
+import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { workspaceModelsHref } from '@/shell/workspace-route';
@@ -253,7 +254,7 @@ export default function ModelDirectory() {
           }}
         />
         <Button
-          variant={discover ? 'secondary' : 'default'}
+          variant={discover ? 'secondary' : 'outline'}
           disabled={!discover && (loading || !data.length)}
           onClick={() => {
             setFilter('all');
@@ -288,18 +289,22 @@ export default function ModelDirectory() {
               : t(`Callable models (${callable.length})`, `可调用模型（${callable.length}）`)}
           </h2>
           {callable.length > 0 && (
-            <div className="divide-y border-y">
-              {callable.slice(0, showAllPublic ? undefined : 4).map((id) => (
-                <div key={id} className="flex items-center justify-between gap-3 py-2">
-                  <span className="break-all text-sm">{id}</span>
-                  <Button asChild size="sm" variant="outline">
-                    <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(id)}`}>
-                      {t('Try', '试用')}
-                    </Link>
-                  </Button>
-                </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {callable.slice(0, showAllPublic ? undefined : 6).map((id) => (
+                <Button
+                  key={id}
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="h-auto max-w-full whitespace-normal py-1.5 font-normal"
+                >
+                  <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(id)}`}>
+                    <span className="break-all font-medium">{id}</span>
+                    <span className="text-muted-foreground">· {t('Try', '试用')}</span>
+                  </Link>
+                </Button>
               ))}
-              {callable.length > 4 && (
+              {callable.length > 6 && (
                 <Button variant="link" size="sm" onClick={() => setShowAllPublic(!showAllPublic)}>
                   {showAllPublic
                     ? t('Collapse', '收起')
@@ -341,11 +346,13 @@ export default function ModelDirectory() {
       )}
       {!loading && !discover && configured > 0 && (
         <div className="flex flex-wrap gap-1">
-          {(['all', 'ready', 'review', 'paused'] as const).map((which) => (
+          {(['all', 'ready', 'review', 'paused'] as const)
+            .filter((which) => which === 'all' || counts(which) > 0 || filter === which)
+            .map((which) => (
             <Button
               key={which}
               size="sm"
-              variant={filter === which ? 'secondary' : 'ghost'}
+              variant="outline"
               aria-pressed={filter === which}
               onClick={() => {
                 setFilter(which);
@@ -384,7 +391,7 @@ export default function ModelDirectory() {
               <p className="break-all text-muted-foreground">{t('Last reviewed · availability unconfirmed', '刚才查看的模型 · 暂时无法确认是否可用')} · {comparison.id}</p>}
           </div>
           <Button size="sm" variant="outline" disabled={loading || !!retryKey} onClick={() => void retryCatalog(connection.id)}>
-            {retryKey === connection.id ? t('Loading…','正在读取…') : t('Retry this source','重试此渠道')}
+            {retryKey === connection.id ? <><IconLoader2 size={14} className="animate-spin" aria-hidden="true" /><span>{t('Loading…','正在读取…')}</span></> : t('Retry this source','重试此渠道')}
           </Button>
         </div>
       )}
@@ -398,32 +405,34 @@ export default function ModelDirectory() {
         </p>
       )}
       {!loading && !interrupted && (discover ? !visible.length : !configured && !callable.length) && (
-        <div className="space-y-3 rounded-xl border p-6 text-sm">
-          <p>
-            {failed
-              ? t(
-                  'Retry failed connections or enter a model ID from the provider page.',
-                  '请重试读取失败的渠道，或进入供应商详情手动添加。',
-                )
-              : !data.length
+        <Empty className="min-h-40 bg-transparent py-10">
+          <EmptyHeader>
+            <EmptyDescription>
+              {failed
                 ? t(
-                    'Connect a provider with its API key to find models.',
-                    '先用 API Key 接入供应商，再查找模型。',
+                    'Retry failed connections or enter a model ID from the provider page.',
+                    '请重试读取失败的渠道，或进入供应商详情手动添加。',
                   )
-                : discover
+                : !data.length
                   ? t(
-                      'No match. You can enter the model ID from the provider page.',
-                      '未找到匹配项。可在供应商详情中手动填写模型 ID。',
+                      'Connect a provider with its API key to find models.',
+                      '先用 API 密钥接入供应商，再查找模型。',
                     )
-                  : t(
-                      'No configured match. Search connected providers to find new models.',
-                      '已添加的模型里没有匹配项。点击「比较已接入渠道」查询已接入的供应商。',
-                    )}
-          </p>
-          <Button asChild variant="outline">
+                  : discover
+                    ? t(
+                        'No match. Enter the model ID from the provider page.',
+                        '未找到匹配项，可在供应商详情中手动填写。',
+                      )
+                    : t(
+                        'No configured match. Compare connected providers to find new models.',
+                        '已添加模型中无匹配项，可点击「比较已接入渠道」查找。',
+                      )}
+            </EmptyDescription>
+          </EmptyHeader>
+          <Button asChild variant="outline" size="sm">
             <Link to="/admin/providers">{t('View providers', '查看供应商')}</Link>
           </Button>
-        </div>
+        </Empty>
       )}
       {compare && !!configured && retail === null && (
         <p role="alert" className="text-sm">{t('Could not check standard selling prices. Refresh to retry.', '暂时无法核对标准售价，请刷新重试。')}</p>

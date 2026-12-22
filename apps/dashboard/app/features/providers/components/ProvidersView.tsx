@@ -1407,39 +1407,72 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   {legacyAdapter ? uiT("This saved connection uses another Provider’s API format. Use the Provider preset to configure a new key.", "这条历史连接使用其他供应商的 API 格式，请通过当前供应商预设配置新密钥。") : uiT("API key not configured for this connection. Enter an API key to enable it.", "此连接尚未配置密钥，填写后即可启用。")}
                 </p>
               )}
-              {!needsKey && isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated) && (
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/8 px-3.5 py-2.5 text-sm"
-                  data-testid={`connection-isolated-notice-${connection.id}`}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-medium text-foreground">
-                      {isCoolingDown
-                        ? isCooldownAwaitingVerification
-                          ? uiT('Isolated after upstream failures; awaiting fresh verification.', '上游异常隔离中，待重新验证后恢复。')
-                          : uiT('Temporarily isolated due to upstream limit or cooldown.', '上游限流或冷却中，暂时隔离。')
-                        : uiT(`${effectiveIsolatedCount} model(s) affected by upstream errors.`, `${effectiveIsolatedCount} 个模型受上游异常影响。`)}
-                    </p>
-                    {isolatedModels.length > 0 && (
-                      <p className="font-mono text-xs text-muted-foreground break-all">
-                        {isolatedModels.slice(0, 6).map(r => r.upstream_model || r.model_alias).join(' · ')}
-                        {isolatedModels.length > 6 ? ` (+${isolatedModels.length - 6})` : ''}
-                      </p>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={event => {
-                      rateLimitTriggerRef.current = event.currentTarget;
-                      setRateLimitTarget(connection);
-                    }}
+              {!needsKey && ((isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated)) || pendingModels.length > 0 || (connection.enabled && otherDisabled > 0)) && (() => {
+                const hasIsolated = isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated);
+                const hasPending = pendingModels.length > 0 || (connection.enabled && otherDisabled > 0);
+                return (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg px-3 py-2 text-xs ${
+                      hasIsolated ? 'bg-amber-500/8' : 'bg-muted/45'
+                    }`}
+                    data-testid={hasIsolated ? `connection-isolated-notice-${connection.id}` : undefined}
                   >
-                    {uiT('Inspect', '查看原因')}
-                  </Button>
-                </div>
-              )}
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                      {hasIsolated && (
+                        <span className="font-medium text-foreground">
+                          {isCoolingDown
+                            ? isCooldownAwaitingVerification
+                              ? uiT('Awaiting verification', '异常隔离中，待验证恢复')
+                              : uiT('Cooling down', '上游冷却中')
+                            : uiT(`${effectiveIsolatedCount} isolated`, `${effectiveIsolatedCount} 个模型受上游异常影响`)}
+                          {isolatedModels.length > 0 && (
+                            <span className="ml-1.5 font-mono font-normal text-muted-foreground break-all">
+                              {isolatedModels.slice(0, 3).map(r => r.upstream_model || r.model_alias).join(' · ')}
+                              {isolatedModels.length > 3 ? ` (+${isolatedModels.length - 3})` : ''}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {hasIsolated && hasPending && <span className="text-muted-foreground" aria-hidden="true">·</span>}
+                      {hasPending && (
+                        <span className="text-muted-foreground">
+                          {pendingModels.length > 0 && (
+                            quotedCount
+                              ? uiT(`${pendingModels.length} pending (${quotedCount} priced)`, `${pendingModels.length} 个待核价或验证（${quotedCount} 个有报价）`)
+                              : uiT(`${pendingModels.length} pending`, `${pendingModels.length} 个待核价或验证`)
+                          )}
+                          {pendingModels.length > 0 && otherDisabled > 0 && ' · '}
+                          {otherDisabled > 0 && uiT(`${otherDisabled} disabled`, `${otherDisabled} 个已停用`)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {hasIsolated && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={event => {
+                            rateLimitTriggerRef.current = event.currentTarget;
+                            setRateLimitTarget(connection);
+                          }}
+                        >
+                          {uiT('Inspect', '查看原因')}
+                        </Button>
+                      )}
+                      {hasPending && (providerSlug || providerId) && (
+                        <Button asChild size="xs" variant="ghost">
+                          <Link
+                            to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
+                          >
+                            {uiT('View models', '查看')}
+                          </Link>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
               {!needsKey && pausedByRotation.length > 0 && (providerSlug || providerId) && (
                 <div className="space-y-2 rounded-lg bg-primary/6 px-3.5 py-2.5 text-sm">
                   <p className="font-medium">{uiT(
@@ -1458,28 +1491,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
-              {!needsKey && (pendingModels.length > 0 || (connection.enabled && otherDisabled > 0)) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 px-3.5 py-2 text-xs">
-                  <span className="text-muted-foreground">
-                    {pendingModels.length > 0 && (
-                      quotedCount
-                        ? uiT(`${pendingModels.length} pending (${quotedCount} priced)`, `${pendingModels.length} 个模型待处理（${quotedCount} 个已有报价）`)
-                        : uiT(`${pendingModels.length} pending pricing or verification`, `${pendingModels.length} 个模型待核价或验证`)
-                    )}
-                    {pendingModels.length > 0 && otherDisabled > 0 && ' · '}
-                    {otherDisabled > 0 && uiT(`${otherDisabled} disabled`, `${otherDisabled} 个已停用`)}
-                  </span>
-                  {(providerSlug || providerId) && (
-                    <Button asChild size="sm" variant="ghost">
-                      <Link
-                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
-                      >
-                        {uiT('View models', '查看')}
-                      </Link>
-                    </Button>
-                  )}
                 </div>
               )}
             </li>
