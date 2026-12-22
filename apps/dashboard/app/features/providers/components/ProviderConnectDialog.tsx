@@ -456,8 +456,8 @@ export default function ProviderConnectDialog({
                   onChange={event => setModelQuery(event.target.value)}
                   placeholder={t('Filter models…', '搜索模型…')} />
               )}
-              <div className="max-h-[26dvh] divide-y divide-border/60 overflow-y-auto overscroll-contain">
-                {matches.slice(0, 12).map(row => (
+              <div className="divide-y divide-border/60">
+                {matches.slice(0, 5).map(row => (
                   <div key={row.model_alias} className="flex items-center justify-between gap-2 py-2">
                     <div className="min-w-0 text-sm">
                       <p className="truncate">{row.upstream_model}</p>

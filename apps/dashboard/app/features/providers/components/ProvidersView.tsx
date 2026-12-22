@@ -1123,7 +1123,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               type="search"
               value={keyFilter}
               onChange={event => setKeyFilter(event.target.value)}
-              placeholder={uiT("Filter keys by label, K-01, or last 4 digits…", "按名称、编号（如 K-01）或尾号筛选密钥…")}
+              placeholder={uiT("Search name, label, or last 4", "搜索名称、编号或尾号")}
               aria-label={uiT("Filter Provider API keys", "筛选供应商 API 密钥")}
               className="w-full sm:w-72"
             />
@@ -1258,20 +1258,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <span>{uiT(providerAdapterApiLabels[connection.adapter])}</span>
                       <span className="font-mono break-all">{connection.api_base}</span>
                     </p>
-                    <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                      {connection.identity?.added_at && (
-                        <span>{uiF("Added {0}", [connection.identity.added_at.slice(0, 10)])}</span>
-                      )}
-                      {connection.identity?.last_rotated_at && (
-                        <span>{uiF("Last replaced {0}", [connection.identity.last_rotated_at.slice(0, 10)])}</span>
-                      )}
-                      {!connection.enabled && connection.identity?.paused_at && (
-                        <span>{uiF("Paused {0}", [connection.identity.paused_at.slice(0, 10)])}</span>
-                      )}
-                      {isReady && activePoolCount > 1 && (
-                        <span>{uiT(`${activePoolCount} keys share this endpoint`, `同地址共 ${activePoolCount} 把密钥，按模型分流`)}</span>
-                      )}
-                    </p>
+                    {((!connection.enabled && connection.identity?.paused_at) || connection.identity?.last_rotated_at || (isReady && activePoolCount > 1)) && (
+                      <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                        {connection.identity?.last_rotated_at && (
+                          <span>{uiF("Last replaced {0}", [connection.identity.last_rotated_at.slice(0, 10)])}</span>
+                        )}
+                        {!connection.enabled && connection.identity?.paused_at && (
+                          <span>{uiF("Paused {0}", [connection.identity.paused_at.slice(0, 10)])}</span>
+                        )}
+                        {isReady && activePoolCount > 1 && (
+                          <span>{uiT(`${activePoolCount} keys share this endpoint`, `同地址共 ${activePoolCount} 把密钥，按模型分流`)}</span>
+                        )}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -1332,17 +1331,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <Link to={scopedModelsHref}>{uiT("Models", "模型")}</Link>
                     </Button>
                   ) : null}
-                  {!legacyAdapter && !needsKey && !connection.rotation_pending && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={event => openRotateKeyDialog(connection, event.currentTarget)}
-                    >
-                      <span>{uiT("Replace key", "替换密钥")}</span>
-                    </Button>
-                  )}
                   {(!needsKey || connection.enabled) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -1354,6 +1342,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        {!legacyAdapter && !needsKey && !connection.rotation_pending && (
+                          <DropdownMenuItem onSelect={() => openRotateKeyDialog(connection, rateLimitTriggerRef.current)}>
+                            {uiT("Replace key", "替换密钥")}
+                          </DropdownMenuItem>
+                        )}
                         {!legacyAdapter && !needsKey && (
                           <DropdownMenuItem onSelect={() => openRenameKeyDialog(connection, rateLimitTriggerRef.current)}>
                             {uiT("Rename", "修改名称")}
@@ -1551,8 +1544,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={event => void submitReconnect(event)} className="space-y-4">
-              {budgetFields(busy)}
-          <div className="space-y-2">
+          <div className="grid gap-2">
             <Label htmlFor="reconnect-api-key">{uiT("Provider API key")}</Label>
             <Input
               id="reconnect-api-key"
@@ -1567,6 +1559,14 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             />
             <QwenTokenPlanKeyHint apiKey={reconnectApiKey} apiBase={reconnectingConnection?.api_base} integrationOrPresetId={resolvedBrand} />
           </div>
+          <details className="text-sm">
+            <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+              {uiT("Verification budget", "验证预算")}
+            </summary>
+            <div className="mt-2.5 border-t border-border/60 pt-2.5">
+              {budgetFields(busy)}
+            </div>
+          </details>
           {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={() => { setReconnectingConnection(null); setReconnectApiKey(''); }}>{uiT("Cancel")}</Button>

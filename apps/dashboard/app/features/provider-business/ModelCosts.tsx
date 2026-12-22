@@ -226,6 +226,7 @@ function EditCost({
   const referenceFee = String(comparable && baseline?.purchase_request_fee_nanos != null
     ? baseline.purchase_request_fee_nanos : currentFee);
   const [feeDraft, setFeeDraft] = useState(() => decimal(currentFee));
+  const [showRequestFee, setShowRequestFee] = useState(() => currentFee !== '0' || referenceFee !== '0');
   const editing = !!offer;
   const missing = m.pricing_details?.missing_meters ?? [];
   const currency = offer?.currency || platform;
@@ -795,15 +796,15 @@ function EditCost({
         {increased.length > 0 && <p role="status" className="text-sm font-medium text-amber-800 dark:text-amber-300">
           {t('Higher than current cost','高于当前成本')} · {increased.join(t(', ', '、'))}
         </p>}
-        {(mode === 'detail' || referenceFee !== '0' || exceptions.has('fee')) && (
-          <div className="space-y-2">
+        {(showRequestFee || referenceFee !== '0' || exceptions.has('fee')) ? (
+          <div className="space-y-2 border-t border-border/60 pt-3">
             <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
             {mode === 'detail' && (
               <Input id="cost-request-fee" inputMode="decimal" value={feeDraft} disabled={busy}
                 onChange={e => {keepException('fee'); setFeeDraft(e.target.value);}} />
             )}
             <p className="text-xs text-muted-foreground">
-              {mode === 'detail' ? t('Added once to token costs. Enter zero for token pricing only.', '每次请求收取一次，另计 Token 成本。只按 Token 收费时填 0。')
+              {mode === 'detail' ? t('Added once per request on top of tokens. Enter 0 if none.', '按次加收，无此费用填 0。')
                 : exceptions.has('fee') ? t('Manual fee per request','手动设置的请求费') : t('Discounted fee per request', '折后每次请求费用')}
               {fee != null && currency && (converting || mode === 'discount') && ` · ${money(fee.toString(),currency)}`}
             </p>
@@ -811,7 +812,11 @@ function EditCost({
               <p className="text-xs">{t('If the verification limit is insufficient, the price is saved for a separate check with your chosen cap.', '如验证额度不足，将保留报价，稍后可单独调整上限再验证。')}</p>
             )}
           </div>
-        )}
+        ) : mode === 'detail' ? (
+          <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs text-muted-foreground hover:text-foreground" disabled={busy} onClick={() => setShowRequestFee(true)}>
+            {t('+ Add per-request fee', '+ 添加按次固定费用')}
+          </Button>
+        ) : null}
         {!editing && !fixedSource && draft.length < 33 && (
           <Button
             variant="outline"
@@ -2459,38 +2464,31 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <DialogDescription className="break-words">{reviewRow?.model.short_label} · {resumeOffer.model_alias}</DialogDescription>
             </DialogHeader>
             {resumeOffer.rate_kind !== 'media' && (
-              <div className="space-y-2">
+              <div className="space-y-2 border-y border-border/60 py-3 text-sm tabular-nums">
                 {resumeOffer.purchase_request_fee_nanos && resumeOffer.purchase_request_fee_nanos !== '0' && (
                   <p>{t('Per request', '每次请求')} {money(resumeOffer.purchase_request_fee_nanos,resumeOffer.currency)}</p>
                 )}
                 {([resumeOffer, ...(resumeOffer.context_tiers ?? [])] as Rates[]).map((r) => (
-                  <div key={r.minimum_input_tokens ?? 'base'}>
-                    <p>
+                  <div key={r.minimum_input_tokens ?? 'base'} className="space-y-1">
+                    <p className="text-xs text-muted-foreground">
                       {r.minimum_input_tokens
                         ? t(
                             `From ${r.minimum_input_tokens} tokens`,
                             `输入达到 ${r.minimum_input_tokens} Token`,
                           )
-                        : t('Per million tokens', '每百万 Token')}{' '}
-                      · {resumeOffer.currency}
+                        : `${resumeOffer.currency} / ${t('1M tokens', '百万 Token')}`}
                     </p>
-                    {fields.map(
-                      (f, index) =>
-                        r[f] != null && (
-                          <p key={f}>
-                            {
-                              [
-                                t('Input', '输入'),
-                                t('Output', '输出'),
-                                t('Cache read', '缓存读取'),
-                                t('Cache write', '缓存写入'),
-                                t('Reasoning', '推理输出'),
-                              ][index]
-                            }{' '}
-                            · {decimal(r[f])}
-                          </p>
-                        ),
-                    )}
+                    <p className="font-medium text-foreground">
+                      {fields.flatMap((f, index) =>
+                        r[f] == null ? [] : [`${[
+                          t('Input', '输入'),
+                          t('Output', '输出'),
+                          t('Cache read', '缓存读取'),
+                          t('Cache write', '缓存写入'),
+                          t('Reasoning', '推理输出'),
+                        ][index]} ${decimal(r[f])}`]
+                      ).join(' · ')}
+                    </p>
                   </div>
                 ))}
               </div>

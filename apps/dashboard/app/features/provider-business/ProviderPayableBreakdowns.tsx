@@ -437,8 +437,8 @@ export default function ProviderPayableBreakdowns({
           <h2>{t('Cost per request', '每次请求的采购费用')}</h2>
           <p className="text-xs text-muted-foreground">
             {t(
-              'Check pending amounts against provider invoices. Unknown charges stay pending until confirmed.',
-              '待核金额请对照供应商账单确认。费用不明时保留待核状态，不按零元计算。',
+              'Check pending amounts against provider invoices.',
+              '待核金额请对照供应商账单确认。',
             )}
           </p>
         </div>
@@ -446,7 +446,8 @@ export default function ProviderPayableBreakdowns({
           <Button
             type="button"
             size="sm"
-            variant={!onlyPending ? 'secondary' : 'outline'}
+            variant="outline"
+            aria-pressed={!onlyPending}
             onClick={() => setOnlyPending(false)}
           >
             {t('All items', '全部记录')}
@@ -454,7 +455,8 @@ export default function ProviderPayableBreakdowns({
           <Button
             type="button"
             size="sm"
-            variant={onlyPending ? 'secondary' : 'outline'}
+            variant="outline"
+            aria-pressed={onlyPending}
             onClick={() => setOnlyPending(true)}
           >
             {t('Pending reconciliation', '仅待核对')}
@@ -494,8 +496,8 @@ export default function ProviderPayableBreakdowns({
             </EmptyTitle>
             <EmptyDescription>
               {t(
-                'Breakdowns are captured automatically when requests execute under pinned procurement agreements.',
-                '请求按锁定采购约定执行后，分项明细将自动记录在此处。',
+                'Recorded automatically after requests run.',
+                '请求执行后自动记录在此。',
               )}
             </EmptyDescription>
           </EmptyHeader>
@@ -639,13 +641,13 @@ export default function ProviderPayableBreakdowns({
             <DialogTitle>{t('Reconcile provider payable', '核对确认供应商应付')}</DialogTitle>
             <DialogDescription>
               {target
-                ? format(
-                    'Confirm the exact billed payable for {0} ({1}). This updates unified payables and financial reports with an audited trail.',
-                    [target.model_alias, target.currency],
+                ? t(
+                    `Confirm the billed payable for ${target.model_alias} (${target.currency}).`,
+                    `确认 ${target.model_alias}（${target.currency}）的实际账单应付金额。`,
                   )
                 : t(
-                    'Confirm the exact billed payable with an audited variance reason.',
-                    '核对并确认实际账单应付金额，系统将留存审计记录并同步报表与未付总额。',
+                    'Confirm the billed payable with an invoice reference.',
+                    '核对并确认实际账单应付金额。',
                   )}
             </DialogDescription>
           </DialogHeader>

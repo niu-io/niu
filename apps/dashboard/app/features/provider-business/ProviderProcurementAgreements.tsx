@@ -1257,7 +1257,7 @@ export default function ProviderProcurementAgreements({
                           {row.raw_expression || t('Structured contract', '结构化合同')}
                         </p>
                       )}
-                      {row.raw_expression && termsList.length > 0 && (
+                      {row.raw_expression && termsList.length > 0 && !/^(?:全局\s+[\d.]+%|[\d.]+%\s+of base rate|(?:输入|USD|CNY|EUR)\s+[\d.]+\s+.*(?:\/1M|\/ 1M))$/.test(row.raw_expression.trim()) && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('Source wording:', '约定原文：')} {row.raw_expression}
                         </p>
@@ -1335,10 +1335,19 @@ export default function ProviderProcurementAgreements({
           <DialogHeader>
             <DialogTitle>{expectedRevision == null ? t('Add agreement','新增采购约定') : t('Edit agreement', '修改采购约定')}</DialogTitle>
             <DialogDescription>
-              {t(
-                'Changes apply to provider cost only. Customer prices stay unchanged.',
-                '仅影响供应商采购成本，客户售价不变。',
-              )}
+              {(() => {
+                const targetConn = editorVendorId ? connectionsById.get(editorVendorId) : undefined;
+                const scopeHint =
+                  scopeKind === 'account'
+                    ? t('Account-wide', '全采购账户')
+                    : scopeKind === 'model' && modelAliasesText.trim()
+                      ? modelAliasesText.trim()
+                      : targetConn?.identity?.short_label || targetConn?.name || t('Selected key', '当前密钥');
+                return t(
+                  `${scopeHint} · Affects provider cost only. Selling prices stay unchanged.`,
+                  `${scopeHint} · 仅影响采购成本，客户售价不变。`,
+                );
+              })()}
             </DialogDescription>
           </DialogHeader>
 

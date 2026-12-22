@@ -1043,7 +1043,7 @@ function Administration({ token }: { token: string }) {
           {section === 'models' && (
             <div className="provider-admin-block space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
-                <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <Button asChild variant="ghost" size="sm">
                     <Link
                       to={`/admin/providers/${providerPathSegment(selectedBusiness ?? { id: selected })}`}
@@ -1052,33 +1052,40 @@ function Administration({ token }: { token: string }) {
                       <span>{uiT('Models and costs', '返回模型与成本')}</span>
                     </Link>
                   </Button>
-                  {pricingTab === 'media' && !internal && (
-                    <h2 className="text-base font-semibold">{uiT('Media pricing', '媒体定价')}</h2>
+                  {!internal && (
+                    <div className="flex items-center gap-1 border-l border-border/60 pl-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={pricingTab !== 'media'}
+                        onClick={() => setPricingTab('text')}
+                      >
+                        {uiT('Procurement agreements', '采购约定')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={pricingTab === 'media'}
+                        onClick={() => setPricingTab('media')}
+                      >
+                        {uiT('Media pricing', '媒体定价')}
+                      </Button>
+                    </div>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {pricingTab === 'media' && !internal ? (
-                    <>
-                      <Button type="button" variant="outline" size="sm" onClick={() => setPricingTab('text')}>
-                        {uiT('Procurement agreements', '采购约定')}
-                      </Button>
-                      <Button type="button" size="sm" onClick={() => setMediaRateModel(search.get('q') || '')}>
-                        <Plus size={15} aria-hidden="true" />
-                        <span>{uiT('Publish media prices', '发布媒体价格')}</span>
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Button variant="outline" size="sm" onClick={() => setPricingTab('media')}>
-                        {uiT('Media pricing', '媒体定价')}
-                      </Button>
-                      {search.get('q') && (
-                        <Button size="sm" onClick={() => open('offer', '', search.get('q') ?? '')}>
-                          {uiT('Review unit prices', '核对单价')}
-                        </Button>
-                      )}
-                    </>
-                  )}
+                    <Button type="button" size="sm" onClick={() => setMediaRateModel(search.get('q') || '')}>
+                      <Plus size={15} aria-hidden="true" />
+                      <span>{uiT('Publish media prices', '发布媒体价格')}</span>
+                    </Button>
+                  ) : search.get('q') ? (
+                    <Button size="sm" onClick={() => open('offer', '', search.get('q') ?? '')}>
+                      {uiT('Review unit prices', '核对单价')}
+                    </Button>
+                  ) : null}
                 </div>
               </div>
               {pricingTab === 'media' && !internal ? (
@@ -1463,16 +1470,29 @@ function Administration({ token }: { token: string }) {
                 <p className="text-sm text-muted-foreground">
                   {uiT('Prices in')} {currency || uiT('the platform currency (configure in Admin)')}.
                 </p>
-                <div className="grid gap-2">
-                  <Label htmlFor="supplier-input-rate">{uiT('Input payout per million tokens')}</Label>
-                  <Input
-                    id="supplier-input-rate"
-                    disabled={busy || offerLoad?.loading}
-                    required
-                    inputMode="decimal"
-                    value={inputRate}
-                    onChange={(event) => setInputRate(event.target.value)}
-                  />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="grid gap-2">
+                    <Label htmlFor="supplier-input-rate">{uiT('Input payout per million tokens')}</Label>
+                    <Input
+                      id="supplier-input-rate"
+                      disabled={busy || offerLoad?.loading}
+                      required
+                      inputMode="decimal"
+                      value={inputRate}
+                      onChange={(event) => setInputRate(event.target.value)}
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="supplier-output-rate">{uiT('Output payout per million tokens')}</Label>
+                    <Input
+                      id="supplier-output-rate"
+                      disabled={busy || offerLoad?.loading}
+                      required
+                      inputMode="decimal"
+                      value={outputRate}
+                      onChange={(event) => setOutputRate(event.target.value)}
+                    />
+                  </div>
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="supplier-cached-input-rate">
@@ -1486,32 +1506,21 @@ function Administration({ token }: { token: string }) {
                     value={cachedInputRate}
                     onChange={(event) => setCachedInputRate(event.target.value)}
                   />
-                  <p id="supplier-cached-input-help" className="text-sm text-muted-foreground">
-                    {uiT('Leave blank to use the input rate for cached tokens. Zero is a valid rate.')}
+                  <p id="supplier-cached-input-help" className="text-xs text-muted-foreground">
+                    {uiT('Blank uses the input rate; 0 is free.', '留空沿用输入单价；填 0 表示免费。')}
                   </p>
                 </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="supplier-output-rate">{uiT('Output payout per million tokens')}</Label>
-                  <Input
-                    id="supplier-output-rate"
-                    disabled={busy || offerLoad?.loading}
-                    required
-                    inputMode="decimal"
-                    value={outputRate}
-                    onChange={(event) => setOutputRate(event.target.value)}
-                  />
-                </div>
-                <p>
-                  {uiT('New rates apply to future requests. Existing earnings keep their original rates.')}
+                <p className="text-xs text-muted-foreground">
+                  {uiT('Applies to future requests only.', '仅对后续请求生效。')}
                 </p>
               </>
             )}
             {dialog === 'settlement' && (
               <>
-                <p>
+                <p className="text-xs text-muted-foreground">
                   {uiT(
-                    'This records an external payment that has already completed. It does not initiate a transfer. You can pay the full unpaid balance through the cutoff or enter a smaller split payment allocated FIFO.',
-                    '登记已完成的外部付款（不会发起转账）。可按截止日全额核销，也可填写实际分笔金额按时间先后核销且绝不超额。',
+                    'Logs a completed external payment (FIFO allocation, no transfer sent).',
+                    '仅登记已完成的外部付款（按时间先后核销，不会发起转账）。',
                   )}
                 </p>
                 {payableBalances.length === 0 ? (
@@ -1571,9 +1580,10 @@ function Administration({ token }: { token: string }) {
                         value={settlementCutoff}
                         onChange={(event) => setSettlementCutoff(event.target.value)}
                       />
-                      <p className="text-sm text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         {uiT(
-                          'Includes unpaid earnings created on or before this date, through the end of the day in your local time. Later earnings remain unpaid.',
+                          'Includes unpaid earnings through the end of this local date.',
+                          '包含该日期当天及之前的未付金额。',
                         )}
                       </p>
                     </div>
@@ -1687,10 +1697,10 @@ function Administration({ token }: { token: string }) {
                         onChange={(event) => setReference(event.target.value)}
                       />
                     </div>
-                    <p>
+                    <p className="text-xs text-muted-foreground">
                       {uiT(
-                        'Record the amount actually paid. A partial payment leaves the remainder unpaid. Retries use the same reference, currency and cutoff.',
-                        '按实际付款金额登记。部分付款后，余款仍列为未付。重试沿用相同的付款凭证、币种和截止日期。',
+                        'Partial payments leave the remainder unpaid.',
+                        '部分付款后余款仍列为未付。',
                       )}
                     </p>
                   </>

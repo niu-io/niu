@@ -310,7 +310,7 @@ export default function ProviderSettings() {
           <>
             <DialogHeader>
               <DialogTitle>{uiT('Edit profile', '编辑资料')}</DialogTitle>
-              <DialogDescription>{uiT("These details identify the provider. API endpoints and credentials are managed in API keys.")}</DialogDescription>
+              <DialogDescription>{uiT("Display details only; keys and endpoints are managed in Keys & health.", "仅修改展示资料，接口与密钥在「密钥与健康」中管理。")}</DialogDescription>
             </DialogHeader>
             <form onSubmit={event => void save(event)} className="space-y-5">
               <fieldset disabled={busy} className="space-y-5">
@@ -321,7 +321,7 @@ export default function ProviderSettings() {
                   <div className="min-w-0 flex-1 space-y-2">
                     <Label htmlFor="supplier-logo">{uiT("Logo URL")}</Label>
                     <Input id="supplier-logo" type="url" maxLength={2048} value={draft.logo_url} onChange={event => change('logo_url', event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="supplier-logo-help" />
-                    <p id="supplier-logo-help" className="text-xs text-muted-foreground">{uiT("Choose a preset or use a publicly accessible image URL. Leave it empty to use the default logo.")}{brokenLogo ? uiT("The image could not be loaded.") : ''}</p>
+                    <p id="supplier-logo-help" className="text-xs text-muted-foreground">{uiT("Preset or public image URL; blank for default.", "选择预设或填入公开图片地址，留空使用默认。")}{brokenLogo ? ` ${uiT("The image could not be loaded.")}` : ''}</p>
                   </div>
                 </div>
                 <DropdownMenu>
@@ -342,9 +342,9 @@ export default function ProviderSettings() {
                   <p className="text-sm font-medium text-destructive">{uiT(conflict ? conflictMessage : error)}</p>
                   {conflict && error && error !== conflictMessage && <p className="text-sm text-destructive">{uiT(error)}</p>}
                   {conflict && conflictLatest && conflictingFields.length > 0 && (
-                    <dl className="space-y-2 text-xs">
+                    <dl className="divide-y divide-border/60 border-y border-border/60 text-xs">
                       {conflictingFields.map(field => (
-                        <div key={field} className="grid gap-1 rounded border border-border/60 bg-background p-2">
+                        <div key={field} className="grid gap-1 py-2">
                           <dt className="font-medium text-foreground">
                             {field === 'name'
                               ? uiT('Name', '名称')
