@@ -72,7 +72,8 @@ impl Client {
             let Some(token) = self.config.token.as_deref() else {
                 return Err((
                     EXIT_LOCAL_ERROR,
-                    "missing API credential (set NIU_API_KEY, pass --api-key, or run niu-login)".into(),
+                    "missing API credential (set NIU_API_KEY, pass --api-key, or run niu-login)"
+                        .into(),
                 ));
             };
             req = req.bearer_auth(token);
@@ -85,12 +86,13 @@ impl Client {
             .await
             .map_err(|e| (EXIT_UNREACHABLE, format!("request failed: {e}")))?;
         let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| (EXIT_UNREACHABLE, format!("failed reading response body: {e}")))?;
-        let parsed = serde_json::from_str::<Value>(&text)
-            .unwrap_or_else(|_| Value::String(text));
+        let text = resp.text().await.map_err(|e| {
+            (
+                EXIT_UNREACHABLE,
+                format!("failed reading response body: {e}"),
+            )
+        })?;
+        let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::String(text));
         Ok(ApiResponse {
             status,
             body: parsed,

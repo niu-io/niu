@@ -40,7 +40,7 @@ const groups = [
   ]],
   ['Usage and billing', [
     ['Request logs and usage', 'Generation lookups, request history, exports, diagnostics, timing and captured usage reconciliation.', '(?:^/v1/generations?(?:/|$)|/(?:requests|metrics)(?:/|$))'],
-    ['Guardrails', 'Policy configuration, previews, history, key bindings and recorded denials.', '/guardrail'],
+    ['Guardrails', 'Policy configuration, previews, history, key bindings and recorded denials.', '(?:/guardrail|/(?:admin|workspaces/[^/]+)/filters(?:/|$))'],
     ['Financial reports', 'Financial summaries and Provider commercial positions. These are privileged reports, not customer account lifecycle APIs.', '^/api/v1/admin/finance/(?:summary|position)$'],
     ['Customer balances', 'Company currency balances, limits, reservations, credit, adjustments and transaction history. Amounts are customer-facing, not Provider costs.', '(?:^/(?:api/)?v1/credits$|^/api/v1/admin/customers(?:/availability|/[^/]+(?:/status)?)?$|^/api/v1/admin/workspaces/[^/]+/limits(?:/[^/]+)?$|/billing/(?:accounts|balance|transactions|entries|reservations|charge-reconciliation|funding)|/spending-limit)'],
     ['Customer payments', 'Top-up methods, checkout history, payment callbacks and payment gateway integrations. Checkout creation is not confirmation of funding.', '(?:/billing/(?:topups|payment-methods|bank)|^/payments/|^/api/v1/payments/readiness$|^/api/v1/admin/payments(?:/|$))'],

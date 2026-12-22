@@ -286,7 +286,12 @@ impl CooldownTable {
 
     /// Check whether `(scope, target)` may execute now.
     /// Lock-free on the fast path.
-    pub fn check_or_claim_probe(&self, scope: &str, target: Option<&str>, now_ms: u64) -> Admission {
+    pub fn check_or_claim_probe(
+        &self,
+        scope: &str,
+        target: Option<&str>,
+        now_ms: u64,
+    ) -> Admission {
         let map = self.holds.load();
         let Some(entry) = map.get(scope).and_then(|s| s.applicable(target)) else {
             return Admission::Allowed;
@@ -319,9 +324,8 @@ impl CooldownTable {
                 None => s.whole.as_ref(),
                 Some(t) => s.targets.get(t),
             }) {
-                let is_probe = probe_token.is_some_and(|t| {
-                    t != 0 && existing.probe_token.load(Relaxed) == t
-                });
+                let is_probe =
+                    probe_token.is_some_and(|t| t != 0 && existing.probe_token.load(Relaxed) == t);
                 if is_probe {
                     existing.failed_checks.fetch_add(1, Relaxed);
                     existing.rehold(now_ms, true, hint_ms, self.jitter);
@@ -413,11 +417,21 @@ mod tests {
     #[test]
     fn single_flight_probe_prevents_stampede_and_climbs_ladder() {
         let table = CooldownTable::new(false);
-        table.record_failure("vendor-a", Some("gpt-5"), FailureClass::RateLimited, None, None, 1_000);
+        table.record_failure(
+            "vendor-a",
+            Some("gpt-5"),
+            FailureClass::RateLimited,
+            None,
+            None,
+            1_000,
+        );
         // Active cooldown blocks callers.
         assert!(matches!(
             table.check_or_claim_probe("vendor-a", Some("gpt-5"), 2_000),
-            Admission::Blocked { probing: false, retry_after_ms: 29_000 }
+            Admission::Blocked {
+                probing: false,
+                retry_after_ms: 29_000
+            }
         ));
         // After 30 s, only the first caller wins the probe slot.
         let first = table.check_or_claim_probe("vendor-a", Some("gpt-5"), 31_000);
@@ -429,29 +443,54 @@ mod tests {
             Admission::Blocked { probing: true, .. }
         ));
         // Failed probe climbs from 30 s -> 60 s and frees the probe slot.
-        table.record_failure("vendor-a", Some("gpt-5"), FailureClass::RateLimited, None, Some(token), 31_100);
+        table.record_failure(
+            "vendor-a",
+            Some("gpt-5"),
+            FailureClass::RateLimited,
+            None,
+            Some(token),
+            31_100,
+        );
         assert!(matches!(
             table.check_or_claim_probe("vendor-a", Some("gpt-5"), 32_000),
             Admission::Blocked { probing: false, retry_after_ms } if retry_after_ms == 59_100
         ));
         // Successful probe clears hold.
         table.clear("vendor-a", Some("gpt-5"));
-        assert_eq!(table.check_or_claim_probe("vendor-a", Some("gpt-5"), 32_100), Admission::Allowed);
+        assert_eq!(
+            table.check_or_claim_probe("vendor-a", Some("gpt-5"), 32_100),
+            Admission::Allowed
+        );
     }
 
     #[test]
     fn explicit_retry_after_floor_and_whole_key_scope_apply() {
-        assert_eq!(compute_wait_ms(FailureClass::RateLimited, 0, Some(500), false), (MIN_HINT_MS, true));
-        assert_eq!(compute_wait_ms(FailureClass::ModelGone, 10, None, false), (30 * 60_000, false));
+        assert_eq!(
+            compute_wait_ms(FailureClass::RateLimited, 0, Some(500), false),
+            (MIN_HINT_MS, true)
+        );
+        assert_eq!(
+            compute_wait_ms(FailureClass::ModelGone, 10, None, false),
+            (30 * 60_000, false)
+        );
         let table = CooldownTable::new(false);
-        table.record_failure("vendor-b", Some("model-x"), FailureClass::Credential, None, None, 0);
+        table.record_failure(
+            "vendor-b",
+            Some("model-x"),
+            FailureClass::Credential,
+            None,
+            None,
+            0,
+        );
         // Credential refusal applies across every model on that key.
         assert!(matches!(
             table.check_or_claim_probe("vendor-b", Some("model-y"), 1_000),
             Admission::Blocked { .. }
         ));
         // Stale probe slot auto-releases after PROBE_TIMEOUT_MS.
-        let Admission::Probe { .. } = table.check_or_claim_probe("vendor-b", Some("model-y"), 30_000) else {
+        let Admission::Probe { .. } =
+            table.check_or_claim_probe("vendor-b", Some("model-y"), 30_000)
+        else {
             panic!("expected first probe");
         };
         assert!(matches!(
@@ -465,7 +504,10 @@ mod tests {
         for _ in 0..64 {
             let (w, hinted) = compute_wait_ms(FailureClass::Transient, 0, None, true);
             assert!(!hinted);
-            assert!((27_000..=33_000).contains(&w), "unexpected jittered wait {w}");
+            assert!(
+                (27_000..=33_000).contains(&w),
+                "unexpected jittered wait {w}"
+            );
         }
     }
 }

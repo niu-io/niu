@@ -100,8 +100,10 @@ impl StreamingRestorer {
 
             // 1. Complete placeholder match `[ENTITY-N]`.
             if rest.starts_with('[') {
-                if let Some((token, original)) =
-                    self.placeholders.iter().find(|(t, _)| rest.starts_with(t.as_str()))
+                if let Some((token, original)) = self
+                    .placeholders
+                    .iter()
+                    .find(|(t, _)| rest.starts_with(t.as_str()))
                 {
                     out.push_str(original);
                     self.prev_char = original.chars().next_back().or(self.prev_char);
@@ -235,9 +237,7 @@ fn numeric_prefix_state(text: &str, digits: &[char], eof: bool) -> NumState {
             }
             want.next();
             end = off + 1;
-        } else if !first && number_separator(c) && c != '+' {
-            continue;
-        } else if first && (c == '+' || c == '(') {
+        } else if (!first && number_separator(c) && c != '+') || (first && (c == '+' || c == '(')) {
             continue;
         } else {
             return NumState::NoMatch;
@@ -245,9 +245,7 @@ fn numeric_prefix_state(text: &str, digits: &[char], eof: bool) -> NumState {
         first = false;
     }
     if want.peek().is_some() {
-        if first && text.is_empty() {
-            NumState::NoMatch
-        } else if eof {
+        if (first && text.is_empty()) || eof {
             NumState::NoMatch
         } else {
             NumState::Incomplete

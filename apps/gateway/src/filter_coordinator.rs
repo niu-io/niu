@@ -87,6 +87,7 @@ struct ShadowDispatch {
 pub struct PreDispatchOutcome {
     pub body: Value,
     pub restore_map: BTreeMap<String, String>,
+    #[allow(dead_code)]
     pub observed_categories: Vec<String>,
     pub deny: Option<(String, String)>,
 }
@@ -224,11 +225,9 @@ impl RequestCoordinator {
                 if remaining.is_zero() {
                     continue;
                 }
-                let _ = tokio::time::timeout(
-                    remaining,
-                    job.observer.observe(job.event, &job.context),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(remaining, job.observer.observe(job.event, &job.context))
+                        .await;
             }
         });
         *guard = Some(tx.clone());
@@ -298,7 +297,11 @@ impl RequestCoordinator {
 
         if let Some(registry) = plugin_hooks {
             for hook in registry.filter_hooks() {
-                inline_hooks.push((hook.clone(), "plugin", hook.manifest().failure_mode == FailureMode::FailClosed));
+                inline_hooks.push((
+                    hook.clone(),
+                    "plugin",
+                    hook.manifest().failure_mode == FailureMode::FailClosed,
+                ));
             }
             for obs in registry.shadow_observers() {
                 if let (Ok(binding), Ok(ctx)) = (
@@ -333,7 +336,12 @@ impl RequestCoordinator {
         }
 
         // Consented external sidecars (requires explicit opt-in + exact SHA-256 fingerprint).
-        if let Some(bindings) = self.workspace_bindings.load().get(&scope.project_id).cloned() {
+        if let Some(bindings) = self
+            .workspace_bindings
+            .load()
+            .get(&scope.project_id)
+            .cloned()
+        {
             let sidecars = self.sidecars.load();
             for b in bindings {
                 if !b.consent_to_external_processing {
@@ -426,7 +434,8 @@ impl RequestCoordinator {
                 binding,
                 content: Some(original_for_check.clone()),
             };
-            let res = tokio::time::timeout(timeout, hook.evaluate_filter(input.clone(), &ctx)).await;
+            let res =
+                tokio::time::timeout(timeout, hook.evaluate_filter(input.clone(), &ctx)).await;
             let bound = match res {
                 Ok(Ok(b)) if validate_filter_decision(&input, &b, unix_ms()).is_ok() => b,
                 _ => {
@@ -540,6 +549,7 @@ impl RequestCoordinator {
     }
 
     /// Notify consented shadow observers after upstream response completion (non-blocking).
+    #[allow(clippy::too_many_arguments)]
     pub fn tap_post_response_shadow(
         &self,
         scope: niu_storage::TenantScope,
@@ -587,7 +597,12 @@ impl RequestCoordinator {
                 }
             }
         }
-        if let Some(bindings) = self.workspace_bindings.load().get(&scope.project_id).cloned() {
+        if let Some(bindings) = self
+            .workspace_bindings
+            .load()
+            .get(&scope.project_id)
+            .cloned()
+        {
             let sidecars = self.sidecars.load();
             for b in bindings {
                 if !b.consent_to_external_processing {
@@ -650,7 +665,10 @@ pub fn restore_json_value(value: &mut Value, restore_map: &BTreeMap<String, Stri
         }
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
-                if matches!(k.as_str(), "id" | "model" | "object" | "finish_reason" | "stop_reason" | "type" | "role") {
+                if matches!(
+                    k.as_str(),
+                    "id" | "model" | "object" | "finish_reason" | "stop_reason" | "type" | "role"
+                ) {
                     continue;
                 }
                 restore_json_value(v, restore_map);
@@ -670,7 +688,12 @@ pub fn wrap_sse_body_with_restorer(body: Body, restore_map: BTreeMap<String, Str
     }
     let stream = body.into_data_stream();
     let transformed = futures_util::stream::unfold(
-        (stream, StreamingRestorer::new(&restore_map), String::new(), false),
+        (
+            stream,
+            StreamingRestorer::new(&restore_map),
+            String::new(),
+            false,
+        ),
         |(mut stream, mut restorer, mut line_buf, done)| async move {
             if done {
                 return None;
@@ -686,11 +709,19 @@ pub fn wrap_sse_body_with_restorer(body: Body, restore_map: BTreeMap<String, Str
                             out.push_str(&rewrite_sse_line(&line, &mut restorer, false));
                         }
                         if !out.is_empty() {
-                            return Some((Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(out)), (stream, restorer, line_buf, false)));
+                            return Some((
+                                Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(
+                                    out,
+                                )),
+                                (stream, restorer, line_buf, false),
+                            ));
                         }
                     }
                     Some(Err(err)) => {
-                        return Some((Err(std::io::Error::other(err.to_string())), (stream, restorer, line_buf, true)));
+                        return Some((
+                            Err(std::io::Error::other(err.to_string())),
+                            (stream, restorer, line_buf, true),
+                        ));
                     }
                     None => {
                         let mut out = String::new();
@@ -707,7 +738,10 @@ pub fn wrap_sse_body_with_restorer(body: Body, restore_map: BTreeMap<String, Str
                         if out.is_empty() {
                             return None;
                         }
-                        return Some((Ok(axum::body::Bytes::from(out)), (stream, restorer, line_buf, true)));
+                        return Some((
+                            Ok(axum::body::Bytes::from(out)),
+                            (stream, restorer, line_buf, true),
+                        ));
                     }
                 }
             }
@@ -738,7 +772,11 @@ fn rewrite_sse_line(line: &str, restorer: &mut StreamingRestorer, eof: bool) -> 
     // OpenAI Chat: choices[i].delta.content
     if let Some(choices) = json.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
-            if let Some(content) = choice.pointer("/delta/content").and_then(Value::as_str).map(str::to_owned) {
+            if let Some(content) = choice
+                .pointer("/delta/content")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
                 let mut next = restorer.push(&content);
                 if eof {
                     next.push_str(&restorer.finish());
@@ -751,7 +789,11 @@ fn rewrite_sse_line(line: &str, restorer: &mut StreamingRestorer, eof: bool) -> 
         }
     }
     // Anthropic Messages: delta.text
-    if let Some(text) = json.pointer("/delta/text").and_then(Value::as_str).map(str::to_owned) {
+    if let Some(text) = json
+        .pointer("/delta/text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
         let mut next = restorer.push(&text);
         if eof {
             next.push_str(&restorer.finish());
@@ -905,7 +947,8 @@ mod tests {
             )),
             Ok(axum::body::Bytes::from("data: [DONE]\n\n")),
         ];
-        let body = wrap_sse_body_with_restorer(Body::from_stream(futures_util::stream::iter(chunks)), map);
+        let body =
+            wrap_sse_body_with_restorer(Body::from_stream(futures_util::stream::iter(chunks)), map);
         let collected = axum::body::to_bytes(body, 65_536).await.unwrap();
         let text = String::from_utf8(collected.to_vec()).unwrap();
         assert!(text.contains("sk-live-secret123!"));
@@ -925,7 +968,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(5)).await;
         task.abort();
         // Background guarded drop completes settlement work despite caller abort.
-        assert_eq!(tokio::time::timeout(Duration::from_secs(1), rx).await, Ok(Ok(true)));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), rx).await,
+            Ok(Ok(true))
+        );
     }
 
     #[tokio::test]
@@ -952,7 +998,11 @@ mod tests {
             .await;
         assert!(outcome.deny.is_none());
         assert_eq!(outcome.body, body);
-        assert!(outcome.observed_categories.contains(&"secret:aws-access-token".to_owned()));
+        assert!(
+            outcome
+                .observed_categories
+                .contains(&"secret:aws-access-token".to_owned())
+        );
         assert!(!coord.recent_observations(None).is_empty());
     }
 
@@ -1061,7 +1111,10 @@ mod tests {
             calls: calls.clone(),
             delay_ms: 0,
         });
-        coord.set_sidecars(HashMap::from([("stub-sidecar".into(), sidecar as Arc<dyn ExternalSidecar>)]));
+        coord.set_sidecars(HashMap::from([(
+            "stub-sidecar".into(),
+            sidecar as Arc<dyn ExternalSidecar>,
+        )]));
         // Stale fingerprint must never dispatch.
         coord.set_workspace_bindings(
             ws,
@@ -1074,7 +1127,10 @@ mod tests {
         );
         let _ = coord
             .pre_dispatch(
-                niu_storage::TenantScope { organization_id: Uuid::new_v4(), project_id: ws },
+                niu_storage::TenantScope {
+                    organization_id: Uuid::new_v4(),
+                    project_id: ws,
+                },
                 Uuid::new_v4(),
                 Uuid::new_v4(),
                 niu_guardrails::input::Protocol::Chat,
@@ -1097,7 +1153,10 @@ mod tests {
         );
         let _ = coord
             .pre_dispatch(
-                niu_storage::TenantScope { organization_id: Uuid::new_v4(), project_id: ws },
+                niu_storage::TenantScope {
+                    organization_id: Uuid::new_v4(),
+                    project_id: ws,
+                },
                 Uuid::new_v4(),
                 Uuid::new_v4(),
                 niu_guardrails::input::Protocol::Chat,
@@ -1121,7 +1180,10 @@ mod tests {
             calls: calls.clone(),
             delay_ms: 800,
         });
-        coord.set_sidecars(HashMap::from([("stub-sidecar".into(), sidecar as Arc<dyn ExternalSidecar>)]));
+        coord.set_sidecars(HashMap::from([(
+            "stub-sidecar".into(),
+            sidecar as Arc<dyn ExternalSidecar>,
+        )]));
         coord.set_workspace_bindings(
             ws,
             vec![WorkspaceFilterBinding {
@@ -1134,7 +1196,10 @@ mod tests {
         let t0 = Instant::now();
         let outcome = coord
             .pre_dispatch(
-                niu_storage::TenantScope { organization_id: Uuid::new_v4(), project_id: ws },
+                niu_storage::TenantScope {
+                    organization_id: Uuid::new_v4(),
+                    project_id: ws,
+                },
                 Uuid::new_v4(),
                 Uuid::new_v4(),
                 niu_guardrails::input::Protocol::Messages,

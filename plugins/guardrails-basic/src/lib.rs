@@ -11,9 +11,9 @@ use niu_guardrails::basic::{BasicConfig, BasicMode, evaluate_text};
 use niu_guardrails::redact::{Placeholders, RedactionMode, RedactionStrategy, SpanFinding};
 use niu_guardrails::secrets;
 use niu_plugin_api::{
-    BoundFilterDecision, ExtensionCapability, ExtensionContext, ExtensionFuture,
-    ExtensionManifest, FailureMode, FilterDecision, FilterHook, FilterInput, NiuExtension,
-    PLUGIN_API_VERSION, RedactEdit, ShadowEvent, ShadowObserver, StreamUse,
+    BoundFilterDecision, ExtensionCapability, ExtensionContext, ExtensionFuture, ExtensionManifest,
+    FailureMode, FilterDecision, FilterHook, FilterInput, NiuExtension, PLUGIN_API_VERSION,
+    RedactEdit, ShadowEvent, ShadowObserver, StreamUse,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -59,7 +59,11 @@ impl BasicGuardrailsPlugin {
 
     /// Collect textual leaves from supported message/instruction fields without
     /// rejecting tools, extended thinking signatures, or multimodal media parts.
-    fn collect_text_leaves<'a>(value: &'a Value, pointer: String, out: &mut Vec<(String, &'a str)>) {
+    fn collect_text_leaves<'a>(
+        value: &'a Value,
+        pointer: String,
+        out: &mut Vec<(String, &'a str)>,
+    ) {
         match value {
             Value::String(s) => {
                 if !s.is_empty() {
@@ -326,7 +330,10 @@ mod tests {
             content: Some(content),
         };
         let plugin = BasicGuardrailsPlugin::default();
-        let bound = plugin.evaluate_filter(input.clone(), &test_ctx()).await.unwrap();
+        let bound = plugin
+            .evaluate_filter(input.clone(), &test_ctx())
+            .await
+            .unwrap();
         assert!(validate_filter_decision(&input, &bound, 50).is_ok());
         assert!(matches!(
             bound.decision,

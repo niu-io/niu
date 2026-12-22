@@ -258,8 +258,12 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                         super::chat::execute_chat_attempt(&state_bg, &principal_bg, req_bg).await
                     }
                     crate::guardrails::input::Protocol::Responses => {
-                        super::responses::execute_responses_attempt(&state_bg, &principal_bg, req_bg)
-                            .await
+                        super::responses::execute_responses_attempt(
+                            &state_bg,
+                            &principal_bg,
+                            req_bg,
+                        )
+                        .await
                     }
                     crate::guardrails::input::Protocol::Messages => {
                         super::messages::execute_messages_attempt(&state_bg, &principal_bg, req_bg)
@@ -282,10 +286,15 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                         let mut resp = finalize_response(&state_bg, dispatch, provider_res).await;
                         if !restore_bg.is_empty() && resp.status().is_success() {
                             let (mut parts, resp_body) = resp.into_parts();
-                            if let Ok(bytes) = axum::body::to_bytes(resp_body, 16 * 1024 * 1024).await {
+                            if let Ok(bytes) =
+                                axum::body::to_bytes(resp_body, 16 * 1024 * 1024).await
+                            {
                                 let final_bytes = match serde_json::from_slice::<Value>(&bytes) {
                                     Ok(mut json_val) => {
-                                        crate::filter_coordinator::restore_json_value(&mut json_val, &restore_bg);
+                                        crate::filter_coordinator::restore_json_value(
+                                            &mut json_val,
+                                            &restore_bg,
+                                        );
                                         serde_json::to_vec(&json_val)
                                             .map(axum::body::Bytes::from)
                                             .unwrap_or(bytes)
@@ -293,7 +302,10 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                                     Err(_) => bytes,
                                 };
                                 parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                                resp = Response::from_parts(parts, axum::body::Body::from(final_bytes));
+                                resp = Response::from_parts(
+                                    parts,
+                                    axum::body::Body::from(final_bytes),
+                                );
                             } else {
                                 resp = Response::from_parts(parts, axum::body::Body::empty());
                             }

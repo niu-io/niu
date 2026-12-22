@@ -50,7 +50,12 @@ pub fn parse_question(spec: &str) -> Result<Value, String> {
                     "choice question '{name}' requires options: choice:{name}:instructions:a,b,c"
                 ));
             }
-            q["choices"] = json!(options.iter().map(|o| json!({ "value": o })).collect::<Vec<_>>());
+            q["choices"] = json!(
+                options
+                    .iter()
+                    .map(|o| json!({ "value": o }))
+                    .collect::<Vec<_>>()
+            );
         }
         "score" => {
             if options.len() < 2 {
@@ -58,7 +63,12 @@ pub fn parse_question(spec: &str) -> Result<Value, String> {
                     "score question '{name}' requires at least 2 levels: score:{name}:instructions:low,mid,high"
                 ));
             }
-            q["levels"] = json!(options.iter().map(|o| json!({ "label": o })).collect::<Vec<_>>());
+            q["levels"] = json!(
+                options
+                    .iter()
+                    .map(|o| json!({ "label": o }))
+                    .collect::<Vec<_>>()
+            );
         }
         _ => {}
     }
@@ -105,7 +115,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(body["questions"][0]["type"], "predicate");
-        assert_eq!(body["questions"][1]["instructions"], "Rule: over 500 requires review");
+        assert_eq!(
+            body["questions"][1]["instructions"],
+            "Rule: over 500 requires review"
+        );
         assert_eq!(body["questions"][1]["choices"][2]["value"], "deny");
         assert_eq!(body["questions"][2]["levels"][1]["label"], "mid");
         assert_eq!(body["questions"][3]["type"], "span");

@@ -444,7 +444,9 @@ pub fn scan(text: &str) -> Vec<SecretMatch> {
             });
         }
     }
-    matches.sort_by(|a, b| (a.start, std::cmp::Reverse(a.end)).cmp(&(b.start, std::cmp::Reverse(b.end))));
+    matches.sort_by(|a, b| {
+        (a.start, std::cmp::Reverse(a.end)).cmp(&(b.start, std::cmp::Reverse(b.end)))
+    });
     matches
 }
 
@@ -487,8 +489,17 @@ mod tests {
         assert!(ids.contains(&"aws-access-token"));
         assert!(ids.contains(&"github-pat"));
         // Low-entropy repeated 'A' placeholder is filtered out by Shannon entropy.
-        assert_eq!(found.iter().filter(|m| m.rule_id == "aws-access-token").count(), 1);
-        let aws_hit = found.iter().find(|m| m.rule_id == "aws-access-token").unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .filter(|m| m.rule_id == "aws-access-token")
+                .count(),
+            1
+        );
+        let aws_hit = found
+            .iter()
+            .find(|m| m.rule_id == "aws-access-token")
+            .unwrap();
         assert_eq!(&text[aws_hit.start..aws_hit.end], aws_key);
     }
 

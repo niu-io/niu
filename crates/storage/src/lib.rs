@@ -7,11 +7,11 @@ mod connection_incidents;
 mod evaluation_runs;
 mod evaluation_summary;
 mod external_filters;
-pub use external_filters::{
-    ExternalFilterRecord, WorkspaceBasicModeRecord, WorkspaceFilterBindingRecord,
-};
 pub use evaluation_runs::{
     EvaluationEvaluator, EvaluationResult, EvaluationRunSubmission, EvaluationVerdict,
+};
+pub use external_filters::{
+    ExternalFilterRecord, WorkspaceBasicModeRecord, WorkspaceFilterBindingRecord,
 };
 mod workspace_evaluations;
 pub use workspace_evaluations::{

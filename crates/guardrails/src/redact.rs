@@ -273,9 +273,7 @@ pub(crate) fn match_digits(text: &str, start: usize, digits: &[char]) -> Option<
             }
             want.next();
             end = start + off + 1;
-        } else if !first && number_separator(c) && c != '+' {
-            continue;
-        } else if first && (c == '+' || c == '(') {
+        } else if (!first && number_separator(c) && c != '+') || (first && (c == '+' || c == '(')) {
             continue;
         } else {
             return None;
@@ -352,8 +350,14 @@ mod tests {
 
     #[test]
     fn strategies_overlap_resolution_and_digit_reshaping() {
-        assert_eq!(format_replacement("EMAIL", "a@b.co", RedactionStrategy::Mask), "[EMAIL:******]");
-        assert_eq!(format_replacement("EMAIL", "a@b.co", RedactionStrategy::Hash).len(), "[EMAIL:]".len() + 16);
+        assert_eq!(
+            format_replacement("EMAIL", "a@b.co", RedactionStrategy::Mask),
+            "[EMAIL:******]"
+        );
+        assert_eq!(
+            format_replacement("EMAIL", "a@b.co", RedactionStrategy::Hash).len(),
+            "[EMAIL:]".len() + 16
+        );
 
         let resolved = resolve_overlaps(vec![
             finding(0, 5, "A", RedactionMode::Runtime),
@@ -361,7 +365,13 @@ mod tests {
             finding(8, 12, "C", RedactionMode::Runtime),
             finding(12, 14, "D", RedactionMode::Runtime),
         ]);
-        assert_eq!(resolved.iter().map(|f| f.entity_type.as_str()).collect::<Vec<_>>(), vec!["B", "D"]);
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|f| f.entity_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["B", "D"]
+        );
 
         let mut map = BTreeMap::new();
         map.insert("202-555-0143".into(), "415-555-2671".into());

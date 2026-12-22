@@ -2490,6 +2490,1191 @@ HTTP 404: Incident unavailable
 
 HTTP 503: Evidence unavailable
 
+## List external guardrail sidecars, built-in mode, and runtime metrics
+
+`GET /api/v1/admin/filters`
+
+Requires installation-level administrator authority. Returns the active default mode for niu-guardrails-basic, bounded in-memory filter/shadow runtime metrics, and configured external sidecars with circuit-breaker snapshots. Never returns raw sidecar bearer tokens (only api_key_env variable names).
+
+Implementation: `implemented`. Operation: `listAdminExternalFilters`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: External sidecars, default basic mode, and runtime metrics
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basic_default_mode",
+        "metrics",
+        "filters"
+      ],
+      "properties": {
+        "basic_default_mode": {
+          "type": "string",
+          "enum": [
+            "observe",
+            "redact_restore",
+            "redact",
+            "block"
+          ]
+        },
+        "metrics": {
+          "type": "object",
+          "required": [
+            "observed_events",
+            "shadow_dropped",
+            "filter_denials",
+            "filter_redactions",
+            "active_sidecars",
+            "basic_default_mode"
+          ],
+          "properties": {
+            "observed_events": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "shadow_dropped": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "filter_denials": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "filter_redactions": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "active_sidecars": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "basic_default_mode": {
+              "type": "string",
+              "enum": [
+                "observe",
+                "redact_restore",
+                "redact",
+                "block"
+              ]
+            }
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "display_name",
+              "provider_kind",
+              "endpoint",
+              "api_key_env",
+              "default_mode",
+              "failure_mode",
+              "enabled",
+              "timeout_ms",
+              "max_concurrency",
+              "max_request_bytes",
+              "max_response_bytes",
+              "configuration_fingerprint",
+              "circuit_status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "provider_kind": {
+                "type": "string",
+                "enum": [
+                  "openguardrails",
+                  "http_evaluate"
+                ]
+              },
+              "endpoint": {
+                "type": "string",
+                "format": "uri"
+              },
+              "api_key_env": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "default_mode": {
+                "type": "string",
+                "enum": [
+                  "shadow",
+                  "filter"
+                ]
+              },
+              "failure_mode": {
+                "type": "string",
+                "enum": [
+                  "fail_open",
+                  "fail_closed"
+                ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "timeout_ms": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 30000
+              },
+              "max_concurrency": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 128
+              },
+              "max_request_bytes": {
+                "type": "integer",
+                "minimum": 1024,
+                "maximum": 4194304
+              },
+              "max_response_bytes": {
+                "type": "integer",
+                "minimum": 1024,
+                "maximum": 4194304
+              },
+              "configuration_fingerprint": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "circuit_status": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "closed",
+                      "half_open",
+                      "open"
+                    ]
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "errors": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "circuit_open_skips": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Installation administrator authority required
+
+HTTP 503: Storage temporarily unavailable
+
+## Create or update an operator-configured external sidecar
+
+`POST /api/v1/admin/filters`
+
+Requires installation-level administrator authority. Validates the identifier, provider kind, SSRF-hardened endpoint (https or loopback http without userinfo, query, or fragment), bounds, and optional api_key_env variable name. Computes a deterministic SHA-256 configuration_fingerprint and reloads the runtime coordinator. Body limit is 16 KiB.
+
+Implementation: `implemented`. Operation: `upsertAdminExternalFilter`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "display_name",
+    "provider_kind",
+    "endpoint"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "provider_kind": {
+      "type": "string",
+      "enum": [
+        "openguardrails",
+        "http_evaluate"
+      ]
+    },
+    "endpoint": {
+      "type": "string",
+      "format": "uri"
+    },
+    "api_key_env": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_]+$"
+    },
+    "default_mode": {
+      "type": "string",
+      "enum": [
+        "shadow",
+        "filter"
+      ],
+      "default": "shadow"
+    },
+    "failure_mode": {
+      "type": "string",
+      "enum": [
+        "fail_open",
+        "fail_closed"
+      ],
+      "default": "fail_open"
+    },
+    "enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 30000,
+      "default": 250
+    },
+    "max_concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 128,
+      "default": 16
+    },
+    "max_request_bytes": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 4194304,
+      "default": 262144
+    },
+    "max_response_bytes": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 4194304,
+      "default": 262144
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: External sidecar saved and runtime reloaded
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "id",
+        "display_name",
+        "provider_kind",
+        "endpoint",
+        "api_key_env",
+        "default_mode",
+        "failure_mode",
+        "enabled",
+        "timeout_ms",
+        "max_concurrency",
+        "max_request_bytes",
+        "max_response_bytes",
+        "configuration_fingerprint"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "provider_kind": {
+          "type": "string",
+          "enum": [
+            "openguardrails",
+            "http_evaluate"
+          ]
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "api_key_env": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_mode": {
+          "type": "string",
+          "enum": [
+            "shadow",
+            "filter"
+          ]
+        },
+        "failure_mode": {
+          "type": "string",
+          "enum": [
+            "fail_open",
+            "fail_closed"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 30000
+        },
+        "max_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        },
+        "max_request_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 4194304
+        },
+        "max_response_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 4194304
+        },
+        "configuration_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid filter identifier, endpoint URL, provider kind, mode, limits, or api_key_env
+
+HTTP 401: Authentication required
+
+HTTP 403: Installation administrator authority required
+
+HTTP 503: Storage temporarily unavailable
+
+## Delete an external guardrail sidecar
+
+`DELETE /api/v1/admin/filters/{filter}`
+
+Requires installation-level administrator authority. Removes the sidecar definition from storage and reloads the runtime coordinator. Returns 404 when the sidecar does not exist.
+
+Implementation: `implemented`. Operation: `deleteAdminExternalFilter`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`filter` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+}
+```
+
+### Responses
+
+HTTP 200: External sidecar deleted
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deleted",
+        "id"
+      ],
+      "properties": {
+        "deleted": {
+          "type": "boolean",
+          "const": true
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Installation administrator authority required
+
+HTTP 404: External sidecar not found
+
+HTTP 503: Storage temporarily unavailable
+
+## Set installation default mode for niu-guardrails-basic
+
+`PUT /api/v1/admin/filters/basic`
+
+Requires installation-level administrator authority. Updates the installation default mode used by the built-in niu-guardrails-basic plugin when a workspace has not configured an explicit override. Body limit is 4 KiB.
+
+Implementation: `implemented`. Operation: `setAdminBasicGuardrailsMode`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mode"
+  ],
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "observe",
+        "redact_restore",
+        "redact",
+        "block"
+      ]
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Installation default basic guardrails mode updated
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "observe",
+            "redact_restore",
+            "redact",
+            "block"
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid mode payload
+
+HTTP 401: Authentication required
+
+HTTP 403: Installation administrator authority required
+
+## Read recent content-free filter and shadow observation metadata
+
+`GET /api/v1/admin/filters/observations`
+
+Requires installation-level administrator authority. Returns up to the 100 most recent content-free observation metadata records from the in-memory ring buffer. Never includes raw prompts, completions, secrets, or restore maps.
+
+Implementation: `implemented`. Operation: `listAdminFilterObservations`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Recent content-free observation metadata
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "timestamp_unix_ms",
+          "workspace_id",
+          "operation_id",
+          "plugin_id",
+          "stage",
+          "decision",
+          "reason_code",
+          "dropped_prior_count"
+        ],
+        "properties": {
+          "timestamp_unix_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dropped_prior_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Installation administrator authority required
+
+## List built-in mode and consented external sidecars for a workspace
+
+`GET /api/v1/workspaces/{workspace}/filters`
+
+Requires workspace read access. Returns the workspace's effective niu-guardrails-basic mode and enabled external sidecars with consent status and whether the stored configuration_fingerprint matches the current sidecar revision.
+
+Implementation: `implemented`. Operation: `listWorkspaceFilters`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+Workspace UUID or readable slug.
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Workspace basic mode and external sidecar bindings
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basic_mode",
+        "filters"
+      ],
+      "properties": {
+        "basic_mode": {
+          "type": "string",
+          "enum": [
+            "observe",
+            "redact_restore",
+            "redact",
+            "block"
+          ]
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "display_name",
+              "provider_kind",
+              "default_mode",
+              "configuration_fingerprint",
+              "enabled",
+              "mode",
+              "consent_to_external_processing",
+              "stale_fingerprint"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "provider_kind": {
+                "type": "string",
+                "enum": [
+                  "openguardrails",
+                  "http_evaluate"
+                ]
+              },
+              "default_mode": {
+                "type": "string",
+                "enum": [
+                  "shadow",
+                  "filter"
+                ]
+              },
+              "configuration_fingerprint": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "shadow",
+                  "filter"
+                ]
+              },
+              "consent_to_external_processing": {
+                "type": "boolean"
+              },
+              "stale_fingerprint": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Workspace read access required
+
+HTTP 404: Workspace not found
+
+HTTP 503: Storage temporarily unavailable
+
+## Override niu-guardrails-basic mode for a workspace
+
+`PUT /api/v1/workspaces/{workspace}/filters/basic`
+
+Requires workspace write access. Persists the workspace's niu-guardrails-basic mode override and updates the lock-free runtime coordinator immediately. Body limit is 4 KiB.
+
+Implementation: `implemented`. Operation: `setWorkspaceBasicGuardrailsMode`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+Workspace UUID or readable slug.
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mode"
+  ],
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "observe",
+        "redact_restore",
+        "redact",
+        "block"
+      ]
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Workspace basic guardrails mode updated
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basic_mode"
+      ],
+      "properties": {
+        "basic_mode": {
+          "type": "string",
+          "enum": [
+            "observe",
+            "redact_restore",
+            "redact",
+            "block"
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid mode payload
+
+HTTP 401: Authentication required
+
+HTTP 403: Workspace write access required
+
+HTTP 404: Workspace not found
+
+HTTP 503: Storage temporarily unavailable
+
+## Opt a workspace into an external sidecar with explicit consent and SHA-256 fingerprint
+
+`PUT /api/v1/workspaces/{workspace}/filters/{filter}`
+
+Requires workspace write access. Enforces explicit external processing consent (consent_to_external_processing must be true) and rejects disabled sidecars or stale/mismatched configuration_fingerprint values. Persists the binding and reloads the runtime coordinator. Body limit is 4 KiB.
+
+Implementation: `implemented`. Operation: `bindWorkspaceExternalFilter`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+Workspace UUID or readable slug.
+
+```json
+{
+  "type": "string"
+}
+```
+
+`filter` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mode",
+    "configuration_fingerprint",
+    "consent_to_external_processing"
+  ],
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "shadow",
+        "filter"
+      ]
+    },
+    "configuration_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "consent_to_external_processing": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Workspace external sidecar binding saved
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "organization_id",
+        "project_id",
+        "filter_id",
+        "mode",
+        "configuration_fingerprint",
+        "consent_to_external_processing",
+        "consented_by"
+      ],
+      "properties": {
+        "organization_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "filter_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "shadow",
+            "filter"
+          ]
+        },
+        "configuration_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "consent_to_external_processing": {
+          "type": "boolean"
+        },
+        "consented_by": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Missing explicit consent, disabled sidecar, or mismatched configuration fingerprint
+
+HTTP 401: Authentication required
+
+HTTP 403: Workspace write access required
+
+HTTP 404: Workspace or external sidecar not found
+
+HTTP 503: Storage temporarily unavailable
+
+## Remove a workspace's opt-in binding to an external sidecar
+
+`DELETE /api/v1/workspaces/{workspace}/filters/{filter}`
+
+Requires workspace write access. Deletes the workspace's opt-in binding for the given external sidecar (idempotent) and updates the lock-free runtime coordinator immediately.
+
+Implementation: `implemented`. Operation: `unbindWorkspaceExternalFilter`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+Workspace UUID or readable slug.
+
+```json
+{
+  "type": "string"
+}
+```
+
+`filter` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+}
+```
+
+### Responses
+
+HTTP 200: Workspace external sidecar binding removed
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deleted",
+        "id"
+      ],
+      "properties": {
+        "deleted": {
+          "type": "boolean",
+          "const": true
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Authentication required
+
+HTTP 403: Workspace write access required
+
+HTTP 404: Workspace not found
+
+HTTP 503: Storage temporarily unavailable
+
 ## Read latest 100 workspace preparation refusals
 
 `GET /api/v1/workspaces/{workspace}/guardrails/denials`

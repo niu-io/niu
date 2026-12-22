@@ -69,6 +69,7 @@ impl Config {
         format!("{:x}", Sha256::digest(bytes))
     }
 
+    #[allow(clippy::result_unit_err)]
     pub fn validate(&self) -> Result<(), ()> {
         let url = url::Url::parse(&self.endpoint).map_err(|_| ())?;
         let host = url.host_str().ok_or(())?;

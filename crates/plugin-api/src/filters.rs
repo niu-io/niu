@@ -248,10 +248,11 @@ mod tests {
 
     #[test]
     fn validates_and_applies_atomic_byte_range_edits() {
-        let content = json!({ "messages": [{ "role": "user", "content": "key=secret1 and mail=a@b.co" }] });
+        let content =
+            json!({ "messages": [{ "role": "user", "content": "key=secret1 and mail=a@b.co" }] });
         let binding = PolicyBinding::for_input(PolicyBindingInput {
-            policy_id: "basic".into(),
-            revision: "1".into(),
+            policy_id: "basic",
+            revision: "1",
             stage: PolicyStage::Request,
             required: false,
             protocol: Protocol::OpenAiChatV1,

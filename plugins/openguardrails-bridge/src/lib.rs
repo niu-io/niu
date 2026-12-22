@@ -464,7 +464,13 @@ impl FilterHook for OpenGuardrailsBridge {
                 }),
                 Err(code) => Err(ExtensionError::Rejected {
                     code: format!("ogr_bridge_{code}"),
-                    retryable: matches!(code, "transport_failure" | "service_failure" | "capacity_exhausted" | "circuit_open"),
+                    retryable: matches!(
+                        code,
+                        "transport_failure"
+                            | "service_failure"
+                            | "capacity_exhausted"
+                            | "circuit_open"
+                    ),
                 }),
             }
         })
@@ -577,7 +583,10 @@ mod tests {
             .unwrap(),
             content: Some(redact_content),
         };
-        let bound = bridge.evaluate_filter(redact_input.clone(), &ctx()).await.unwrap();
+        let bound = bridge
+            .evaluate_filter(redact_input.clone(), &ctx())
+            .await
+            .unwrap();
         assert!(validate_filter_decision(&redact_input, &bound, 50).is_ok());
         assert!(matches!(
             bound.decision,
@@ -604,7 +613,10 @@ mod tests {
             .unwrap(),
             content: Some(soft_content),
         };
-        let soft_bound = bridge.evaluate_filter(soft_input.clone(), &ctx()).await.unwrap();
+        let soft_bound = bridge
+            .evaluate_filter(soft_input.clone(), &ctx())
+            .await
+            .unwrap();
         assert!(matches!(
             soft_bound.decision,
             FilterDecision::Deny { ref reason_code, .. } if reason_code == "policy_soft_block"

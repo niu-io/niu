@@ -124,8 +124,8 @@ fn check_private_mode(_path: &Path) -> Result<(), String> {
 
 pub fn read_credential_file(path: &Path) -> Result<SavedCredential, String> {
     check_private_mode(path)?;
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("failed to read credential file: {e}"))?;
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read credential file: {e}"))?;
     if raw.len() > 16_384 {
         return Err("credential file exceeds maximum allowed size".into());
     }
@@ -137,7 +137,8 @@ pub fn read_credential_file(path: &Path) -> Result<SavedCredential, String> {
     if !is_niu_token(&cred.token) {
         return Err("invalid credential token format".into());
     }
-    let parsed = url::Url::parse(&cred.origin).map_err(|_| "invalid credential origin".to_owned())?;
+    let parsed =
+        url::Url::parse(&cred.origin).map_err(|_| "invalid credential origin".to_owned())?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("credential origin must use http or https".into());
     }
@@ -145,9 +146,12 @@ pub fn read_credential_file(path: &Path) -> Result<SavedCredential, String> {
 }
 
 fn is_niu_token(token: &str) -> bool {
-    token
-        .strip_prefix("niu_")
-        .is_some_and(|rest| rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    token.strip_prefix("niu_").is_some_and(|rest| {
+        rest.len() == 64
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 pub fn list_profiles() -> Vec<(String, Option<String>)> {
@@ -192,7 +196,10 @@ pub fn active_profile_name() -> Option<String> {
 pub fn use_profile(name: &str, local: bool) -> Result<PathBuf, String> {
     let clean = name.trim().to_ascii_lowercase();
     if !valid_profile_name(&clean) {
-        return Err("profile name must be 1-40 lowercase letters, digits, dots, underscores, or hyphens".into());
+        return Err(
+            "profile name must be 1-40 lowercase letters, digits, dots, underscores, or hyphens"
+                .into(),
+        );
     }
     let profile_path = config_dir().join("profiles").join(format!("{clean}.json"));
     if !profile_path.exists() {
@@ -243,7 +250,9 @@ pub fn resolve(
 
     let saved = if let Some(ref prof) = chosen_profile {
         let p = base_dir.join("profiles").join(format!("{prof}.json"));
-        read_credential_file(&p).ok().map(|c| (c, Some(prof.clone()), "profile"))
+        read_credential_file(&p)
+            .ok()
+            .map(|c| (c, Some(prof.clone()), "profile"))
     } else {
         None
     }
@@ -251,11 +260,15 @@ pub fn resolve(
         let legacy = env::var_os("NIU_CREDENTIAL_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| base_dir.join("credential.json"));
-        read_credential_file(&legacy).ok().map(|c| (c, None, "credential_file"))
+        read_credential_file(&legacy)
+            .ok()
+            .map(|c| (c, None, "credential_file"))
     });
 
     let env_url = env::var("NIU_URL").ok().filter(|s| !s.trim().is_empty());
-    let env_key = env::var("NIU_API_KEY").ok().filter(|s| !s.trim().is_empty());
+    let env_key = env::var("NIU_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
 
     let (origin, base_path, profile, source) = if let Some(u) = flag_url {
         (u.to_owned(), String::new(), None, "flag")
@@ -300,7 +313,13 @@ mod tests {
             profile: Some("production".into()),
             source: "profile",
         };
-        assert_eq!(cfg.endpoint("/v1/models").unwrap(), "https://niu.io/gw/v1/models");
-        assert_eq!(cfg.endpoint("healthz").unwrap(), "https://niu.io/gw/healthz");
+        assert_eq!(
+            cfg.endpoint("/v1/models").unwrap(),
+            "https://niu.io/gw/v1/models"
+        );
+        assert_eq!(
+            cfg.endpoint("healthz").unwrap(),
+            "https://niu.io/gw/healthz"
+        );
     }
 }

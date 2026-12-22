@@ -91,7 +91,11 @@ pub struct WorkspaceBindingInput {
 
 fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
-        && id.as_bytes()[0].is_ascii_lowercase().then_some(()).or_else(|| id.as_bytes()[0].is_ascii_digit().then_some(())).is_some()
+        && id.as_bytes()[0]
+            .is_ascii_lowercase()
+            .then_some(())
+            .or_else(|| id.as_bytes()[0].is_ascii_digit().then_some(()))
+            .is_some()
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
@@ -99,7 +103,9 @@ fn valid_id(id: &str) -> bool {
 
 fn validate_endpoint(endpoint: &str) -> Result<(), &'static str> {
     let parsed = url::Url::parse(endpoint).map_err(|_| "Invalid endpoint URL")?;
-    let host = parsed.host_str().ok_or("Endpoint URL must include a host")?;
+    let host = parsed
+        .host_str()
+        .ok_or("Endpoint URL must include a host")?;
     let loopback = host.eq_ignore_ascii_case("localhost")
         || host
             .trim_matches(['[', ']'])
@@ -204,7 +210,9 @@ impl HttpEvaluateSidecar {
     fn new(record: ExternalFilterRecord) -> Result<Self, &'static str> {
         validate_endpoint(&record.endpoint)?;
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_millis(record.timeout_ms.clamp(10, 30_000) as u64))
+            .timeout(Duration::from_millis(
+                record.timeout_ms.clamp(10, 30_000) as u64
+            ))
             // Never follow redirects carrying bearer credentials.
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -256,9 +264,16 @@ impl HttpEvaluateSidecar {
         None
     }
 
-    async fn evaluate_remote(&self, apply_to: &str, text: &str) -> Result<EvaluateReply, &'static str> {
+    async fn evaluate_remote(
+        &self,
+        apply_to: &str,
+        text: &str,
+    ) -> Result<EvaluateReply, &'static str> {
         let now = Self::now_ms();
-        let probe_token = match self.circuit.check_or_claim_probe(&self.record.id, None, now) {
+        let probe_token = match self
+            .circuit
+            .check_or_claim_probe(&self.record.id, None, now)
+        {
             Admission::Allowed => None,
             Admission::Probe { token } => Some(token),
             Admission::Blocked { .. } => {
@@ -383,12 +398,13 @@ impl FilterHook for HttpEvaluateSidecar {
                     },
                 });
             };
-            let reply = self.evaluate_remote(apply_to, &text).await.map_err(|code| {
-                ExtensionError::Rejected {
+            let reply = self
+                .evaluate_remote(apply_to, &text)
+                .await
+                .map_err(|code| ExtensionError::Rejected {
                     code: format!("sidecar_{code}"),
                     retryable: true,
-                }
-            })?;
+                })?;
             let verdict = reply
                 .action
                 .as_deref()
@@ -531,12 +547,15 @@ pub(crate) async fn reload_runtime(state: &AppState) {
     if let Ok(all_bindings) = state.store.list_all_workspace_filter_bindings().await {
         let mut by_ws: HashMap<Uuid, Vec<WorkspaceFilterBinding>> = HashMap::new();
         for b in all_bindings {
-            by_ws.entry(b.project_id).or_default().push(WorkspaceFilterBinding {
-                filter_id: b.filter_id,
-                configuration_fingerprint: b.configuration_fingerprint,
-                consent_to_external_processing: b.consent_to_external_processing,
-                mode: parse_mode(&b.mode),
-            });
+            by_ws
+                .entry(b.project_id)
+                .or_default()
+                .push(WorkspaceFilterBinding {
+                    filter_id: b.filter_id,
+                    configuration_fingerprint: b.configuration_fingerprint,
+                    consent_to_external_processing: b.consent_to_external_processing,
+                    mode: parse_mode(&b.mode),
+                });
         }
         for (ws, list) in by_ws {
             state.filter_coordinator.set_workspace_bindings(ws, list);
@@ -556,7 +575,10 @@ pub(crate) async fn reload_runtime(state: &AppState) {
     }
 }
 
-async fn require_installation_admin(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+async fn require_installation_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<String, ApiError> {
     let auth = authorize(state, headers, AdminPermission::ManageOperators).await?;
     if !matches!(auth, crate::state::AdminAuthorization::Installation) {
         return Err(ApiError::forbidden());
@@ -581,10 +603,120 @@ async fn require_workspace_access(
 }
 
 /// ```openapi
-/// /api/v1/admin/filters:
-///   get:
-///     operationId: listAdminExternalFilters
-///     summary: List external guardrail sidecars, built-in mode, and runtime metrics
+/// {
+///   "path": "/api/v1/admin/filters",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listAdminExternalFilters",
+///     "summary": "List external guardrail sidecars, built-in mode, and runtime metrics",
+///     "description": "Requires installation-level administrator authority. Returns the active default mode for niu-guardrails-basic, bounded in-memory filter/shadow runtime metrics, and configured external sidecars with circuit-breaker snapshots. Never returns raw sidecar bearer tokens (only api_key_env variable names).",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "responses": {
+///       "200": {
+///         "description": "External sidecars, default basic mode, and runtime metrics",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "additionalProperties": false,
+///                   "required": ["basic_default_mode", "metrics", "filters"],
+///                   "properties": {
+///                     "basic_default_mode": {
+///                       "type": "string",
+///                       "enum": ["observe", "redact_restore", "redact", "block"]
+///                     },
+///                     "metrics": {
+///                       "type": "object",
+///                       "required": [
+///                         "observed_events",
+///                         "shadow_dropped",
+///                         "filter_denials",
+///                         "filter_redactions",
+///                         "active_sidecars",
+///                         "basic_default_mode"
+///                       ],
+///                       "properties": {
+///                         "observed_events": { "type": "integer", "format": "int64", "minimum": 0 },
+///                         "shadow_dropped": { "type": "integer", "format": "int64", "minimum": 0 },
+///                         "filter_denials": { "type": "integer", "format": "int64", "minimum": 0 },
+///                         "filter_redactions": { "type": "integer", "format": "int64", "minimum": 0 },
+///                         "active_sidecars": { "type": "integer", "format": "int64", "minimum": 0 },
+///                         "basic_default_mode": {
+///                           "type": "string",
+///                           "enum": ["observe", "redact_restore", "redact", "block"]
+///                         }
+///                       }
+///                     },
+///                     "filters": {
+///                       "type": "array",
+///                       "items": {
+///                         "type": "object",
+///                         "required": [
+///                           "id",
+///                           "display_name",
+///                           "provider_kind",
+///                           "endpoint",
+///                           "api_key_env",
+///                           "default_mode",
+///                           "failure_mode",
+///                           "enabled",
+///                           "timeout_ms",
+///                           "max_concurrency",
+///                           "max_request_bytes",
+///                           "max_response_bytes",
+///                           "configuration_fingerprint",
+///                           "circuit_status"
+///                         ],
+///                         "properties": {
+///                           "id": { "type": "string" },
+///                           "display_name": { "type": "string" },
+///                           "provider_kind": { "type": "string", "enum": ["openguardrails", "http_evaluate"] },
+///                           "endpoint": { "type": "string", "format": "uri" },
+///                           "api_key_env": { "type": ["string", "null"] },
+///                           "default_mode": { "type": "string", "enum": ["shadow", "filter"] },
+///                           "failure_mode": { "type": "string", "enum": ["fail_open", "fail_closed"] },
+///                           "enabled": { "type": "boolean" },
+///                           "timeout_ms": { "type": "integer", "minimum": 10, "maximum": 30000 },
+///                           "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 128 },
+///                           "max_request_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304 },
+///                           "max_response_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304 },
+///                           "configuration_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+///                           "circuit_status": {
+///                             "type": ["object", "null"],
+///                             "properties": {
+///                               "id": { "type": "string" },
+///                               "state": { "type": "string", "enum": ["closed", "half_open", "open"] },
+///                               "requests": { "type": "integer", "format": "int64", "minimum": 0 },
+///                               "errors": { "type": "integer", "format": "int64", "minimum": 0 },
+///                               "circuit_open_skips": { "type": "integer", "format": "int64", "minimum": 0 }
+///                             }
+///                           }
+///                         }
+///                       }
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Installation administrator authority required" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn list_admin(
     State(state): State<AppState>,
@@ -638,10 +770,100 @@ pub async fn list_admin(
 }
 
 /// ```openapi
-/// /api/v1/admin/filters:
-///   post:
-///     operationId: upsertAdminExternalFilter
-///     summary: Create or update an operator-configured external sidecar
+/// {
+///   "path": "/api/v1/admin/filters",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "upsertAdminExternalFilter",
+///     "summary": "Create or update an operator-configured external sidecar",
+///     "description": "Requires installation-level administrator authority. Validates the identifier, provider kind, SSRF-hardened endpoint (https or loopback http without userinfo, query, or fragment), bounds, and optional api_key_env variable name. Computes a deterministic SHA-256 configuration_fingerprint and reloads the runtime coordinator. Body limit is 16 KiB.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["id", "display_name", "provider_kind", "endpoint"],
+///             "properties": {
+///               "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+///               "display_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+///               "provider_kind": { "type": "string", "enum": ["openguardrails", "http_evaluate"] },
+///               "endpoint": { "type": "string", "format": "uri" },
+///               "api_key_env": { "type": ["string", "null"], "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_]+$" },
+///               "default_mode": { "type": "string", "enum": ["shadow", "filter"], "default": "shadow" },
+///               "failure_mode": { "type": "string", "enum": ["fail_open", "fail_closed"], "default": "fail_open" },
+///               "enabled": { "type": "boolean", "default": false },
+///               "timeout_ms": { "type": "integer", "minimum": 10, "maximum": 30000, "default": 250 },
+///               "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 128, "default": 16 },
+///               "max_request_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304, "default": 262144 },
+///               "max_response_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304, "default": 262144 }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "External sidecar saved and runtime reloaded",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": [
+///                     "id",
+///                     "display_name",
+///                     "provider_kind",
+///                     "endpoint",
+///                     "api_key_env",
+///                     "default_mode",
+///                     "failure_mode",
+///                     "enabled",
+///                     "timeout_ms",
+///                     "max_concurrency",
+///                     "max_request_bytes",
+///                     "max_response_bytes",
+///                     "configuration_fingerprint"
+///                   ],
+///                   "properties": {
+///                     "id": { "type": "string" },
+///                     "display_name": { "type": "string" },
+///                     "provider_kind": { "type": "string", "enum": ["openguardrails", "http_evaluate"] },
+///                     "endpoint": { "type": "string", "format": "uri" },
+///                     "api_key_env": { "type": ["string", "null"] },
+///                     "default_mode": { "type": "string", "enum": ["shadow", "filter"] },
+///                     "failure_mode": { "type": "string", "enum": ["fail_open", "fail_closed"] },
+///                     "enabled": { "type": "boolean" },
+///                     "timeout_ms": { "type": "integer", "minimum": 10, "maximum": 30000 },
+///                     "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 128 },
+///                     "max_request_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304 },
+///                     "max_response_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304 },
+///                     "configuration_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid filter identifier, endpoint URL, provider kind, mode, limits, or api_key_env" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Installation administrator authority required" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn upsert_admin(
     State(state): State<AppState>,
@@ -655,7 +877,10 @@ pub async fn upsert_admin(
     if input.display_name.trim().is_empty() || input.display_name.len() > 120 {
         return Err(ApiError::invalid_request("Invalid display name"));
     }
-    if !matches!(input.provider_kind.as_str(), "openguardrails" | "http_evaluate") {
+    if !matches!(
+        input.provider_kind.as_str(),
+        "openguardrails" | "http_evaluate"
+    ) {
         return Err(ApiError::invalid_request("Unsupported provider kind"));
     }
     validate_endpoint(&input.endpoint).map_err(ApiError::invalid_request)?;
@@ -679,7 +904,9 @@ pub async fn upsert_admin(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
     {
-        return Err(ApiError::invalid_request("Invalid api_key_env variable name"));
+        return Err(ApiError::invalid_request(
+            "Invalid api_key_env variable name",
+        ));
     }
     let fingerprint = compute_fingerprint(&input);
     let record = ExternalFilterRecord {
@@ -707,10 +934,58 @@ pub async fn upsert_admin(
 }
 
 /// ```openapi
-/// /api/v1/admin/filters/{filter}:
-///   delete:
-///     operationId: deleteAdminExternalFilter
-///     summary: Delete an external guardrail sidecar
+/// {
+///   "path": "/api/v1/admin/filters/{filter}",
+///   "method": "delete",
+///   "operation": {
+///     "operationId": "deleteAdminExternalFilter",
+///     "summary": "Delete an external guardrail sidecar",
+///     "description": "Requires installation-level administrator authority. Removes the sidecar definition from storage and reloads the runtime coordinator. Returns 404 when the sidecar does not exist.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "name": "filter",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "External sidecar deleted",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "additionalProperties": false,
+///                   "required": ["deleted", "id"],
+///                   "properties": {
+///                     "deleted": { "type": "boolean", "const": true },
+///                     "id": { "type": "string" }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Installation administrator authority required" },
+///       "404": { "description": "External sidecar not found" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn delete_admin(
     State(state): State<AppState>,
@@ -727,14 +1002,75 @@ pub async fn delete_admin(
         return Err(ApiError::not_found());
     }
     reload_runtime(&state).await;
-    Ok(Json(json!({ "data": { "deleted": true, "id": filter_id } })))
+    Ok(Json(
+        json!({ "data": { "deleted": true, "id": filter_id } }),
+    ))
 }
 
 /// ```openapi
-/// /api/v1/admin/filters/basic:
-///   put:
-///     operationId: setAdminBasicGuardrailsMode
-///     summary: Set installation default mode for niu-guardrails-basic
+/// {
+///   "path": "/api/v1/admin/filters/basic",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "setAdminBasicGuardrailsMode",
+///     "summary": "Set installation default mode for niu-guardrails-basic",
+///     "description": "Requires installation-level administrator authority. Updates the installation default mode used by the built-in niu-guardrails-basic plugin when a workspace has not configured an explicit override. Body limit is 4 KiB.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["mode"],
+///             "properties": {
+///               "mode": {
+///                 "type": "string",
+///                 "enum": ["observe", "redact_restore", "redact", "block"]
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Installation default basic guardrails mode updated",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "additionalProperties": false,
+///                   "required": ["mode"],
+///                   "properties": {
+///                     "mode": {
+///                       "type": "string",
+///                       "enum": ["observe", "redact_restore", "redact", "block"]
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid mode payload" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Installation administrator authority required" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn set_basic_admin(
     State(state): State<AppState>,
@@ -746,14 +1082,75 @@ pub async fn set_basic_admin(
         mode: input.mode,
         ..BasicConfig::default()
     });
-    Ok(Json(json!({ "data": { "mode": basic_mode_str(input.mode) } })))
+    Ok(Json(
+        json!({ "data": { "mode": basic_mode_str(input.mode) } }),
+    ))
 }
 
 /// ```openapi
-/// /api/v1/admin/filters/observations:
-///   get:
-///     operationId: listAdminFilterObservations
-///     summary: Read recent content-free filter and shadow observation metadata
+/// {
+///   "path": "/api/v1/admin/filters/observations",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listAdminFilterObservations",
+///     "summary": "Read recent content-free filter and shadow observation metadata",
+///     "description": "Requires installation-level administrator authority. Returns up to the 100 most recent content-free observation metadata records from the in-memory ring buffer. Never includes raw prompts, completions, secrets, or restore maps.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "responses": {
+///       "200": {
+///         "description": "Recent content-free observation metadata",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "array",
+///                   "items": {
+///                     "type": "object",
+///                     "required": [
+///                       "timestamp_unix_ms",
+///                       "workspace_id",
+///                       "operation_id",
+///                       "plugin_id",
+///                       "stage",
+///                       "decision",
+///                       "reason_code",
+///                       "dropped_prior_count"
+///                     ],
+///                     "properties": {
+///                       "timestamp_unix_ms": { "type": "integer", "format": "int64" },
+///                       "workspace_id": { "type": "string", "format": "uuid" },
+///                       "operation_id": { "type": "string", "format": "uuid" },
+///                       "plugin_id": { "type": "string" },
+///                       "stage": { "type": "string" },
+///                       "decision": { "type": "string" },
+///                       "reason_code": { "type": "string" },
+///                       "categories": {
+///                         "type": "array",
+///                         "items": { "type": "string" }
+///                       },
+///                       "dropped_prior_count": { "type": "integer", "format": "int64", "minimum": 0 }
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Installation administrator authority required" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn observations_admin(
     State(state): State<AppState>,
@@ -766,10 +1163,89 @@ pub async fn observations_admin(
 }
 
 /// ```openapi
-/// /api/v1/workspaces/{workspace}/filters:
-///   get:
-///     operationId: listWorkspaceFilters
-///     summary: List built-in mode and consented external sidecars for a workspace
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/filters",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listWorkspaceFilters",
+///     "summary": "List built-in mode and consented external sidecars for a workspace",
+///     "description": "Requires workspace read access. Returns the workspace's effective niu-guardrails-basic mode and enabled external sidecars with consent status and whether the stored configuration_fingerprint matches the current sidecar revision.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string" },
+///         "description": "Workspace UUID or readable slug."
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Workspace basic mode and external sidecar bindings",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "additionalProperties": false,
+///                   "required": ["basic_mode", "filters"],
+///                   "properties": {
+///                     "basic_mode": {
+///                       "type": "string",
+///                       "enum": ["observe", "redact_restore", "redact", "block"]
+///                     },
+///                     "filters": {
+///                       "type": "array",
+///                       "items": {
+///                         "type": "object",
+///                         "required": [
+///                           "id",
+///                           "display_name",
+///                           "provider_kind",
+///                           "default_mode",
+///                           "configuration_fingerprint",
+///                           "enabled",
+///                           "mode",
+///                           "consent_to_external_processing",
+///                           "stale_fingerprint"
+///                         ],
+///                         "properties": {
+///                           "id": { "type": "string" },
+///                           "display_name": { "type": "string" },
+///                           "provider_kind": { "type": "string", "enum": ["openguardrails", "http_evaluate"] },
+///                           "default_mode": { "type": "string", "enum": ["shadow", "filter"] },
+///                           "configuration_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+///                           "enabled": { "type": "boolean" },
+///                           "mode": { "type": "string", "enum": ["shadow", "filter"] },
+///                           "consent_to_external_processing": { "type": "boolean" },
+///                           "stale_fingerprint": { "type": "boolean" }
+///                         }
+///                       }
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Workspace read access required" },
+///       "404": { "description": "Workspace not found" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn list_workspace(
     State(state): State<AppState>,
@@ -791,8 +1267,10 @@ pub async fn list_workspace(
         .list_workspace_filter_bindings(scope)
         .await
         .map_err(|_| ApiError::unavailable())?;
-    let binding_map: HashMap<String, WorkspaceFilterBindingRecord> =
-        bindings.into_iter().map(|b| (b.filter_id.clone(), b)).collect();
+    let binding_map: HashMap<String, WorkspaceFilterBindingRecord> = bindings
+        .into_iter()
+        .map(|b| (b.filter_id.clone(), b))
+        .collect();
     let basic_mode = state
         .store
         .get_workspace_basic_guardrail_mode(scope)
@@ -827,10 +1305,80 @@ pub async fn list_workspace(
 }
 
 /// ```openapi
-/// /api/v1/workspaces/{workspace}/filters/basic:
-///   put:
-///     operationId: setWorkspaceBasicGuardrailsMode
-///     summary: Override niu-guardrails-basic mode for a workspace
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/filters/basic",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "setWorkspaceBasicGuardrailsMode",
+///     "summary": "Override niu-guardrails-basic mode for a workspace",
+///     "description": "Requires workspace write access. Persists the workspace's niu-guardrails-basic mode override and updates the lock-free runtime coordinator immediately. Body limit is 4 KiB.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string" },
+///         "description": "Workspace UUID or readable slug."
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["mode"],
+///             "properties": {
+///               "mode": {
+///                 "type": "string",
+///                 "enum": ["observe", "redact_restore", "redact", "block"]
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Workspace basic guardrails mode updated",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "additionalProperties": false,
+///                   "required": ["basic_mode"],
+///                   "properties": {
+///                     "basic_mode": {
+///                       "type": "string",
+///                       "enum": ["observe", "redact_restore", "redact", "block"]
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid mode payload" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Workspace write access required" },
+///       "404": { "description": "Workspace not found" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn set_basic_workspace(
     State(state): State<AppState>,
@@ -855,14 +1403,105 @@ pub async fn set_basic_workspace(
             ..BasicConfig::default()
         }),
     );
-    Ok(Json(json!({ "data": { "basic_mode": basic_mode_str(input.mode) } })))
+    Ok(Json(
+        json!({ "data": { "basic_mode": basic_mode_str(input.mode) } }),
+    ))
 }
 
 /// ```openapi
-/// /api/v1/workspaces/{workspace}/filters/{filter}:
-///   put:
-///     operationId: bindWorkspaceExternalFilter
-///     summary: Opt a workspace into an external sidecar with explicit consent and SHA-256 fingerprint
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/filters/{filter}",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "bindWorkspaceExternalFilter",
+///     "summary": "Opt a workspace into an external sidecar with explicit consent and SHA-256 fingerprint",
+///     "description": "Requires workspace write access. Enforces explicit external processing consent (consent_to_external_processing must be true) and rejects disabled sidecars or stale/mismatched configuration_fingerprint values. Persists the binding and reloads the runtime coordinator. Body limit is 4 KiB.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string" },
+///         "description": "Workspace UUID or readable slug."
+///       },
+///       {
+///         "name": "filter",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": [
+///               "mode",
+///               "configuration_fingerprint",
+///               "consent_to_external_processing"
+///             ],
+///             "properties": {
+///               "mode": { "type": "string", "enum": ["shadow", "filter"] },
+///               "configuration_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+///               "consent_to_external_processing": { "type": "boolean" }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Workspace external sidecar binding saved",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": [
+///                     "organization_id",
+///                     "project_id",
+///                     "filter_id",
+///                     "mode",
+///                     "configuration_fingerprint",
+///                     "consent_to_external_processing",
+///                     "consented_by"
+///                   ],
+///                   "properties": {
+///                     "organization_id": { "type": "string", "format": "uuid" },
+///                     "project_id": { "type": "string", "format": "uuid" },
+///                     "filter_id": { "type": "string" },
+///                     "mode": { "type": "string", "enum": ["shadow", "filter"] },
+///                     "configuration_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+///                     "consent_to_external_processing": { "type": "boolean" },
+///                     "consented_by": { "type": "string" }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Missing explicit consent, disabled sidecar, or mismatched configuration fingerprint" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Workspace write access required" },
+///       "404": { "description": "Workspace or external sidecar not found" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn bind_workspace(
     State(state): State<AppState>,
@@ -920,10 +1559,65 @@ pub async fn bind_workspace(
 }
 
 /// ```openapi
-/// /api/v1/workspaces/{workspace}/filters/{filter}:
-///   delete:
-///     operationId: unbindWorkspaceExternalFilter
-///     summary: Remove a workspace's opt-in binding to an external sidecar
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/filters/{filter}",
+///   "method": "delete",
+///   "operation": {
+///     "operationId": "unbindWorkspaceExternalFilter",
+///     "summary": "Remove a workspace's opt-in binding to an external sidecar",
+///     "description": "Requires workspace write access. Deletes the workspace's opt-in binding for the given external sidecar (idempotent) and updates the lock-free runtime coordinator immediately.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string" },
+///         "description": "Workspace UUID or readable slug."
+///       },
+///       {
+///         "name": "filter",
+///         "in": "path",
+///         "required": true,
+///         "schema": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Workspace external sidecar binding removed",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "additionalProperties": false,
+///                   "required": ["deleted", "id"],
+///                   "properties": {
+///                     "deleted": { "type": "boolean", "const": true },
+///                     "id": { "type": "string" }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Workspace write access required" },
+///       "404": { "description": "Workspace not found" },
+///       "503": { "description": "Storage temporarily unavailable" }
+///     }
+///   }
+/// }
 /// ```
 pub async fn unbind_workspace(
     State(state): State<AppState>,
@@ -957,7 +1651,9 @@ pub async fn unbind_workspace(
             })
             .collect(),
     );
-    Ok(Json(json!({ "data": { "deleted": true, "id": filter_id } })))
+    Ok(Json(
+        json!({ "data": { "deleted": true, "id": filter_id } }),
+    ))
 }
 
 #[cfg(test)]
@@ -989,7 +1685,10 @@ mod tests {
         let fp1 = compute_fingerprint(&base);
         assert_eq!(fp1.len(), 64);
         assert_eq!(fp1, compute_fingerprint(&base));
-        let mut changed = UpsertFilterInput { endpoint: "http://127.0.0.1:9090/eval".into(), ..base };
+        let mut changed = UpsertFilterInput {
+            endpoint: "http://127.0.0.1:9090/eval".into(),
+            ..base
+        };
         assert_ne!(fp1, compute_fingerprint(&changed));
         changed.endpoint = "http://127.0.0.1:8080/api/guardrails/evaluate".into();
         assert_eq!(fp1, compute_fingerprint(&changed));

@@ -379,6 +379,20 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1guardrails~1image-detectors'
   /api/v1/workspaces/{workspace}/guardrails/detectors:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1guardrails~1detectors'
+  /api/v1/admin/filters:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1filters'
+  /api/v1/admin/filters/basic:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1filters~1basic'
+  /api/v1/admin/filters/observations:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1filters~1observations'
+  /api/v1/admin/filters/{filter}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1filters~1{filter}'
+  /api/v1/workspaces/{workspace}/filters:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1filters'
+  /api/v1/workspaces/{workspace}/filters/basic:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1filters~1basic'
+  /api/v1/workspaces/{workspace}/filters/{filter}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1filters~1{filter}'
   /api/v1/auth/preferences:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1auth~1preferences'
   /api/v1/auth/profile:

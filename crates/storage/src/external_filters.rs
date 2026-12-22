@@ -345,11 +345,13 @@ impl Store {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(organization_id, project_id, mode)| WorkspaceBasicModeRecord {
-                organization_id,
-                project_id,
-                mode,
-            })
+            .map(
+                |(organization_id, project_id, mode)| WorkspaceBasicModeRecord {
+                    organization_id,
+                    project_id,
+                    mode,
+                },
+            )
             .collect())
     }
 }

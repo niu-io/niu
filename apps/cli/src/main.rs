@@ -22,7 +22,15 @@ enum OutputFormat {
     Text,
 }
 
-fn parse_global_flags(args: &[String]) -> Result<(OutputFormat, Option<String>, Option<String>, Option<String>, Vec<String>), String> {
+struct GlobalArgs {
+    format: OutputFormat,
+    url: Option<String>,
+    api_key: Option<String>,
+    profile: Option<String>,
+    rest: Vec<String>,
+}
+
+fn parse_global_flags(args: &[String]) -> Result<GlobalArgs, String> {
     let mut format = if std::io::stdout().is_terminal() {
         OutputFormat::Text
     } else {
@@ -49,11 +57,19 @@ fn parse_global_flags(args: &[String]) -> Result<(OutputFormat, Option<String>, 
                 i += 2;
             }
             "--api-key" => {
-                api_key = Some(args.get(i + 1).ok_or("missing value for --api-key")?.clone());
+                api_key = Some(
+                    args.get(i + 1)
+                        .ok_or("missing value for --api-key")?
+                        .clone(),
+                );
                 i += 2;
             }
             "--profile" => {
-                profile = Some(args.get(i + 1).ok_or("missing value for --profile")?.clone());
+                profile = Some(
+                    args.get(i + 1)
+                        .ok_or("missing value for --profile")?
+                        .clone(),
+                );
                 i += 2;
             }
             _ => {
@@ -62,19 +78,31 @@ fn parse_global_flags(args: &[String]) -> Result<(OutputFormat, Option<String>, 
             }
         }
     }
-    Ok((format, url, api_key, profile, rest))
+    Ok(GlobalArgs {
+        format,
+        url,
+        api_key,
+        profile,
+        rest,
+    })
 }
 
 fn emit(format: OutputFormat, value: &Value) {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into()));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into())
+            );
         }
         OutputFormat::Text => {
             if let Some(s) = value.as_str() {
                 println!("{s}");
             } else {
-                println!("{}", serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into()));
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into())
+                );
             }
         }
     }
@@ -82,7 +110,10 @@ fn emit(format: OutputFormat, value: &Value) {
 
 fn fail(format: OutputFormat, code: i32, message: &str) -> ! {
     if format == OutputFormat::Json {
-        emit(format, &json!({ "ok": false, "exit_code": code, "error": message }));
+        emit(
+            format,
+            &json!({ "ok": false, "exit_code": code, "error": message }),
+        );
     } else {
         eprintln!("error: {message}");
     }
@@ -92,7 +123,13 @@ fn fail(format: OutputFormat, code: i32, message: &str) -> ! {
 #[tokio::main]
 async fn main() {
     let raw_args: Vec<String> = env::args().skip(1).collect();
-    let (format, flag_url, flag_key, flag_profile, args) = match parse_global_flags(&raw_args) {
+    let GlobalArgs {
+        format,
+        url: flag_url,
+        api_key: flag_key,
+        profile: flag_profile,
+        rest: args,
+    } = match parse_global_flags(&raw_args) {
         Ok(parsed) => parsed,
         Err(e) => fail(OutputFormat::Json, EXIT_LOCAL_ERROR, &e),
     };
@@ -101,7 +138,11 @@ async fn main() {
         process::exit(EXIT_OK);
     };
     let rest = &args[1..];
-    let cfg = config::resolve(flag_url.as_deref(), flag_key.as_deref(), flag_profile.as_deref());
+    let cfg = config::resolve(
+        flag_url.as_deref(),
+        flag_key.as_deref(),
+        flag_profile.as_deref(),
+    );
 
     match cmd {
         "version" | "--version" | "-V" => {
@@ -119,7 +160,11 @@ async fn main() {
             let ready = client.send("GET", "/readyz", None, false).await;
             let (code, payload) = match (health, ready) {
                 (Ok(h), Ok(r)) => {
-                    let exit = if h.exit_code() != EXIT_OK { h.exit_code() } else { r.exit_code() };
+                    let exit = if h.exit_code() != EXIT_OK {
+                        h.exit_code()
+                    } else {
+                        r.exit_code()
+                    };
                     (
                         exit,
                         json!({
@@ -144,8 +189,13 @@ async fn main() {
             let mut worst = EXIT_OK;
             match client.send("GET", "/healthz", None, false).await {
                 Ok(r) => {
-                    checks.insert("healthz".into(), json!({ "ok": r.exit_code() == 0, "status": r.status }));
-                    if r.exit_code() != 0 { worst = worst.max(r.exit_code()); }
+                    checks.insert(
+                        "healthz".into(),
+                        json!({ "ok": r.exit_code() == 0, "status": r.status }),
+                    );
+                    if r.exit_code() != 0 {
+                        worst = worst.max(r.exit_code());
+                    }
                 }
                 Err((c, e)) => {
                     checks.insert("healthz".into(), json!({ "ok": false, "error": e }));
@@ -156,10 +206,14 @@ async fn main() {
                 Ok(r) => {
                     let count = r.body.get("data").and_then(Value::as_array).map(Vec::len);
                     let callable = r.body.get("data").and_then(Value::as_array).map(|arr| {
-                        arr.iter().filter(|m| m.get("callable").and_then(Value::as_bool) == Some(true)).count()
+                        arr.iter()
+                            .filter(|m| m.get("callable").and_then(Value::as_bool) == Some(true))
+                            .count()
                     });
                     checks.insert("catalog".into(), json!({ "ok": r.exit_code() == 0, "status": r.status, "models": count, "callable": callable }));
-                    if r.exit_code() != 0 { worst = worst.max(r.exit_code()); }
+                    if r.exit_code() != 0 {
+                        worst = worst.max(r.exit_code());
+                    }
                 }
                 Err((c, e)) => {
                     checks.insert("catalog".into(), json!({ "ok": false, "error": e }));
@@ -170,7 +224,9 @@ async fn main() {
                 match client.send("GET", "/v1/auth/key", None, true).await {
                     Ok(r) => {
                         checks.insert("key".into(), json!({ "ok": r.exit_code() == 0, "status": r.status, "scope": r.body }));
-                        if r.exit_code() != 0 { worst = worst.max(r.exit_code()); }
+                        if r.exit_code() != 0 {
+                            worst = worst.max(r.exit_code());
+                        }
                     }
                     Err((c, e)) => {
                         checks.insert("key".into(), json!({ "ok": false, "error": e }));
@@ -180,7 +236,9 @@ async fn main() {
                 match client.send("GET", "/v1/credits", None, true).await {
                     Ok(r) => {
                         checks.insert("credits".into(), json!({ "ok": r.exit_code() == 0, "status": r.status, "credits": r.body }));
-                        if r.exit_code() != 0 { worst = worst.max(r.exit_code()); }
+                        if r.exit_code() != 0 {
+                            worst = worst.max(r.exit_code());
+                        }
                     }
                     Err((c, e)) => {
                         checks.insert("credits".into(), json!({ "ok": false, "error": e }));
@@ -188,7 +246,10 @@ async fn main() {
                     }
                 }
             } else {
-                checks.insert("key".into(), json!({ "ok": false, "error": "no credential configured" }));
+                checks.insert(
+                    "key".into(),
+                    json!({ "ok": false, "error": "no credential configured" }),
+                );
             }
             emit(
                 format,
@@ -205,13 +266,19 @@ async fn main() {
             let scoped = rest.iter().any(|a| a == "--scoped");
             let callable_only = rest.iter().any(|a| a == "--callable");
             let query = find_flag(rest, "--query");
-            let path = if scoped { "/v1/models" } else { "/catalog/v1/models" };
+            let path = if scoped {
+                "/v1/models"
+            } else {
+                "/catalog/v1/models"
+            };
             let client = build_client(format, cfg);
             match client.send("GET", path, None, scoped).await {
                 Ok(mut r) => {
                     if let Some(arr) = r.body.get_mut("data").and_then(Value::as_array_mut) {
                         if callable_only {
-                            arr.retain(|m| m.get("callable").and_then(Value::as_bool) == Some(true));
+                            arr.retain(|m| {
+                                m.get("callable").and_then(Value::as_bool) == Some(true)
+                            });
                         }
                         if let Some(q) = query {
                             let ql = q.to_ascii_lowercase();
@@ -230,9 +297,14 @@ async fn main() {
         }
         "chat" => {
             let Some(model) = rest.first() else {
-                fail(format, EXIT_LOCAL_ERROR, "usage: niu chat <model> -m <message> [--system <s>]");
+                fail(
+                    format,
+                    EXIT_LOCAL_ERROR,
+                    "usage: niu chat <model> -m <message> [--system <s>]",
+                );
             };
-            let Some(message) = find_flag(rest, "-m").or_else(|| find_flag(rest, "--message")) else {
+            let Some(message) = find_flag(rest, "-m").or_else(|| find_flag(rest, "--message"))
+            else {
                 fail(format, EXIT_LOCAL_ERROR, "missing -m/--message");
             };
             let mut messages = Vec::new();
@@ -242,7 +314,10 @@ async fn main() {
             messages.push(json!({ "role": "user", "content": message }));
             let body = json!({ "model": model, "messages": messages });
             let client = build_client(format, cfg);
-            match client.send("POST", "/v1/chat/completions", Some(&body), true).await {
+            match client
+                .send("POST", "/v1/chat/completions", Some(&body), true)
+                .await
+            {
                 Ok(r) => {
                     emit(format, &r.body);
                     process::exit(r.exit_code());
@@ -252,7 +327,11 @@ async fn main() {
         }
         "decide" => {
             let Some(model) = rest.first() else {
-                fail(format, EXIT_LOCAL_ERROR, "usage: niu decide <model> --input <text|json> -q '<type>:<name>:<instructions>[:opts]'");
+                fail(
+                    format,
+                    EXIT_LOCAL_ERROR,
+                    "usage: niu decide <model> --input <text|json> -q '<type>:<name>:<instructions>[:opts]'",
+                );
             };
             let Some(input) = find_flag(rest, "--input").or_else(|| find_flag(rest, "-i")) else {
                 fail(format, EXIT_LOCAL_ERROR, "missing --input/-i");
@@ -263,7 +342,10 @@ async fn main() {
                 Err(e) => fail(format, EXIT_LOCAL_ERROR, &e),
             };
             let client = build_client(format, cfg);
-            match client.send("POST", "/v1/decisions", Some(&body), true).await {
+            match client
+                .send("POST", "/v1/decisions", Some(&body), true)
+                .await
+            {
                 Ok(r) => {
                     emit(format, &r.body);
                     process::exit(r.exit_code());
@@ -273,16 +355,34 @@ async fn main() {
         }
         "request" => {
             if rest.len() < 2 {
-                fail(format, EXIT_LOCAL_ERROR, "usage: niu request <METHOD> <PATH> [--body <json>|--file <path>] [--no-auth]");
+                fail(
+                    format,
+                    EXIT_LOCAL_ERROR,
+                    "usage: niu request <METHOD> <PATH> [--body <json>|--file <path>] [--no-auth]",
+                );
             }
             let method = &rest[0];
             let path = &rest[1];
             let no_auth = rest.iter().any(|a| a == "--no-auth");
             let body: Option<Value> = if let Some(raw) = find_flag(rest, "--body") {
-                Some(serde_json::from_str(raw).unwrap_or_else(|e| fail(format, EXIT_LOCAL_ERROR, &format!("invalid JSON body: {e}"))))
+                Some(serde_json::from_str(raw).unwrap_or_else(|e| {
+                    fail(format, EXIT_LOCAL_ERROR, &format!("invalid JSON body: {e}"))
+                }))
             } else if let Some(file) = find_flag(rest, "--file") {
-                let text = fs::read_to_string(file).unwrap_or_else(|e| fail(format, EXIT_LOCAL_ERROR, &format!("failed to read file: {e}")));
-                Some(serde_json::from_str(&text).unwrap_or_else(|e| fail(format, EXIT_LOCAL_ERROR, &format!("invalid JSON in file: {e}"))))
+                let text = fs::read_to_string(file).unwrap_or_else(|e| {
+                    fail(
+                        format,
+                        EXIT_LOCAL_ERROR,
+                        &format!("failed to read file: {e}"),
+                    )
+                });
+                Some(serde_json::from_str(&text).unwrap_or_else(|e| {
+                    fail(
+                        format,
+                        EXIT_LOCAL_ERROR,
+                        &format!("invalid JSON in file: {e}"),
+                    )
+                }))
             } else {
                 None
             };
@@ -295,7 +395,11 @@ async fn main() {
                 Err((c, e)) => fail(format, c, &e),
             }
         }
-        other => fail(format, EXIT_LOCAL_ERROR, &format!("unknown command '{other}' (run 'niu help')")),
+        other => fail(
+            format,
+            EXIT_LOCAL_ERROR,
+            &format!("unknown command '{other}' (run 'niu help')"),
+        ),
     }
 }
 
@@ -325,21 +429,36 @@ fn handle_profile(format: OutputFormat, rest: &[String]) {
         }
         "use" => {
             let Some(name) = rest.get(1) else {
-                fail(format, EXIT_LOCAL_ERROR, "usage: niu profile use <name> [--local]");
+                fail(
+                    format,
+                    EXIT_LOCAL_ERROR,
+                    "usage: niu profile use <name> [--local]",
+                );
             };
             let local = rest.iter().any(|a| a == "--local" || a == "--project");
             match config::use_profile(name, local) {
-                Ok(path) => emit(format, &json!({ "ok": true, "active": name, "local": local, "written_to": path.display().to_string() })),
+                Ok(path) => emit(
+                    format,
+                    &json!({ "ok": true, "active": name, "local": local, "written_to": path.display().to_string() }),
+                ),
                 Err(e) => fail(format, EXIT_LOCAL_ERROR, &e),
             }
         }
-        other => fail(format, EXIT_LOCAL_ERROR, &format!("unknown profile subcommand '{other}'")),
+        other => fail(
+            format,
+            EXIT_LOCAL_ERROR,
+            &format!("unknown profile subcommand '{other}'"),
+        ),
     }
 }
 
 fn handle_launch(format: OutputFormat, cfg: &config::ResolvedConfig, rest: &[String]) {
     let Some(agent) = rest.first() else {
-        fail(format, EXIT_LOCAL_ERROR, "usage: niu launch <claude|codex|opencode|aider> [--model <m>] --print");
+        fail(
+            format,
+            EXIT_LOCAL_ERROR,
+            "usage: niu launch <claude|codex|opencode|aider> [--model <m>] --print",
+        );
     };
     let model = find_flag(rest, "--model").or_else(|| find_flag(rest, "-m"));
     match launch::plan(agent, cfg, model) {

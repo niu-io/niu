@@ -14505,6 +14505,359 @@ paths:
           - installation_admin
         required_capability: read
         scope: workspace
+  /api/v1/workspaces/{workspace}/filters:
+    get:
+      operationId: listWorkspaceFilters
+      summary: List built-in mode and consented external sidecars for a workspace
+      description: Requires workspace read access. Returns the workspace's effective
+        niu-guardrails-basic mode and enabled external sidecars with consent
+        status and whether the stored configuration_fingerprint matches the
+        current sidecar revision.
+      security:
+        - bearerAuth: []
+      x-niu-implementation: implemented
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Workspace UUID or readable slug.
+      responses:
+        "200":
+          description: Workspace basic mode and external sidecar bindings
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - basic_mode
+                      - filters
+                    properties:
+                      basic_mode:
+                        type: string
+                        enum:
+                          - observe
+                          - redact_restore
+                          - redact
+                          - block
+                      filters:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - display_name
+                            - provider_kind
+                            - default_mode
+                            - configuration_fingerprint
+                            - enabled
+                            - mode
+                            - consent_to_external_processing
+                            - stale_fingerprint
+                          properties:
+                            id:
+                              type: string
+                            display_name:
+                              type: string
+                            provider_kind:
+                              type: string
+                              enum:
+                                - openguardrails
+                                - http_evaluate
+                            default_mode:
+                              type: string
+                              enum:
+                                - shadow
+                                - filter
+                            configuration_fingerprint:
+                              type: string
+                              pattern: ^[0-9a-f]{64}$
+                            enabled:
+                              type: boolean
+                            mode:
+                              type: string
+                              enum:
+                                - shadow
+                                - filter
+                            consent_to_external_processing:
+                              type: boolean
+                            stale_fingerprint:
+                              type: boolean
+        "401":
+          description: Authentication required
+        "403":
+          description: Workspace read access required
+        "404":
+          description: Workspace not found
+        "503":
+          description: Storage temporarily unavailable
+      tags:
+        - Guardrails
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: read
+        scope: workspace
+  /api/v1/workspaces/{workspace}/filters/basic:
+    put:
+      operationId: setWorkspaceBasicGuardrailsMode
+      summary: Override niu-guardrails-basic mode for a workspace
+      description: Requires workspace write access. Persists the workspace's
+        niu-guardrails-basic mode override and updates the lock-free runtime
+        coordinator immediately. Body limit is 4 KiB.
+      security:
+        - bearerAuth: []
+      x-niu-implementation: implemented
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Workspace UUID or readable slug.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - mode
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - observe
+                    - redact_restore
+                    - redact
+                    - block
+      responses:
+        "200":
+          description: Workspace basic guardrails mode updated
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - basic_mode
+                    properties:
+                      basic_mode:
+                        type: string
+                        enum:
+                          - observe
+                          - redact_restore
+                          - redact
+                          - block
+        "400":
+          description: Invalid mode payload
+        "401":
+          description: Authentication required
+        "403":
+          description: Workspace write access required
+        "404":
+          description: Workspace not found
+        "503":
+          description: Storage temporarily unavailable
+      tags:
+        - Guardrails
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
+        scope: workspace
+  /api/v1/workspaces/{workspace}/filters/{filter}:
+    put:
+      operationId: bindWorkspaceExternalFilter
+      summary: Opt a workspace into an external sidecar with explicit consent and
+        SHA-256 fingerprint
+      description: Requires workspace write access. Enforces explicit external
+        processing consent (consent_to_external_processing must be true) and
+        rejects disabled sidecars or stale/mismatched configuration_fingerprint
+        values. Persists the binding and reloads the runtime coordinator. Body
+        limit is 4 KiB.
+      security:
+        - bearerAuth: []
+      x-niu-implementation: implemented
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Workspace UUID or readable slug.
+        - name: filter
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]{0,63}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - mode
+                - configuration_fingerprint
+                - consent_to_external_processing
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - shadow
+                    - filter
+                configuration_fingerprint:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
+                consent_to_external_processing:
+                  type: boolean
+      responses:
+        "200":
+          description: Workspace external sidecar binding saved
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                      - organization_id
+                      - project_id
+                      - filter_id
+                      - mode
+                      - configuration_fingerprint
+                      - consent_to_external_processing
+                      - consented_by
+                    properties:
+                      organization_id:
+                        type: string
+                        format: uuid
+                      project_id:
+                        type: string
+                        format: uuid
+                        description: Workspace scope (legacy API identifier).
+                      filter_id:
+                        type: string
+                      mode:
+                        type: string
+                        enum:
+                          - shadow
+                          - filter
+                      configuration_fingerprint:
+                        type: string
+                        pattern: ^[0-9a-f]{64}$
+                      consent_to_external_processing:
+                        type: boolean
+                      consented_by:
+                        type: string
+        "400":
+          description: Missing explicit consent, disabled sidecar, or mismatched
+            configuration fingerprint
+        "401":
+          description: Authentication required
+        "403":
+          description: Workspace write access required
+        "404":
+          description: Workspace or external sidecar not found
+        "503":
+          description: Storage temporarily unavailable
+      tags:
+        - Guardrails
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
+        scope: workspace
+    delete:
+      operationId: unbindWorkspaceExternalFilter
+      summary: Remove a workspace's opt-in binding to an external sidecar
+      description: Requires workspace write access. Deletes the workspace's opt-in
+        binding for the given external sidecar (idempotent) and updates the
+        lock-free runtime coordinator immediately.
+      security:
+        - bearerAuth: []
+      x-niu-implementation: implemented
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Workspace UUID or readable slug.
+        - name: filter
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9_-]{0,63}$
+      responses:
+        "200":
+          description: Workspace external sidecar binding removed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - deleted
+                      - id
+                    properties:
+                      deleted:
+                        type: boolean
+                        const: true
+                      id:
+                        type: string
+        "401":
+          description: Authentication required
+        "403":
+          description: Workspace write access required
+        "404":
+          description: Workspace not found
+        "503":
+          description: Storage temporarily unavailable
+      tags:
+        - Guardrails
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
+        scope: workspace
   /api/v1/auth/preferences:
     get:
       operationId: getMemberPreferences
