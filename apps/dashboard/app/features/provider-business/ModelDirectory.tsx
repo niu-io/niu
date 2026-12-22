@@ -443,8 +443,27 @@ export default function ModelDirectory() {
               className={compare ? "grid min-w-0 items-center gap-3 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_13rem]" : "flex flex-wrap items-center justify-between gap-3 py-4"}
             >
               <div className="min-w-0 flex-1 basis-64 space-y-1">
-                {/:batch$/i.test(id) && <Badge variant="secondary">{t('Batch processing','批处理')}</Badge>}
-                <h2 className="break-words text-sm font-semibold">{display || name}</h2>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {/:batch$/i.test(id) && <Badge variant="secondary">{t('Batch processing','批处理')}</Badge>}
+                  <h2 className="break-words text-sm font-semibold">{display || name}</h2>
+                  {model && <Badge variant="secondary" className="font-normal">
+                    {item.imported ? t('Imported · review cost', '已导入，待核价') : paused
+                        ? t('Disabled', '已停用')
+                        : group(item) === 'ready'
+                          ? record
+                            ? t('Verified routes', '已验证渠道')
+                            : t('Callable model', '模型可调用')
+                          : model.upstream_isolated || record?.health_isolated
+                            ? isolationReason(record?.health_issue ?? model.health_issue, t)
+                            : record?.pricing_status === 'missing_agreement'
+                              ? t('Needs a cost', '待填写成本')
+                              : record
+                                ? t('Check cost or verification', '待核价或验证')
+                                : loading
+                                  ? t('Checking status…', '正在核对状态…')
+                                  : t('Configured', '已添加')}
+                  </Badge>}
+                </div>
                 {model && display && display !== name && name !== id && <p className="break-all text-xs text-muted-foreground">{t('API model ID', '调用 ID')} · {name}</p>}
                 {model && name !== id
                   ? <p className="break-all text-xs text-muted-foreground">{t('Upstream', '上游')} · {id}</p>
@@ -466,23 +485,6 @@ export default function ModelDirectory() {
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 md:justify-end">
-              {model && <Badge variant="secondary">
-                {item.imported ? t('Imported · review cost', '已导入，待核价') : paused
-                    ? t('Disabled', '已停用')
-                    : group(item) === 'ready'
-                      ? record
-                        ? t('Verified routes', '已验证渠道')
-                        : t('Callable model', '模型可调用')
-                      : model.upstream_isolated || record?.health_isolated
-                        ? isolationReason(record?.health_issue ?? model.health_issue, t)
-                        : record?.pricing_status === 'missing_agreement'
-                          ? t('Needs a cost', '待填写成本')
-                          : record
-                            ? t('Check cost or verification', '待核价或验证')
-                            : loading
-                              ? t('Checking status…', '正在核对状态…')
-                              : t('Configured', '已添加')}
-              </Badge>}
               {model && group(item) === 'ready' && (
                 <Button asChild size="sm" variant="ghost">
                   <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(name)}`}>

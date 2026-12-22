@@ -291,6 +291,10 @@ export function AddChannelModels({
     return '';
   }
   const reasons = new Map(available.map(m => [m.id, reviewReason(m)]));
+  const selectedReasons = selectedRows.map(m => reasons.get(m.id) ?? '');
+  const sharedReason = selectedReasons.length > 0 && selectedReasons[0] !== '' && selectedReasons.every(r => r === selectedReasons[0])
+    ? selectedReasons[0]
+    : '';
   const needsReview = selectedRows.filter(m => reasons.get(m.id)).length;
   const priced = selectedRows.length - needsReview;
   const wrongBudget = selectedRows.some(m => (m.public_text_price?.currency ?? 'USD') !== probeCurrency);
@@ -390,7 +394,7 @@ export function AddChannelModels({
                           setRequestKey({ id: v });
                           setSelected([]);
                           setReview(false);
-                          setPublish(true);
+                          setPublish(false);
                           setExact(undefined);
                           setQuery('');
                         }
@@ -435,6 +439,7 @@ export function AddChannelModels({
                     `${catalog.length} in catalog · ${available.length} available to add · ${selected.length} selected`,
                     `上游 ${catalog.length} 个 · 可添加 ${available.length} 个 · 已选 ${selected.length} 个`,
                   )}
+                  {selected.length >= 450 && ` · ${t('Max 500 per batch', '单批最多 500 个')}`}
                 </p>
               )}
               <div className="max-h-[41dvh] overflow-y-auto divide-y border-y">
@@ -488,33 +493,40 @@ export function AddChannelModels({
           </div>
         )}
         {!picking && catalog && selected.length > 0 && (!exact || !changed) && (
-          <div className="max-h-[38dvh] divide-y overflow-y-auto">
-            {selected.map((id) => (
-              <div key={id} className="py-1.5">
-                {!exact && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="break-all text-sm">{id}</span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      aria-label={t('Remove ', '移除 ') + id}
-                      onClick={() => {if (selected.length === 1) setConfirming(false);setSelected((ids) => ids.filter((v) => v !== id));}}
-                    >
-                      {t('Remove', '移除')}
-                    </Button>
-                  </div>
-                )}
-                {available.some((m) => m.id === id) ? (
-                  <>
-                    {reasons.get(id) && <p className="mb-1 text-xs font-medium text-amber-800 dark:text-amber-300">{reasons.get(id)}</p>}
-                    {quote(id)}
-                  </>
-                ) : (
-                  <p className="text-destructive">{t('No longer available to add', '已添加或已下架')}</p>
-                )}
-              </div>
-            ))}
+          <div className="space-y-2">
+            {sharedReason && (
+              <p className="text-xs font-medium text-amber-800 dark:text-amber-300" role="status">
+                {sharedReason}
+              </p>
+            )}
+            <div className="max-h-[38dvh] divide-y overflow-y-auto">
+              {selected.map((id) => (
+                <div key={id} className="py-1.5">
+                  {!exact && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="break-all text-sm">{id}</span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        aria-label={t('Remove ', '移除 ') + id}
+                        onClick={() => {if (selected.length === 1) setConfirming(false);setSelected((ids) => ids.filter((v) => v !== id));}}
+                      >
+                        {t('Remove', '移除')}
+                      </Button>
+                    </div>
+                  )}
+                  {available.some((m) => m.id === id) ? (
+                    <>
+                      {!sharedReason && reasons.get(id) && <p className="mb-1 text-xs font-medium text-amber-800 dark:text-amber-300">{reasons.get(id)}</p>}
+                      {quote(id)}
+                    </>
+                  ) : (
+                    <p className="text-destructive">{t('No longer available to add', '已添加或已下架')}</p>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
         {!picking && !changed && catalog && <div className="space-y-2.5 border-t border-border/60 pt-3 text-sm">

@@ -313,7 +313,7 @@ function statusBadge(
 ): { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' } {
   switch (status) {
     case 'active':
-      return { label: t('Active', '生效中'), variant: 'default' };
+      return { label: t('Active', '生效中'), variant: 'secondary' };
     case 'scheduled':
       return { label: t('Scheduled', '待生效'), variant: 'secondary' };
     case 'draft':
@@ -1764,11 +1764,16 @@ export default function ProviderProcurementAgreements({
                 <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
                   <p className="font-medium text-foreground">
                     {conflictActive
-                      ? format('Latest active version on server (v{0})', [conflictActive.revision])
-                      : format('Currently active on this scope (v{0})', [existingActive.revision])}
+                      ? t('Latest active version on server', '服务器当前生效约定')
+                      : t('Currently active on this scope', '该范围当前生效约定')}
                   </p>
                   <p className="mt-0.5">
-                    {existingActive.raw_expression || t('Existing structured terms', '既有结构化约定')} ·{' '}
+                    {(existingActive.terms_json?.length
+                      ? existingActive.terms_json
+                          .map(term => summarizeTerm(term, existingActive.currency, t, format, isZh))
+                          .join(' · ')
+                      : existingActive.raw_expression || t('Existing structured terms', '既有结构化约定'))}{' '}
+                    ·{' '}
                     {formatDateWindow(
                       existingActive.effective_from,
                       existingActive.effective_until,
@@ -1880,12 +1885,16 @@ export default function ProviderProcurementAgreements({
                     <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
                       <p className="font-medium text-foreground">
                         {conflictActive
-                          ? format('Latest active version on server (v{0})', [conflictActive.revision])
-                          : format('Currently active on this scope (v{0})', [existingActive.revision])}
+                          ? t('Latest active version on server', '服务器当前生效约定')
+                          : t('Currently active on this scope', '该范围当前生效约定')}
                       </p>
                       <p className="mt-0.5">
-                        {existingActive.raw_expression ||
-                          t('Existing structured terms', '既有结构化约定')}{' '}
+                        {(existingActive.terms_json?.length
+                          ? existingActive.terms_json
+                              .map(term => summarizeTerm(term, existingActive.currency, t, format, isZh))
+                              .join(' · ')
+                          : existingActive.raw_expression ||
+                            t('Existing structured terms', '既有结构化约定'))}{' '}
                         ·{' '}
                         {formatDateWindow(
                           existingActive.effective_from,

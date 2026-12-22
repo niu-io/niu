@@ -129,7 +129,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
-  const { capLabel,budgetFields,probeCurrency,capNanos } = useProbeBudget(apiBase);
+  const { capLabel, budgetFields, probeCurrency, capNanos, reviewFirst, reviewNotice } = useProbeBudget(apiBase);
   const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
   const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
   const [protocolError, setProtocolError] = useState('');
@@ -156,7 +156,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   }, [model?.alias, model?.revision, internalShared, adapter, renameDraft]);
 
   async function runProtocolQualification() {
-    if (!onQualifyProtocols || qualifyingProtocols) return;
+    if (!onQualifyProtocols || qualifyingProtocols || reviewFirst) return;
     setQualifyingProtocols(true);
     setProtocolError('');
     try {
@@ -247,8 +247,18 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     });
   }
 
+  function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b));
+      return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+  }
   const changingTarget = !!model && upstreamModel.trim() !== model.upstream_model;
-  const capabilitiesChanged = !!model && JSON.stringify(capabilities) !== JSON.stringify(model.capabilities);
+  const capabilitiesChanged = !!model && canonicalJson(capabilities) !== canonicalJson(model.capabilities);
   const unchanged = !!model && !changingTarget && !capabilitiesChanged && alias.trim() === model.alias &&
     publicCatalog === model.public_catalog && enabled === model.enabled;
   function withoutName(value: ModelCapabilities) {
@@ -299,10 +309,10 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
     {saveError && <p role="alert" className="error-text">{uiT(saveError)}</p>}
     {renameDraft !== undefined && model && (
-      <p className="break-all text-sm" role="status">
+      <p className="text-sm" role="status">
         {uiT('This model changed. Your draft is here. Review the latest name before saving again.',
           '模型资料已更新，已保留你输入的名称。请核对当前名称后再保存。')}
-        {' '}{uiT('Current name', '当前名称')} · {model.capabilities.catalog?.name || model.upstream_model}
+        {' '}{uiT('Current name', '当前名称')} · <span className="break-all">{model.capabilities.catalog?.name || model.upstream_model}</span>
       </p>
     )}
     {connectionField}
@@ -380,7 +390,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
             return { ...current, catalog: { ...current.catalog, name: name || null } };
           });
         }} />
-      <p className="break-all text-xs text-muted-foreground">{uiT('Keeps the model ID and price unchanged.', '不影响调用 ID 与价格。')}</p>
+      <p className="text-xs text-muted-foreground">{uiT('Keeps the model ID and price unchanged.', '不影响调用 ID 与价格。')}</p>
       <p className="break-all font-mono text-xs">{callableId || model.public_model_id || model.alias}</p>
     </div>}
     {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
@@ -421,14 +431,20 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
-              {budgetFields(qualifyingProtocols || !!disabled,'protocol')}
-              <p className="text-xs text-muted-foreground">{uiT(`Max ${capLabel}. Existing prices stay unchanged.`, `最多 ${capLabel}，已有报价不变。`)}</p>
+              {reviewFirst ? (
+                <p className="text-xs text-muted-foreground">{reviewNotice}</p>
+              ) : (
+                <>
+                  {budgetFields(qualifyingProtocols || !!disabled,'protocol')}
+                  <p className="text-xs text-muted-foreground">{uiT(`Max ${capLabel}. Existing prices stay unchanged.`, `最多 ${capLabel}，已有报价不变。`)}</p>
+                </>
+              )}
             </div>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              disabled={disabled || qualifyingProtocols}
+              disabled={disabled || qualifyingProtocols || reviewFirst}
               onClick={() => void runProtocolQualification()}
             >
               {qualifyingProtocols

@@ -143,6 +143,60 @@ function describeJobFailure(
   return msg || uiT('Verification did not complete.', '核验未完成。');
 }
 
+function useJobPoller(
+  token: string,
+  active: boolean,
+  connectionId: string | undefined,
+  jobId: string | undefined,
+  pickJob: (data: ProviderCredentialOnboardingState, id: string) => VendorOnboardingJob | null | undefined,
+  onJob: (job: VendorOnboardingJob, state: ProviderCredentialOnboardingState) => void,
+  onProgressLost: (lost: boolean) => void,
+  onFinished?: (job: VendorOnboardingJob) => void,
+) {
+  const callbacksRef = useRef({ pickJob, onJob, onProgressLost, onFinished });
+  callbacksRef.current = { pickJob, onJob, onProgressLost, onFinished };
+  useEffect(() => {
+    if (!active || !connectionId || !jobId || !token) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    let attempts = 0;
+    let misses = 0;
+    const poll = async () => {
+      try {
+        const res = await request<{ data: ProviderCredentialOnboardingState }>(
+          token,
+          `/api/v1/admin/providers/connections/${encodeURIComponent(connectionId)}/onboarding`,
+        );
+        if (cancelled) return;
+        const found = callbacksRef.current.pickJob(res.data, jobId);
+        if (!found) {
+          if (++misses >= 3) callbacksRef.current.onProgressLost(true);
+          return;
+        }
+        misses = 0;
+        callbacksRef.current.onProgressLost(false);
+        callbacksRef.current.onJob(found, res.data);
+        if (!['queued', 'running'].includes(found.status)) {
+          cancelled = true;
+          callbacksRef.current.onFinished?.(found);
+        }
+      } catch {
+        if (!cancelled && ++misses >= 3) callbacksRef.current.onProgressLost(true);
+      } finally {
+        if (!cancelled) {
+          attempts += 1;
+          timer = window.setTimeout(() => void poll(), Math.min(6000, 1200 + 400 * attempts));
+        }
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [active, connectionId, jobId, token]);
+}
+
 export default function ProvidersView({ token, session, refreshWorkspace, catalogPath: _catalogPath = '/workspaces', providerId: explicitProviderId, providerSlug, fixedConnectionId, organizationId, embedded = false }: {
   catalogPath?: string;
   embedded?: boolean;
@@ -183,17 +237,24 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [quickAddAlias, setQuickAddAlias] = useState('');
   const [quickAddCustomMode, setQuickAddCustomMode] = useState(false);
   const quickAddIdemRef = useRef<string>(crypto.randomUUID());
+  const verifyIdemRef = useRef<string>(crypto.randomUUID());
+  const rotateIdemRef = useRef<string>(crypto.randomUUID());
+  const resumeIdemRef = useRef<string>(crypto.randomUUID());
   const [resumeTarget, setResumeTarget] = useState<ProviderConnection | null>(null);
   const [resumeAutoPublishRetail, setResumeAutoPublishRetail] = useState(false);
   const [resumeJob, setResumeJob] = useState<VendorOnboardingJob | null>(null);
+  const [resumeProgressLost, setResumeProgressLost] = useState(false);
   const [onboardingById, setOnboardingById] = useState<Record<string, ProviderCredentialOnboardingState>>({});
   const [editKeyName, setEditKeyName] = useState('');
   const [editKeySecret, setEditKeySecret] = useState('');
   const [editEndpointBase, setEditEndpointBase] = useState('');
   const [keyFilter, setKeyFilter] = useState('');
   const [rotateJob, setRotateJob] = useState<VendorOnboardingJob | null>(null);
+  const [rotateProgressLost, setRotateProgressLost] = useState(false);
   const [verifyJob, setVerifyJob] = useState<VendorOnboardingJob | null>(null);
+  const [verifyProgressLost, setVerifyProgressLost] = useState(false);
   const [allowUnprovenDeactivation, setAllowUnprovenDeactivation] = useState(false);
+  const [acknowledgeLostModels, setAcknowledgeLostModels] = useState(false);
   const [reconnectingConnection, setReconnectingConnection] = useState<ProviderConnection | null>(null);
   const [reconnectApiKey, setReconnectApiKey] = useState('');
   const [disableTarget, setDisableTarget] = useState<ProviderConnection | null>(null);
@@ -259,8 +320,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     credentialTrigger.current = trigger;
     setError('');
     setRotateJob(null);
+    setRotateProgressLost(false);
     setVerifyJob(null);
+    setVerifyProgressLost(false);
     setAllowUnprovenDeactivation(false);
+    setAcknowledgeLostModels(false);
+    rotateIdemRef.current = crypto.randomUUID();
     setActiveConnectionId(connection.id);
     setEditKeySecret('');
     setEditMode('rotate');
@@ -283,7 +348,10 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     credentialTrigger.current = trigger;
     setError('');
     setRotateJob(null);
+    setRotateProgressLost(false);
     setVerifyJob(null);
+    setVerifyProgressLost(false);
+    verifyIdemRef.current = crypto.randomUUID();
     setActiveConnectionId(connection.id);
     setEditMode('verify');
   }
@@ -304,8 +372,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     setEditKeySecret('');
     setEditEndpointBase('');
     setRotateJob(null);
+    setRotateProgressLost(false);
     setVerifyJob(null);
+    setVerifyProgressLost(false);
     setAllowUnprovenDeactivation(false);
+    setAcknowledgeLostModels(false);
     setError('');
   }
 
@@ -567,131 +638,64 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     };
   }, [loadOnboardingStates]);
 
-  const resumePolling = Boolean(
-    resumeTarget &&
-    resumeJob &&
-    ['queued', 'running'].includes(resumeJob.status),
+  const finishJobRefresh = useCallback(async () => {
+    invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
+    window.dispatchEvent(new Event('niu:provider-profile-updated'));
+    window.dispatchEvent(new Event('niu:provider-connections-updated'));
+    await reloadConnections(undefined, true);
+    void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
+  }, [token, reloadConnections, refreshWorkspace]);
+
+  useJobPoller(
+    token,
+    Boolean(resumeTarget && resumeJob && ['queued', 'running'].includes(resumeJob.status)),
+    resumeTarget?.id,
+    resumeJob?.id,
+    (data, id) => data.recent_jobs.find(j => j.id === id) ?? data.latest_job,
+    (found, data) => {
+      if (resumeTarget) setOnboardingById(prev => ({ ...prev, [resumeTarget.id]: data }));
+      setResumeJob(found);
+    },
+    setResumeProgressLost,
+    found => {
+      void finishJobRefresh();
+      if (found.status === 'succeeded' && found.ready_count > 0) {
+        setNotice(
+          uiT(
+            'API key re-verified and resumed. No live traffic requests have arrived since recovery yet.',
+            '密钥已重新验证并恢复服务；恢复后尚未收到新的实际请求。',
+          ),
+        );
+      }
+    },
   );
 
-  useEffect(() => {
-    if (!resumePolling || !resumeTarget || !resumeJob || !token) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const res = await request<{ data: ProviderCredentialOnboardingState }>(
-          token,
-          `/api/v1/admin/providers/connections/${encodeURIComponent(resumeTarget.id)}/onboarding`,
-        );
-        if (cancelled) return;
-        setOnboardingById(prev => ({ ...prev, [resumeTarget.id]: res.data }));
-        const found = res.data.recent_jobs.find(j => j.id === resumeJob.id) ?? res.data.latest_job;
-        if (found) {
-          setResumeJob(found);
-          if (!['queued', 'running'].includes(found.status)) {
-            invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
-            window.dispatchEvent(new Event('niu:provider-profile-updated'));
-            window.dispatchEvent(new Event('niu:provider-connections-updated'));
-            await reloadConnections(undefined, true);
-            void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
-            if (found.status === 'succeeded' && found.ready_count > 0) {
-              setNotice(
-                uiT(
-                  'API key re-verified and resumed. No live traffic requests have arrived since recovery yet.',
-                  '密钥已重新验证并恢复服务；恢复后尚未收到新的实际请求。',
-                ),
-              );
-            }
-          }
-        }
-      } catch {
-        // Retry on next tick.
+  useJobPoller(
+    token,
+    Boolean(editMode === 'rotate' && activeConnection && rotateJob && ['queued', 'running'].includes(rotateJob.status)),
+    activeConnection?.id,
+    rotateJob?.id,
+    (data, id) => data.recent_jobs.find(j => j.id === id) ?? data.active_rotation,
+    found => setRotateJob(found),
+    setRotateProgressLost,
+    found => {
+      if (found.status === 'succeeded') {
+        void finishJobRefresh();
+        setNotice(uiT('Replacement API key verified and switched into service.', '新密钥已验证并切换生效。'));
       }
-    };
-    const timer = window.setInterval(() => { void poll(); }, 1500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [resumePolling, resumeTarget, resumeJob, token, reloadConnections, refreshWorkspace, uiT]);
-
-  const rotationPolling = Boolean(
-    editMode === 'rotate' &&
-    activeConnection &&
-    rotateJob &&
-    ['queued', 'running'].includes(rotateJob.status),
+    },
   );
 
-  useEffect(() => {
-    if (!rotationPolling || !activeConnection || !rotateJob || !token) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const res = await request<{ data: ProviderCredentialOnboardingState }>(
-          token,
-          `/api/v1/admin/providers/connections/${encodeURIComponent(activeConnection.id)}/onboarding`,
-        );
-        if (cancelled) return;
-        const found = res.data.recent_jobs.find(j => j.id === rotateJob.id) ?? res.data.active_rotation;
-        if (found) {
-          setRotateJob(found);
-          if (found.status === 'succeeded') {
-            invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
-            window.dispatchEvent(new Event('niu:provider-profile-updated'));
-            window.dispatchEvent(new Event('niu:provider-connections-updated'));
-            await reloadConnections(undefined, true);
-            void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
-            setNotice('Replacement API key verified and switched into service.');
-          }
-        }
-      } catch {
-        // Retry on next tick.
-      }
-    };
-    const timer = window.setInterval(() => { void poll(); }, 1500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [rotationPolling, activeConnection, rotateJob, token, reloadConnections, refreshWorkspace, uiT]);
-
-  const verifyPolling = Boolean(
-    editMode === 'verify' &&
-    activeConnection &&
-    verifyJob &&
-    ['queued', 'running'].includes(verifyJob.status),
+  useJobPoller(
+    token,
+    Boolean(editMode === 'verify' && activeConnection && verifyJob && ['queued', 'running'].includes(verifyJob.status)),
+    activeConnection?.id,
+    verifyJob?.id,
+    (data, id) => data.recent_jobs.find(j => j.id === id) ?? data.latest_job,
+    found => setVerifyJob(found),
+    setVerifyProgressLost,
+    () => { void finishJobRefresh(); },
   );
-
-  useEffect(() => {
-    if (!verifyPolling || !activeConnection || !verifyJob || !token) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const res = await request<{ data: ProviderCredentialOnboardingState }>(
-          token,
-          `/api/v1/admin/providers/connections/${encodeURIComponent(activeConnection.id)}/onboarding`,
-        );
-        if (cancelled) return;
-        const found = res.data.recent_jobs.find(j => j.id === verifyJob.id) ?? res.data.latest_job;
-        if (found) {
-          setVerifyJob(found);
-          if (!['queued', 'running'].includes(found.status)) {
-            invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
-            window.dispatchEvent(new Event('niu:provider-profile-updated'));
-            window.dispatchEvent(new Event('niu:provider-connections-updated'));
-            await reloadConnections(undefined, true);
-            void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
-          }
-        }
-      } catch {
-        // Retry on next tick.
-      }
-    };
-    const timer = window.setInterval(() => { void poll(); }, 1500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [verifyPolling, activeConnection, verifyJob, token, reloadConnections, refreshWorkspace]);
 
   async function startCredentialVerification(connection: ProviderConnection, publishAtCost: boolean) {
     await mutate(async (signal, generation) => {
@@ -706,10 +710,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: publishAtCost,
           retail_publication_consent: publishAtCost,
+          idempotency_key: verifyIdemRef.current,
         },
         signal,
       );
       if (signal.aborted || generation !== authGeneration.current) return;
+      verifyIdemRef.current = crypto.randomUUID();
       setVerifyJob(res.data);
       if (!['queued', 'running'].includes(res.data.status)) {
         invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
@@ -764,10 +770,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           probe_budget_authorized: true,
           probe_budget_currency: probeCurrency,
           probe_budget_cap_nanos: capNanos,
+          idempotency_key: rotateIdemRef.current,
         },
         signal,
       );
       if (signal.aborted || generation !== authGeneration.current) return;
+      rotateIdemRef.current = crypto.randomUUID();
       setEditKeySecret('');
       setRotateJob(res.data);
       invalidateForMutation(token, '/api/v1/admin/providers','POST');
@@ -926,11 +934,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: authorizeRetailPublish,
           retail_publication_consent: authorizeRetailPublish,
-          idempotency_key: crypto.randomUUID(),
+          idempotency_key: resumeIdemRef.current,
         },
         signal,
       );
       if (signal.aborted || generation !== authGeneration.current) return;
+      resumeIdemRef.current = crypto.randomUUID();
       if (result.data?.job) {
         // Real durable re-verification accepted (202): keep dialog open and poll until verified or failed!
         setResumeJob(result.data.job);
@@ -1237,11 +1246,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         : disabledModels.length > 0
                           ? uiF('{0} callable', [0])
                           : uiT('Enabled', '已启用');
-          const statusBadgeVariant = isUpstreamIsolated
-            ? 'destructive'
-            : isReady && !isWaitingPricing && !isAwaitingRetail && !(effectiveCallableCount === 0 && disabledModels.length > 0)
-              ? 'secondary'
-              : 'outline';
+          const statusBadgeVariant = isReady && !isUpstreamIsolated && !isWaitingPricing && !isAwaitingRetail && !(effectiveCallableCount === 0 && disabledModels.length > 0)
+            ? 'secondary'
+            : 'outline';
+          const statusBadgeClass = isUpstreamIsolated
+            ? 'border-amber-500/45 text-amber-700 dark:text-amber-400'
+            : undefined;
           const activePoolCount = pooledConnectionsFor(connection, connections).filter(
             candidate => candidate.enabled && candidate.has_credential,
           ).length;
@@ -1264,11 +1274,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-foreground break-words">{connection.name}</h2>
-                      <Badge variant={statusBadgeVariant}>
+                      <Badge variant={statusBadgeVariant} className={statusBadgeClass}>
                         {statusBadgeLabel}
                       </Badge>
                       {isReady && !isUpstreamIsolated && !effectiveIsolatedCount && isCoolingDown && (
-                        <Badge variant="destructive">
+                        <Badge variant="outline" className="border-amber-500/45 text-amber-700 dark:text-amber-400">
                           {isCooldownAwaitingVerification
                             ? uiT('Awaiting verification', '待验证恢复')
                             : uiT('Cooling down', '冷却中')}
@@ -1324,6 +1334,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onClick={event => {
                         credentialTrigger.current = event.currentTarget;
                         setError('');
+                        setResumeProgressLost(false);
+                        resumeIdemRef.current = crypto.randomUUID();
                         setResumeTarget(connection);
                       }}
                     >
@@ -1824,7 +1836,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         {resumeJob && (
           <div className="space-y-1.5 border-t border-border/60 pt-3 text-sm" role="status">
             {['queued', 'running'].includes(resumeJob.status) && (
-              <p className="text-muted-foreground">{uiT("Verifying in background… key stays paused until done.", "正在后台验证，通过前保持停用。")}</p>
+              <p className="text-muted-foreground">
+                {resumeProgressLost
+                  ? uiT("Unable to refresh progress right now. No need to resubmit.", "暂时无法读取进度，无需重复提交。")
+                  : uiT("Verifying in background… key stays paused until done.", "正在后台验证，通过前保持停用。")}
+              </p>
             )}
             {resumeJob.status === 'succeeded' && resumeJob.ready_count > 0 && (
               <p className="font-medium text-emerald-700 dark:text-emerald-400">
@@ -1940,7 +1956,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   </p>
                   {['queued', 'running'].includes(verifyJob.status) && (
                     <p className="text-xs text-muted-foreground">
-                      {uiT("Safe to close; runs in background.", "可关闭窗口，后台会继续。")}
+                      {verifyProgressLost
+                        ? uiT("Unable to refresh progress right now. No need to resubmit.", "暂时无法读取进度，无需重复提交。")
+                        : uiT("Safe to close; runs in background.", "可关闭窗口，后台会继续。")}
                     </p>
                   )}
                   {verifyJob.error_message && (
@@ -2068,7 +2086,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 <div className="space-y-4">
                   <div className="space-y-2 text-sm" role="status">
                     {['queued', 'running'].includes(rotateJob.status) && (
-                      <p>{uiT("Verifying candidate API key in the background… Your active key remains in service.", "正在后台核验候选密钥… 当前密钥持续提供服务。")}</p>
+                      <p>
+                        {rotateProgressLost
+                          ? uiT("Unable to refresh progress right now. Your active key remains in service.", "暂时无法读取换钥进度，原密钥仍持续提供服务。")
+                          : uiT("Verifying candidate API key in the background… Your active key remains in service.", "正在后台核验候选密钥… 当前密钥持续提供服务。")}
+                      </p>
                     )}
                     {rotateJob.status === 'succeeded' && (
                       <p>{uiT("New key is live. Your pricing didn’t change.", "新密钥已生效，已有报价不变。")}</p>
@@ -2089,11 +2111,20 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         {rotateJob.candidate_last4 && <p className="text-sm">{uiT('New key','新密钥')} · ••••{rotateJob.candidate_last4}</p>}
                         <p className="text-xs text-muted-foreground">{uiT('The current key stays active until you confirm.', '确认切换前，原密钥继续提供服务。')}</p>
                         {lostModels.length > 0 && (
-                          <div className="space-y-1 text-xs">
+                          <div className="space-y-1.5 text-xs">
                             <p className="font-medium">{uiT("Models not verified on the new key:", "新密钥未能覆盖的模型：")}</p>
                             <ul className="list-disc break-all pl-4 font-mono">
                               {lostModels.map(m => <li key={m}>{m}</li>)}
                             </ul>
+                            <Label className="flex cursor-pointer items-start gap-2 pt-1 font-normal">
+                              <Checkbox
+                                id="acknowledge-lost-models"
+                                checked={acknowledgeLostModels}
+                                onCheckedChange={checked => setAcknowledgeLostModels(checked === true)}
+                                disabled={busy}
+                              />
+                              {uiT('I understand these models are not covered on the new key', '我确认已知晓以上模型未被新密钥覆盖')}
+                            </Label>
                           </div>
                         )}
                         {unprovenOffers.length > 0 && (
@@ -2139,7 +2170,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         <Button
                           type="button"
                           variant="destructive"
-                          disabled={busy || (unprovenOffers.length > 0 && !allowUnprovenDeactivation)}
+                          disabled={busy || (unprovenOffers.length > 0 && !allowUnprovenDeactivation) || (lostModels.length > 0 && !acknowledgeLostModels)}
                           onClick={() => void confirmCandidateRotation()}
                         >
                           {busy ? uiT("Switching…", "正在切换…") : uiT("Confirm replacement", "确认替换")}

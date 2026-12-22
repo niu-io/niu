@@ -2088,7 +2088,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     {displayName && displayName !== m.upstream_model && (
                       <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>
                     )}
-                    {keys.length > 1 && !focusKey && (m.short_label || m.key_last4) && (
+                    {!focusKey && new Set(filtered.map(r => r.model.vendor_id)).size > 1 && (m.short_label || m.key_last4) && (
                       <p className="text-xs text-muted-foreground tabular-nums">
                         {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
                       </p>

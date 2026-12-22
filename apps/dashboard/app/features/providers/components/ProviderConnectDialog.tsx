@@ -67,7 +67,7 @@ export default function ProviderConnectDialog({
   const [name, setName] = useState(preset?.name ?? initialResult?.provider_name ?? '');
   const [keyAlias, setKeyAlias] = useState('');
   const [base, setBase] = useState(preset?.apiBase ?? initialResult?.vendor.api_base ?? '');
-  const { probeCurrency, reviewFirst, reviewNotice, capLabel, connectionBudget, resetBudget } = useProbeBudget(base);
+  const { probeCurrency, missingCurrency, reviewFirst, reviewNotice, capLabel, connectionBudget, resetBudget } = useProbeBudget(base);
   const [key, setKey] = useState('');
   const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
@@ -298,7 +298,16 @@ export default function ProviderConnectDialog({
                     : t(`Auto-tests eligible models up to ${capDisplay} and fills missing selling prices at cost.`, `自动试通已核价模型（上限 ${capDisplay}），并按成本补齐缺失售价。`)}
                 </p>
               )}
-              {reviewFirst && <p className="text-xs text-muted-foreground">{reviewNotice}</p>}
+              {reviewFirst && (
+                <p className="text-xs text-muted-foreground">
+                  {reviewNotice}{' '}
+                  {missingCurrency && (
+                    <Link to="/admin/settings" onClick={onClose} className="underline underline-offset-4 hover:text-foreground">
+                      {t('Set currency', '前往设置币种')}
+                    </Link>
+                  )}
+                </p>
+              )}
 
               <details className="text-sm">
                 <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
@@ -327,17 +336,26 @@ export default function ProviderConnectDialog({
                     )}
                   </div>
                   {action !== 'discover_only' && (
-                    <div className="grid gap-2">
+                    <div className="space-y-2">
                       {connectionBudget(busy, false)}
-                      <Label htmlFor="preset-probe-cap">{t(`Budget cap (${probeCurrency}, max 0.10)`, `验证预算上限（${probeCurrency}，最高 0.10）`)}</Label>
-                      <Input
-                        id="preset-probe-cap"
-                        inputMode="decimal"
-                        value={probeCapInput}
-                        onChange={event => { setProbeCapInput(event.target.value); setError(''); }}
-                        disabled={busy}
-                        placeholder="0.002"
-                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium">{t('Verification budget cap', '验证预算上限')}</span>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button id="preset-probe-cap" type="button" variant="outline" size="sm" disabled={busy}>
+                              {capDisplay} <ChevronDown className="size-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            {(['0.002', '0.01', '0.05', '0.1'] as const).map(amount => (
+                              <DropdownMenuItem key={amount} onSelect={() => { setProbeCapInput(amount); setError(''); }}>
+                                {probeCurrency} {amount}
+                                {probeCapInput === amount && <Check className="ml-auto size-4" />}
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
                     </div>
                   )}
                   <div className="grid gap-2">

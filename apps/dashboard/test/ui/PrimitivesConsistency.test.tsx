@@ -1401,7 +1401,7 @@ it('keeps reference prices visible without asking for another import after provi
   expect(admin).not.toContain('showEmptyBreakdowns');
   const settings = readFileSync(resolve('app/features/provider-business/ProviderSettings.tsx'), 'utf8');
   expect(settings).not.toContain('Manage keys');
-  expect(costs).toContain('keys.length > 1 && !focusKey');
+  expect(costs).toContain('!focusKey && new Set(filtered.map(r => r.model.vendor_id)).size > 1');
   expect(costs).toContain("import { formatRateMoney as money } from '@/lib/money'");
   expect(costs).toContain("t('Advanced billing', '高级计费项')");
   expect(costs).toContain('const refExceedsCost = Boolean(');

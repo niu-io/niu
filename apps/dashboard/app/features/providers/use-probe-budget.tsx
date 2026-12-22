@@ -61,7 +61,8 @@ export function useProbeBudget(base?: string) {
   // A budget selection cannot change the currency of a known channel.
   const knownCurrency = endpointCurrency(base);
   const channelCurrency = knownCurrency ?? probeCurrency;
-  const reviewFirst = !!failed || !currency || currency !== channelCurrency || probeCurrency !== channelCurrency;
+  const missingCurrency = !!failed || !currency;
+  const reviewFirst = missingCurrency || currency !== channelCurrency || probeCurrency !== channelCurrency;
   const reviewNotice = !currency || failed
     ? t('Free lookup works now. Set platform currency before running paid verification.', '可先免费查价，设置平台币种后再发起付费验证。')
     : knownCurrency && currency !== channelCurrency
@@ -131,5 +132,5 @@ export function useProbeBudget(base?: string) {
     if (reviewFirst || !cap) return null;
     return budgetFields(disabled, 'cap');
   }
-  return { probeCurrency, reviewFirst, reviewNotice, connectionBudget, currencyNotice, capLabel, capNanos, budgetFields, resetBudget };
+  return { probeCurrency, missingCurrency, reviewFirst, reviewNotice, connectionBudget, currencyNotice, capLabel, capNanos, budgetFields, resetBudget };
 }
