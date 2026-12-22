@@ -27,6 +27,7 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -748,25 +749,35 @@ function Administration({ token }: { token: string }) {
           /[\u0000-\u001f\u007f]/.test(reference) ||
           new TextEncoder().encode(reference).length > 200
         )
-          throw new Error('Enter a payment reference of at most 200 bytes without control characters.');
+          throw new Error('Enter a payment reference (up to 200 characters).');
         if (!settlementReady || paymentNanos === null) return;
         const customAmountNanos =
           paymentNanos === BigInt(settlementPreview.amount_nanos) ? undefined : paymentNanos.toString();
         settlementPreviewRequest.current?.abort();
         setSettlementPreviewLoading(false);
         setPaymentSubmitted(true);
-        const result = await request<{ data: SettlementResult }>(
-          token,
-          `/api/v1/admin/providers/${selected}/settlements`,
-          'POST',
-          {
-            idempotency_key: paymentKey,
-            payment_reference: reference,
-            currency: settlementCurrency,
-            cutoff_ms: cutoffMs,
-            ...(customAmountNanos ? { amount_nanos: customAmountNanos } : {}),
-          },
-        );
+        let result: { data: SettlementResult };
+        try {
+          result = await request<{ data: SettlementResult }>(
+            token,
+            `/api/v1/admin/providers/${selected}/settlements`,
+            'POST',
+            {
+              idempotency_key: paymentKey,
+              payment_reference: reference,
+              currency: settlementCurrency,
+              cutoff_ms: cutoffMs,
+              ...(customAmountNanos ? { amount_nanos: customAmountNanos } : {}),
+            },
+          );
+        } catch (cause) {
+          // Unlock fields on deterministic 4xx rejections so the user can fix input;
+          // stay locked only on ambiguous network/5xx outcomes to keep idempotency safe.
+          if (cause instanceof ProviderRequestError && cause.status >= 400 && cause.status < 500) {
+            setPaymentSubmitted(false);
+          }
+          throw cause;
+        }
         const recorded = result?.data;
         if (
           recorded &&
@@ -1224,7 +1235,21 @@ function Administration({ token }: { token: string }) {
               )}
             </>
           )}
-          {!internal && (section === 'overview' || (section === 'usage' && !emptyAnalytics) || section === 'settlements') && (
+          {!internal && section === 'settlements' && emptySettlements ? (
+            <Empty className="min-h-52 bg-transparent py-14">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <IconReceipt size={18} aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>{uiT('No payables or payments yet', '暂无应付或付款记录')}</EmptyTitle>
+                <EmptyDescription>
+                  {uiT('Balances and confirmed payments appear here once requests run.', '请求执行后，应付余额与付款记录会显示在这里。')}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+          {!internal && (section === 'overview' || section === 'settlements') && (
             <div className="provider-admin-block">
               <div className="provider-admin-section-heading">
                 <h2>{uiT('Provider payables · all periods', '供应商应付 · 全部时段')}</h2>
@@ -1262,7 +1287,7 @@ function Administration({ token }: { token: string }) {
               </div>
             </div>
           )}
-          {!internal && ((section === 'usage' && !emptyAnalytics) || section === 'settlements') && selected && (
+          {!internal && section === 'settlements' && selected && (
             <ProviderPayableBreakdowns
               token={token}
               providerId={selected}
@@ -1270,7 +1295,7 @@ function Administration({ token }: { token: string }) {
               onReconciled={() => setRevision((value) => value + 1)}
             />
           )}
-          {!internal && ((section === 'usage' && !emptyAnalytics) || section === 'settlements') && (
+          {!internal && section === 'settlements' && (
             <>
               <div className="provider-admin-section-heading">
                 <h2>{uiT('Payment history')}</h2>
@@ -1308,6 +1333,8 @@ function Administration({ token }: { token: string }) {
                   </EmptyHeader>
                 </Empty>
               )}
+            </>
+          )}
             </>
           )}
         </section>
@@ -1384,7 +1411,7 @@ function Administration({ token }: { token: string }) {
             </DialogClose>
           </DialogHeader>
           {error && (
-            <p role="alert" className="error-text">
+            <p role="alert" className="text-sm text-destructive">
               {uiT(error)}
             </p>
           )}
@@ -1418,7 +1445,13 @@ function Administration({ token }: { token: string }) {
               )}
             </>
           )}
-          <form onSubmit={(event) => void submit(event)} className="provider-admin-form">
+          <form
+            onSubmit={(event) => void submit(event)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+            }}
+            className="provider-admin-form"
+          >
             {dialog === 'offer' && (
               <>
                 <div className="grid gap-2">
@@ -1511,8 +1544,8 @@ function Administration({ token }: { token: string }) {
               <>
                 <p className="text-xs text-muted-foreground">
                   {uiT(
-                    'Logs a completed external payment (FIFO allocation, no transfer sent).',
-                    '仅登记已完成的外部付款（按时间先后核销，不会发起转账）。',
+                    'Logs a completed external payment (no transfer sent). Oldest unpaid items clear first.',
+                    '仅登记已完成的外部付款（不会发起转账），按时间先后核销。',
                   )}
                 </p>
                 {payableBalances.length === 0 ? (
@@ -1589,7 +1622,7 @@ function Administration({ token }: { token: string }) {
                       )}
                       {settlementPreviewError && (
                         <div className="space-y-2">
-                          <p role="alert">{uiT(settlementPreviewError)}</p>
+                          <p role="alert" className="text-sm text-destructive">{uiT(settlementPreviewError)}</p>
                           <Button
                             type="button"
                             variant="outline"
@@ -1663,7 +1696,7 @@ function Administration({ token }: { token: string }) {
                           onChange={(event) => setSettlementAmount(event.target.value)}
                         />
                         {paymentNanos === null && (
-                          <p role="alert">
+                          <p role="alert" className="text-sm text-destructive">
                             {uiT(
                               'Enter a positive amount up to the unpaid total.',
                               '请输入大于零且不超过截止日未付余额的金额。',
@@ -1671,9 +1704,9 @@ function Administration({ token }: { token: string }) {
                           </p>
                         )}
                         <p className="text-xs text-muted-foreground">
-                          {uiF(
-                            'Up to {0} unpaid through cutoff. Enter a smaller amount to record a partial/split payment.',
-                            [money(settlementPreview.amount_nanos, settlementPreview.currency)],
+                          {uiT(
+                            `Max ${money(settlementPreview.amount_nanos, settlementPreview.currency)}. Lower amounts leave the rest unpaid.`,
+                            `最高 ${money(settlementPreview.amount_nanos, settlementPreview.currency)}，少于此金额则余款保留为未付。`,
                           )}
                         </p>
                       </div>
@@ -1684,17 +1717,17 @@ function Administration({ token }: { token: string }) {
                         id="settlement-reference"
                         required
                         maxLength={200}
+                        placeholder={uiT('e.g. Wire ref or invoice #', '例如：汇款单号或账单号')}
                         disabled={busy || paymentSubmitted}
                         value={reference}
                         onChange={(event) => setReference(event.target.value)}
                       />
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {uiT(
-                        'Partial payments leave the remainder unpaid.',
-                        '部分付款后余款仍列为未付。',
-                      )}
-                    </p>
+                    {paymentSubmitted && !busy && (
+                      <p className="text-xs text-muted-foreground" role="status">
+                        {uiT('Previous request did not confirm. Retry checks the same reference safely, or close to start over.', '上次提交未确认。重试会安全核对同一单号，或关闭重新填写。')}
+                      </p>
+                    )}
                   </>
                 )}
               </>
@@ -1732,31 +1765,36 @@ function Administration({ token }: { token: string }) {
                   )}
               </>
             )}
-            <Button
-              type="submit"
-              variant={dialog === 'offer-pause' ? 'destructive' : 'default'}
-              disabled={
-                busy ||
-                (dialog === 'offer' &&
-                  (!offerLoad?.ready ||
-                    offerLoad.loading ||
-                    offerLoad.conflict ||
-                    offerLoad.token !== token ||
-                    offerLoad.supplier !== selected ||
-                    offerLoad.scope !== operationScope.current)) ||
-                (dialog === 'settlement' && !settlementReady)
-              }
-            >
-              {busy
-                ? uiT('Saving…')
-                : dialog === 'settlement'
-                  ? uiT('Record confirmed payment')
-                  : dialog === 'offer-enable'
-                    ? uiT('Enable offer')
-                    : dialog === 'offer-pause'
-                      ? uiT('Pause offer')
-                      : uiT('Save')}
-            </Button>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setDialog('')}>
+                {uiT('Cancel', '取消')}
+              </Button>
+              <Button
+                type="submit"
+                variant={dialog === 'offer-pause' ? 'destructive' : 'default'}
+                disabled={
+                  busy ||
+                  (dialog === 'offer' &&
+                    (!offerLoad?.ready ||
+                      offerLoad.loading ||
+                      offerLoad.conflict ||
+                      offerLoad.token !== token ||
+                      offerLoad.supplier !== selected ||
+                      offerLoad.scope !== operationScope.current)) ||
+                  (dialog === 'settlement' && !settlementReady)
+                }
+              >
+                {busy
+                  ? uiT('Saving…')
+                  : dialog === 'settlement'
+                    ? uiT('Record payment', '记录付款')
+                    : dialog === 'offer-enable'
+                      ? uiT('Enable offer')
+                      : dialog === 'offer-pause'
+                        ? uiT('Pause offer')
+                        : uiT('Save')}
+              </Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

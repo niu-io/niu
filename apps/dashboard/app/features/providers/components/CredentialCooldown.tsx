@@ -6,19 +6,15 @@ import { request } from '../api';
 import type { VendorCooldown } from '@niu-io/sdk/admin';
 
 function readable(value: VendorCooldown) {
-  const validPolicy =
-    value.policy_revision === 'openrouter-auth-cooldown-v1' ||
-    value.policy_revision === 'gateway-safe-cooldown-v2' ||
-    value.policy_revision === 'gateway-safe-cooldown-v3';
   const validCooldownUntil =
     value.cooldown_until === null
       ? !value.active || Boolean(value.awaiting_verification || value.recovery_required)
       : typeof value.cooldown_until === 'string' && Number.isFinite(Date.parse(value.cooldown_until));
   return (
-    validPolicy &&
-    value.failure_threshold === 3 &&
-    value.window_seconds === 60 &&
-    value.cooldown_seconds === 60 &&
+    typeof value.policy_revision === 'string' &&
+    value.policy_revision.length > 0 &&
+    Number.isSafeInteger(value.window_seconds) &&
+    value.window_seconds > 0 &&
     typeof value.active === 'boolean' &&
     Number.isSafeInteger(value.qualifying_failures) &&
     value.qualifying_failures >= 0 &&
@@ -187,12 +183,12 @@ export default function CredentialCooldown({
           <p className="text-xs">
             {state.qualifying_failures.toLocaleString(readUILocale())}{' '}
             {uiT(
-              'recent errors in the last 60s (401/502/503/529 or connection).',
-              '次近 60 秒前置错误（401/502/503/529 或连接失败）。',
+              `recent errors in the last ${state.window_seconds}s.`,
+              `次近 ${state.window_seconds} 秒连接或认证错误。`,
             )}
           </p>
           {state.active && (
-            <p>{uiT('Previously dispatched requests and saved video recovery remain available.')}</p>
+            <p>{uiT('In-flight requests continue normally.', '已发出的请求不受影响。')}</p>
           )}
         </div>
       )}

@@ -502,11 +502,6 @@ function EditCost({
           </p>
         )}
         <ExtraMeterNotice price={published ?? m.pricing_details} />
-        {newQuote && published.source_rules?.source?.startsWith('https://') && (
-          <a href={published.source_rules.source} target="_blank" rel="noopener noreferrer" className="text-sm underline">
-            {t('Review public price', '查看公开报价')}
-          </a>
-        )}
         {!currency ? (
           <>
             <PricingCurrencyNotice />
@@ -975,16 +970,16 @@ function EditCost({
             {t('Cancel', '取消')}
           </Button>
           {!editing && !row.sharedOwner && (
-            <Button variant="outline" disabled={!valid || busy} onClick={() => void save()}>
-              {t('Verify only', '仅验证')}
+            <Button variant="outline" disabled={!valid || busy} onClick={() => void save(true)}>
+              {t('Verify and publish at cost', '验证并按成本价发布')}
             </Button>
           )}
-          <Button disabled={!valid || busy} onClick={() => void save(!editing && !row.sharedOwner)}>
+          <Button disabled={!valid || busy} onClick={() => void save()}>
             {busy
               ? t('Saving…', '保存中…')
               : editing
                 ? offer.active ? t('Save cost', '保存成本') : t('Save and review', '保存并核对')
-                : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify and publish at cost', '验证并按成本价发布')}
+                : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify only', '仅验证')}
           </Button>
         </DialogFooter>
         </>}
@@ -1638,12 +1633,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const off = new Set(inventoryRows?.filter(({model, offer, sharedOwner}) =>
     !model.callable_ready && !!offer && !sharedOwner &&
     bySource.get(`${model.vendor_id}/${model.model_alias}`)?.m.configured_enabled === false));
-  const attention = (inventoryRows?.length ?? 0) - ready - off.size;
-  const quoted = inventoryRows?.filter(row => !off.has(row) && quotedForReview(row)).length ?? 0;
+  const quoted = inventoryRows?.filter(row => !row.model.callable_ready && !off.has(row) && quotedForReview(row)).length ?? 0;
+  const attention = (inventoryRows?.length ?? 0) - ready - off.size - quoted;
   const filtered = (inventoryRows || []).filter(row => {
     const m = row.model;
     return (view === 'all' || (view === 'off' ? off.has(row) : !off.has(row) &&
-      (view === 'quoted' ? quotedForReview(row) : (view === 'ready') === m.callable_ready))) &&
+      (view === 'quoted' ? !m.callable_ready && quotedForReview(row) : view === 'review' ? !m.callable_ready && !quotedForReview(row) : m.callable_ready))) &&
       [
         m.model_alias,
         m.upstream_model,
@@ -1823,9 +1818,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           : v === 'ready'
                             ? t(`Available ${ready}`, `可调用 ${ready}`)
                             : v === 'quoted'
-                              ? t(`Quoted ${quoted}`, `待核价 ${quoted}`)
+                              ? t(`Needs price review ${quoted}`, `待核价 ${quoted}`)
                               : v === 'review'
-                                ? t(`Needs attention ${attention}`, `待处理 ${attention}`)
+                                ? t(`Needs setup ${attention}`, `待处理 ${attention}`)
                                 : t(`Disabled ${off.size}`, `已停用 ${off.size}`)}
                       </Button>
                     ))
@@ -2496,7 +2491,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               expectedRevision={health.model.vendor_revision}
               modelAlias={health.model.model_alias}
               quoteCurrency={health.offer?.currency ?? health.model.pricing_details?.currency}
-              onChanged={() => saved('')}
+              onChanged={() => {
+                setHealth(null);
+                setRevision((n) => n + 1);
+                setNotice(t('Health status refreshed.', '健康状态已刷新。'));
+              }}
             />
           </DialogContent>
         </Dialog>
@@ -2514,7 +2513,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('Enable this purchase price?', '启用此采购报价？')}</DialogTitle>
-              <DialogDescription className="break-words">{reviewRow?.model.short_label} · {resumeOffer.model_alias}</DialogDescription>
+              <DialogDescription className="break-words">
+                {reviewRow?.model.short_label} · {(reviewRow && bySource.get(`${reviewRow.model.vendor_id}/${reviewRow.model.model_alias}`)?.m.capabilities.catalog?.name?.trim()) || reviewRow?.model.upstream_model || resumeOffer.model_alias}
+              </DialogDescription>
             </DialogHeader>
             {resumeOffer.rate_kind !== 'media' && (
               <div className="space-y-2 border-y border-border/60 py-3 text-sm tabular-nums">
@@ -2532,14 +2533,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         : `${resumeOffer.currency} / ${t('1M tokens', '百万 Token')}`}
                     </p>
                     <p className="font-medium text-foreground">
-                      {fields.flatMap((f, index) =>
-                        r[f] == null ? [] : [`${[
-                          t('Input', '输入'),
-                          t('Output', '输出'),
-                          t('Cache read', '缓存读取'),
-                          t('Cache write', '缓存写入'),
-                          t('Reasoning', '推理输出'),
-                        ][index]} ${decimal(r[f])}`]
+                      {fields.flatMap((f) =>
+                        r[f] == null || !/^\d+$/.test(r[f])
+                          ? []
+                          : [`${meterLabel(f, t)} ${money(r[f], resumeOffer.currency)}`]
                       ).join(' · ')}
                     </p>
                   </div>

@@ -63,12 +63,14 @@ export function useProbeBudget(base?: string) {
   const channelCurrency = knownCurrency ?? probeCurrency;
   const reviewFirst = !!failed || !currency || currency !== channelCurrency || probeCurrency !== channelCurrency;
   const reviewNotice = !currency || failed
-    ? t('Set platform currency before running paid verification.', '先免费查价，完成平台币种设置后再验证。')
-    : currency !== channelCurrency
+    ? t('Free lookup works now. Set platform currency before running paid verification.', '可先免费查价，设置平台币种后再发起付费验证。')
+    : knownCurrency && currency !== channelCurrency
       ? t(`Quoted in ${channelCurrency}; confirm ${currency} cost before verification.`,
           `渠道以 ${channelCurrency} 报价，核对 ${currency} 成本后再验证。`)
-      : t(`Verification budget uses ${channelCurrency}.`,
-          `验证预算使用 ${channelCurrency}。`);
+      : currency !== channelCurrency
+        ? t(`Selected ${channelCurrency}, different from platform currency ${currency}.`, `所选币种 ${channelCurrency} 与平台结算币种 ${currency} 不同。`)
+        : t(`Verification budget uses ${channelCurrency}.`,
+            `验证预算使用 ${channelCurrency}。`);
   const currencyNotice = currency && currency !== probeCurrency
     ? t(
         `Uses ${probeCurrency}; cannot auto-publish in ${currency}.`,
@@ -85,9 +87,9 @@ export function useProbeBudget(base?: string) {
         {(['currency', 'cap'] as const).map((field) => {
           const money = field === 'currency';
           if ((!money && mode === 'currency') || (money && mode === 'cap')) return null;
-          const label = money ? t('Verification currency', '验证币种') : mode === 'recovery' ? t('24-hour total', '24 小时总额') : t('Run limit', '本次上限');
+          const label = money ? t('Currency', '验证币种') : mode === 'recovery' ? t('24-hour limit', '24 小时总额') : t('Run limit', '本次上限');
           const current = money ? probeCurrency : capNanos;
-          const format = (v: string | number) => (typeof v === 'string' ? v : String(v / 1e9));
+          const format = (v: string | number) => (typeof v === 'string' ? v : `${probeCurrency} ${v / 1e9}`);
           const options = money
             ? (['CNY', 'USD'] as const)
             : [initial, 10_000_000, 50_000_000, ...(mode === 'run' || mode === 'cap' ? [100_000_000] : [])];
@@ -118,14 +120,14 @@ export function useProbeBudget(base?: string) {
             </DropdownMenu>
           );
         })}
-        {mode === 'run' && currencyNotice && (
+        {currencyNotice && (
           <p className="w-full text-xs text-muted-foreground">{currencyNotice}</p>
         )}
       </div>
     );
   }
   function connectionBudget(disabled: boolean, cap = true) {
-    if (!knownCurrency) return budgetFields(disabled, reviewFirst || !cap ? 'currency' : 'run');
+    if (!knownCurrency) return budgetFields(disabled, !cap ? 'currency' : 'run');
     if (reviewFirst || !cap) return null;
     return budgetFields(disabled, 'cap');
   }

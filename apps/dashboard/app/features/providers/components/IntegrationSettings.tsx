@@ -86,10 +86,11 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
-        setNeedsReload(true);
-        setError(reason instanceof ProviderRequestError && reason.status === 409
+        const isConflict = reason instanceof ProviderRequestError && reason.status === 409;
+        setNeedsReload(isConflict);
+        setError(isConflict
           ? 'This integration changed elsewhere. Reload the saved integration before saving again.'
-          : 'The save could not be confirmed. Reload the saved integration before retrying.');
+          : 'Could not save integration. Please try again.');
       }
     } finally { if (!controller.signal.aborted) { pending.current = null; setBusy(false); } }
   }
@@ -130,7 +131,9 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
         ? uiT("Default base: https://openrouter.ai/api/v1.", "默认地址：https://openrouter.ai/api/v1。")
         : current.effective_type === 'newapi' || current.effective_type === 'litellm'
           ? uiT("Use your instance base URL (usually ending in /v1).", "请填写实例接口地址（通常以 /v1 结尾）。")
-          : uiT("Configure endpoint and models in Keys & health.", "请在「密钥与健康」中配置地址和模型。")}
+          : connection
+            ? null
+            : uiT("Configure endpoint and models in Keys & health.", "请在「密钥与健康」中配置地址和模型。")}
     </p>
   );
 

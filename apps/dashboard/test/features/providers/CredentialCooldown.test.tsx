@@ -8,7 +8,7 @@ it('uses the returned active state rather than treating an expired stored deadli
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:{...state,active:++reads===1,cooldown_until:'2000-01-01T00:00:00Z',qualifying_failures:3}})));
   render(<CredentialCooldown token="member" vendorId="credential"/>);
   await screen.findByText('New requests temporarily paused by circuit breaker');
-  expect(screen.getByText(/Previously dispatched/)).toBeTruthy();
+  expect(screen.getByText(/In-flight requests continue normally/)).toBeTruthy();
   await userEvent.setup().click(screen.getByRole('button',{name:'Refresh cooldown status'}));
   await screen.findByText('No active cooldown');
   expect(screen.queryByText(/Cooldown until/)).toBeNull();

@@ -18,6 +18,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ListRowsSkeleton } from '@/components/PageSkeletons';
 import { request } from '@/features/providers/api';
 import { money } from '@/lib/money';
+import { isValidIanaTimeZone } from '@/lib/iana-timezone';
+import { formatUserFacingError } from '@/lib/user-facing-error';
 import { readLocale, useLocale } from '@/shell/ui-locale';
 
 const I64_MAX = 9_223_372_036_854_775_807n;
@@ -86,7 +88,7 @@ export function parseDecimalCurrencyToExactNanosString(value: string): string {
   const [whole, frac = ''] = trimmed.split('.');
   const total = BigInt(whole) * 1_000_000_000n + BigInt(frac.padEnd(9, '0'));
   if (total < 0n || total > I64_MAX) {
-    throw new Error('Amount exceeds supported 64-bit integer nanounit limit.');
+    throw new Error('Amount is too large. Check the decimal point.');
   }
   return total.toString();
 }
@@ -304,10 +306,8 @@ export default function ProviderPayableBreakdowns({
       activeRequestRef.current?.abort();
       const controller = new AbortController();
       activeRequestRef.current = controller;
-      if (!after) {
-        setRows([]);
-        setNextAfter(null);
-      }
+    if (after === undefined && !providerId) return;
+    setNextAfter(null);
       setLoading(true);
       setError('');
       try {
@@ -332,6 +332,11 @@ export default function ProviderPayableBreakdowns({
     },
     [token, providerId, onlyPending],
   );
+
+  useEffect(() => {
+    setRows([]);
+    setNextAfter(null);
+  }, [token, providerId, onlyPending]);
 
   useEffect(() => {
     void loadBreakdowns();
@@ -380,11 +385,14 @@ export default function ProviderPayableBreakdowns({
           '应付金额已核对入账，报表与未付总额已同步。',
         ),
       );
-      void loadBreakdowns();
-      onReconciled();
+      if (onReconciled) onReconciled();
+      else void loadBreakdowns();
     } catch (cause) {
       setSaveError(
-        cause instanceof Error ? cause.message : t('Could not record reconciliation.', '无法保存核对结果。'),
+        formatUserFacingError(
+          cause instanceof Error ? cause.message : '',
+          t('Could not record reconciliation.', '无法保存核对结果。'),
+        ),
       );
     } finally {
       setSaving(false);
@@ -420,11 +428,13 @@ export default function ProviderPayableBreakdowns({
     );
   }
 
-  const formatDateTime = (iso: string) => {
+  const formatDateTime = (iso: string, tz?: string) => {
     try {
-      return new Intl.DateTimeFormat(readLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(
-        new Date(iso),
-      );
+      return new Intl.DateTimeFormat(readLocale(), {
+        dateStyle: 'short',
+        timeStyle: 'short',
+        ...(tz && isValidIanaTimeZone(tz) ? { timeZone: tz } : {}),
+      }).format(new Date(iso));
     } catch {
       return iso;
     }
@@ -528,7 +538,7 @@ export default function ProviderPayableBreakdowns({
                     <TableCell data-label={t('Model & time', '模型与时间')} className="align-top whitespace-normal">
                       <div className="font-medium">{row.model_alias}</div>
                       <div className="text-xs text-muted-foreground tabular-nums">
-                        {formatDateTime(row.created_at)} · {humanTimeBand(row.applied_time_band, t)} (
+                        {formatDateTime(row.created_at, row.timezone)} · {humanTimeBand(row.applied_time_band, t)} (
                         {row.timezone})
                       </div>
                     </TableCell>
@@ -591,7 +601,9 @@ export default function ProviderPayableBreakdowns({
                           openerRef.current = event.currentTarget;
                           setSaveError('');
                           setAmountInput(
-                            nanosStringToDecimalInput(effectiveStr ?? row.base_unadjusted_nanos ?? '0'),
+                            effectiveStr ?? row.base_unadjusted_nanos
+                              ? nanosStringToDecimalInput(effectiveStr ?? row.base_unadjusted_nanos)
+                              : '',
                           );
                           setReasonInput(row.variance_reason ?? '');
                           setTarget(row);
@@ -651,7 +663,13 @@ export default function ProviderPayableBreakdowns({
                   )}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={(event) => void handleReconcile(event)} className="grid gap-4">
+          <form
+            onSubmit={(event) => void handleReconcile(event)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+            }}
+            className="grid gap-4"
+          >
             <div className="grid gap-2">
               <Label htmlFor="reconcile-amount">
                 {target

@@ -223,7 +223,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
       </div>
       <div className="space-y-2">
         <Label htmlFor="vendor-api-base">{uiT("API base URL")}</Label>
-        <Input id="vendor-api-base" type="url" inputMode="url" value={apiBase} onChange={event => { userEditedEndpointRef.current = true; setApiBase(event.target.value); }} maxLength={2048} autoComplete="url" placeholder={adapter === 'ark' ? 'https://fastrouter.wecitytech.com/doubao/api/v3' : defaultApiBase(adapter)} required disabled={disabled} />
+        <Input id="vendor-api-base" type="url" inputMode="url" value={apiBase} onChange={event => { userEditedEndpointRef.current = true; setApiBase(event.target.value); }} maxLength={2048} autoComplete="url" placeholder={adapter === 'ark' ? 'https://ark.cn-beijing.volces.com/api/v3' : defaultApiBase(adapter)} required disabled={disabled} />
       </div>
     </>
   );
@@ -245,18 +245,18 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         </div>}
         <div className="space-y-2">
           <Label htmlFor="vendor-name">{providerId || activeConnection ? uiT("API key name") : uiT("Provider name")}</Label>
-          <Input id="vendor-name" autoFocus value={name} onChange={event => setName(event.target.value)} maxLength={100} autoComplete="off" placeholder={uiT("e.g. Primary inference")} required disabled={disabled} />
+          <Input id="vendor-name" autoFocus value={name} onChange={event => setName(event.target.value)} maxLength={100} autoComplete="off" placeholder={providerId || activeConnection ? uiT("e.g. Primary key", "例如：主密钥") : uiT("e.g. Custom Gateway", "例如：自建网关")} required disabled={disabled} />
         </div>
         {!compactLayout && endpointFields}
         <div className="space-y-2">
           <Label htmlFor="vendor-api-key">{activeConnection ? uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
-          <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => { userEditedEndpointRef.current = true; setApiKey(event.target.value); }} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
+          <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
           <QwenTokenPlanKeyHint apiKey={apiKey} apiBase={apiBase} integrationOrPresetId={resolvedBrand} />
           {activeConnection && apiKey.trim().length > 0 && (
             <p className="text-xs text-muted-foreground">
               {uiT(
-                "Switches over only after candidate verification passes; current offers stay intact until then.",
-                "新密钥通过验证后才会切换，此前现有报价保持不变。",
+                "Your current key keeps working until the new one passes verification.",
+                "新密钥通过验证前，现有密钥继续正常工作。",
               )}
             </p>
           )}
@@ -280,13 +280,13 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
       )}
 
       {matchingActivePoolCount > 0 && <p className="text-xs text-muted-foreground">
-        {uiT(`${matchingActivePoolCount} active key(s) on this endpoint. Verify models before sharing traffic.`, `该地址已有 ${matchingActivePoolCount} 把启用密钥，验证后再分担流量。`)}
+        {uiT("Existing keys keep serving until this one is verified.", "验证通过前，已有密钥继续承接流量。")}
       </p>}
 
       <DialogFooter>
         <DialogClose asChild><Button type="button" variant="outline" disabled={disabled}>{uiT("Cancel")}</Button></DialogClose>
         <Button type="submit" disabled={disabled || ownershipUnavailable || !name.trim() || !apiBase.trim() || (!activeConnection && !apiKey.trim())}>
-          {!activeConnection ? <Plus /> : null}{disabled ? uiT("Saving…") : !activeConnection ? providerId ? uiT("Save and review prices", "保存并核价") : uiT("Create provider") : uiT("Save changes")}
+          {!activeConnection ? <Plus /> : null}{disabled ? uiT("Saving…") : !activeConnection ? providerId ? uiT("Save & check prices", "保存并查价") : uiT("Create provider") : uiT("Save changes")}
         </Button>
       </DialogFooter>
     </form>;

@@ -36,6 +36,7 @@ import {
   type ProviderCredentialOnboardingState,
   type ProviderCredentialPauseImpact,
   type VendorOnboardingJob,
+  writeMayHaveCommitted,
 } from '../api';
 import ProviderEditor, { type ProviderConnectionCreate } from './ProviderEditor';
 import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
@@ -332,7 +333,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     const visible = fixedConnectionId ? result.data.filter(connection => connection.id === fixedConnectionId) : result.data;
     setConnections(visible);
     setActiveConnectionId(current => visible.some(connection => connection.id === current) ? current : visible[0]?.id ?? '');
-    if (visible.length > 0) setAddingConnection(false);
   }, [canManage, token, connectionsPath, fixedConnectionId]);
 
   useEffect(() => {
@@ -1003,8 +1003,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       setNotice('API key disconnected and credential erased.');
       void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
     } catch (reason) {
-      explainError(reason);
-      setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : 'Could not disconnect this Provider. Nothing was changed. Retry.');
+      if (writeMayHaveCommitted(reason)) {
+        setError('Disconnecting could not be confirmed. Refresh the key list before retrying.');
+      } else {
+        explainError(reason);
+        setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : 'Could not disconnect this key. Retry.');
+      }
     } finally {
       setBusy(false);
     }
@@ -1089,7 +1093,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       </>
     )}
     {notice && <p role="status" className="text-sm text-foreground">{uiT(notice)}</p>}
-    {error && !addingConnection && !editingConnection && !reconnectingConnection && (
+    {error && !addingConnection && !editingConnection && !reconnectingConnection && !resumeTarget && !disableTarget && !disconnectTarget && (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
           <span>{uiT(error)}</span>
@@ -1576,7 +1580,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         <DialogHeader>
           <DialogTitle>{uiT("Enter API key & enable", "填写 API 密钥并启用")}</DialogTitle>
           <DialogDescription>
-            {providerSlug ?? reconnectingConnection?.name} · {uiT("Credential destination", "密钥发送至")} <span className="font-mono break-all">{reconnectingConnection?.api_base}</span>
+            {reconnectingConnection?.name} · {uiT("Sends key to", "密钥发送至")} <span className="font-mono break-all">{reconnectingConnection?.api_base}</span>
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={event => void submitReconnect(event)} className="space-y-4">
@@ -1595,14 +1599,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             />
             <QwenTokenPlanKeyHint apiKey={reconnectApiKey} apiBase={reconnectingConnection?.api_base} integrationOrPresetId={resolvedBrand} />
           </div>
-          <details className="text-sm">
-            <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
-              {uiT("Verification budget", "验证预算")}
-            </summary>
-            <div className="mt-2.5 border-t border-border/60 pt-2.5">
-              {budgetFields(busy)}
-            </div>
-          </details>
           {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={() => { setReconnectingConnection(null); setReconnectApiKey(''); }}>{uiT("Cancel")}</Button>
@@ -1674,13 +1670,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   required
                   value={editEndpointBase}
                   onChange={event => setEditEndpointBase(event.target.value)}
-                  placeholder={activeConnection.adapter === 'ark' ? 'https://fastrouter.wecitytech.com/doubao/api/v3' : defaultApiBase(activeConnection.adapter)}
+                  placeholder={activeConnection.adapter === 'ark' ? 'https://ark.cn-beijing.volces.com/api/v3' : defaultApiBase(activeConnection.adapter)}
                   disabled={busy}
                 />
                 <p className="text-xs text-muted-foreground">
                   {uiT(
-                    "Changing the API base URL invalidates active commercial offers and requires re-authorization.",
-                    "修改接口地址将使当前生效的商业报价失效，保存后需重新授权。",
+                    "Changing this URL pauses active pricing until you verify the key again.",
+                    "修改接口地址会暂停当前定价，保存后需重新验证。",
                   )}
                 </p>
               </div>
@@ -2205,9 +2201,10 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             ))}
           </ul>
         )}
+        {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={() => setDisableTarget(null)}>{uiT("Cancel")}</Button>
-          <Button type="button" variant="destructive" disabled={busy} onClick={() => disableTarget && void confirmDisable(disableTarget)}>{busy ? uiT("Saving…") : uiT("Disable", "停用")}</Button>
+          <Button type="button" variant="destructive" disabled={busy} onClick={() => disableTarget && void confirmDisable(disableTarget)}>{busy ? uiT("Saving…") : uiT("Pause", "停用")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -2216,7 +2213,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     <Dialog open={Boolean(disconnectTarget)} onOpenChange={open => { if (!open && !busy) setDisconnectTarget(null); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{uiT("Disconnect this Provider connection?")}</DialogTitle>
+          <DialogTitle>{uiT("Remove this API key?", "移除此 API 密钥？")}</DialogTitle>
           <DialogDescription>
             {disconnectRemaining > 0
               ? uiT(
@@ -2226,9 +2223,10 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               : uiT("Stops new requests and erases the key. Billing and audit history are kept.", "立即停止新请求并清除密钥，保留账单与审计记录。")}
           </DialogDescription>
         </DialogHeader>
+        {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={() => setDisconnectTarget(null)}>{uiT("Cancel")}</Button>
-          <Button type="button" variant="destructive" disabled={busy} onClick={() => void retireConnection()}>{busy ? uiT("Disconnecting…") : uiT("Disconnect")}</Button>
+          <Button type="button" variant="destructive" disabled={busy} onClick={() => void retireConnection()}>{busy ? uiT("Removing…", "移除中…") : uiT("Remove key", "移除密钥")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -212,7 +212,7 @@ export function AddChannelModels({
   const [exact, setExact] = useState(requestedModel);
   const [error, setError] = useState('');
   const [catalogFailed, setCatalogFailed] = useState(false);
-  const [publish, setPublish] = useState(true);
+  const [publish, setPublish] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -521,14 +521,17 @@ export function AddChannelModels({
           {!needsReview && (
             <Label className="cursor-pointer items-center gap-2 text-xs font-normal">
               <Checkbox checked={review} disabled={busy} onCheckedChange={value => setReview(value === true)} />
-              {t('Import first to set discount or review cost', '先导入核价或设置折扣')}
+              {t('Import free without verifying (set discount or review cost later)', '先免费导入，调整折扣或单价后再验证')}
             </Label>
           )}
 
           {lookup ? (
             <p className="text-xs text-muted-foreground">
               {(!platform || currencyFailed) ? reviewNotice : needsReview
-                ? t('Free import — no calls or prices published until you confirm costs.', '免费导入，不发起调用、不发布售价，导入后核对成本。')
+                ? t(
+                    `${needsReview} of ${selected.length} selected need pricing review, so all will import free first (no calls or prices published).`,
+                    `已选 ${selected.length} 个中有 ${needsReview} 个待核价，将全部先免费导入（不发起调用、不发布售价）。`,
+                  )
                 : t('Free import — adjust discounts or rates before verifying.', '免费导入，调整折扣或单价后再验证。')}
             </p>
           ) : <>
@@ -541,7 +544,7 @@ export function AddChannelModels({
             {!lookup && wrongBudget && <p role="alert" className="text-xs text-destructive">{t('Switch to the quote currency to verify.', '请选择与渠道报价一致的验证币种。')}</p>}
             <Label className="cursor-pointer items-center gap-2 text-xs font-normal">
               <Checkbox checked={publish} disabled={busy} onCheckedChange={(v) => setPublish(v === true)} />
-              {t('Fill missing selling prices at verified cost', '验证通过后按成本补齐缺失售价')}
+              {t('Fill missing selling prices at verified cost (0% margin)', '验证通过后按成本补齐缺失售价（0% 加价）')}
             </Label>
           </>}
         </div>}
@@ -577,7 +580,7 @@ export function AddChannelModels({
             disabled={changed || !connection || busy || !catalog || !selected.length || (!lookup && wrongBudget)}
             onClick={() => void save()}
           >
-            {lookup ? t('Import and review prices', '导入并核价') : publish ? t('Verify and publish', '验证并发布售价') : t('Add and verify', '添加并验证')}
+            {lookup ? t('Import and review prices', '导入并核价') : publish ? t('Verify and publish at cost', '验证并按成本发布') : t('Add and verify', '添加并验证')}
           </Button>}
         </DialogFooter>
       </DialogContent>

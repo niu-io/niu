@@ -110,6 +110,11 @@ export default function ProviderList() {
   const addTrigger = useRef<HTMLButtonElement | null>(null);
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
   const actionTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const customIdempotencyKeyRef = useRef<string>(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -169,6 +174,9 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
+    customIdempotencyKeyRef.current = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     resetBudget(); resetConsent(); setProfileOnly(false);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
@@ -197,6 +205,7 @@ export default function ProviderList() {
             probe_budget_cap_nanos: authorized ? capNanos : 0,
             auto_publish_standard_price: autoPublish,
             retail_publication_consent: autoPublish,
+            idempotency_key: customIdempotencyKeyRef.current,
           },
         );
         invalidateForMutation(token, PROVIDERS_PATH, 'POST');
@@ -400,7 +409,7 @@ export default function ProviderList() {
                               <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
                                 <span>
                                   {availability.usable
-                                    ? uiT(`${activeCount} connected`, `${activeCount} 个模型可用`)
+                                    ? uiT(`${activeCount} ready`, `${activeCount} 个模型可用`)
                                     : availability.isolated
                                       ? (provider.isolated_offers ?? 0) === 1
                                         ? uiT('1 model isolated by upstream errors', '1 个模型因上游异常隔离')
@@ -417,7 +426,7 @@ export default function ProviderList() {
                                 <Link className="inline-block text-sm font-medium text-amber-800 underline underline-offset-4 dark:text-amber-300"
                                   to={replacementHref(provider.slug, waiting.length === 1 ? waiting[0] : null)}>
                                   {waiting.length === 1
-                                    ? uiT(`Review replacement · ${waiting[0] || 'API'}`, `查看待处理的换钥 · ${waiting[0] || 'API'}`)
+                                    ? uiT(waiting[0] ? `Review replacement · ${waiting[0]}` : 'Review key replacement', waiting[0] ? `查看待处理的换钥 · ${waiting[0]}` : '查看待处理的换钥')
                                     : uiT(`Review ${waiting.length} key replacements`, `查看 ${waiting.length} 项待处理的换钥`)}
                                 </Link>
                               )}

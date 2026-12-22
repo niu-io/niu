@@ -56,8 +56,20 @@ export function RateDifference({costs, other, currency, published, selling, skip
     </span>];
   });
   if (!lines.length) return null;
-  return <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-    {selling ? t('Cost above standard selling price', '采购成本高于标准售价') : published ? t('Provider list price above OpenRouter', '厂商公价高于 OpenRouter 参考价') : t('Cost exceeds the OpenRouter reference', '采购成本高于 OpenRouter 参考价')} · {currency} / {t('1M tokens','百万 Token')}
-    {lines}
-  </p>;
+  return (
+    <p className={`text-xs font-medium ${selling ? 'text-destructive' : 'text-amber-700 dark:text-amber-400'}`}>
+      {selling
+        ? t('Cost above standard selling price (loss risk)', '采购成本高于标准售价（亏损风险）')
+        : published
+          ? t('Provider list price above OpenRouter ref', '厂商公价高于 OpenRouter 参考价')
+          : t('Cost exceeds OpenRouter ref', '采购成本高于 OpenRouter 参考价')}{' '}
+      · {currency} / {t('1M tokens', '百万 Token')}
+      {lines}
+      {skipWrite && (
+        <span className="mt-0.5 block font-normal text-muted-foreground">
+          {t('Cache write excluded (estimated ceiling).', '已排除缓存写入（按上限估算）。')}
+        </span>
+      )}
+    </p>
+  );
 }

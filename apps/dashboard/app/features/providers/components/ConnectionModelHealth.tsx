@@ -91,6 +91,13 @@ function generateIdempotencyKey(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function formatExactNanos(nanos: number): string {
+  const safe = Math.max(0, Math.round(nanos));
+  const whole = Math.floor(safe / 1_000_000_000);
+  const frac = String(safe % 1_000_000_000).padStart(9, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
 function healthBadge(
   entry: VendorModelHealthEntry,
   uiT: (en: string, zh?: string) => string,
@@ -106,54 +113,54 @@ function healthBadge(
     if (entry.status === 'rate_limited') {
       return (
         <Badge variant="outline" className="font-normal text-amber-700 dark:text-amber-400">
-          {uiT('Rate limited · awaiting verification', '限流已过 · 待验证恢复')}
+          {uiT('Rate limited · recheck', '限流已过 · 待验证')}
         </Badge>
       );
     }
     if (entry.status === 'region_unavailable') {
       return (
-        <Badge variant="destructive" className="font-normal">
-          {uiT('Region blocked · awaiting verification', '区域受限 · 待验证恢复')}
+        <Badge variant="outline" className="font-normal text-amber-700 dark:text-amber-400">
+          {uiT('Region blocked · recheck', '区域受限 · 待验证')}
         </Badge>
       );
     }
     if (entry.status === 'not_found') {
       return (
-        <Badge variant="destructive" className="font-normal">
-          {uiT('Not found (404) · awaiting verification', '上游不存在 · 待验证恢复')}
+        <Badge variant="outline" className="font-normal text-amber-700 dark:text-amber-400">
+          {uiT('Not found · recheck', '模型不存在 · 待验证')}
         </Badge>
       );
     }
     return (
-      <Badge variant="destructive" className="font-normal">
-        {uiT('Refused (403) · awaiting verification', '上游拒绝 (403) · 待验证恢复')}
+      <Badge variant="outline" className="font-normal text-amber-700 dark:text-amber-400">
+        {uiT('Access denied · recheck', '拒绝访问 · 待验证')}
       </Badge>
     );
   }
   if (entry.status === 'rate_limited') {
     return (
       <Badge variant="destructive" className="font-normal">
-        {uiT('Rate limited (429)', '上游限流 (429)')}
+        {uiT('Rate limited', '上游限流')}
       </Badge>
     );
   }
   if (entry.status === 'region_unavailable') {
     return (
       <Badge variant="destructive" className="font-normal">
-        {uiT('Region blocked (403/451)', '区域受限 (403/451)')}
+        {uiT('Region blocked', '区域受限')}
       </Badge>
     );
   }
   if (entry.status === 'not_found') {
     return (
       <Badge variant="destructive" className="font-normal">
-        {uiT('Not found (404)', '上游不存在 (404)')}
+        {uiT('Not found', '模型不存在')}
       </Badge>
     );
   }
   return (
     <Badge variant="destructive" className="font-normal">
-      {uiT('Refused (403)', '上游拒绝 (403)')}
+      {uiT('Access denied', '拒绝访问')}
     </Badge>
   );
 }
@@ -161,7 +168,6 @@ function healthBadge(
 function entryDetailLine(
   entry: VendorModelHealthEntry,
   uiT: (en: string, zh?: string) => string,
-  uiF: (pattern: string, values: readonly unknown[]) => string,
   isZh: boolean,
 ): string | null {
   if (!entry.active_unhealthy) return null;
@@ -169,29 +175,29 @@ function entryDetailLine(
     const duration = formatDurationCompact(entry.retry_after_remaining_seconds, isZh);
     const until = entry.retry_after_until ? formatDateTime(entry.retry_after_until) : null;
     return until
-      ? uiF('Upstream Retry-After active ({0} left, until {1})', [duration, until])
-      : uiF('Upstream Retry-After active ({0} left)', [duration]);
+      ? uiT(`Provider asked to wait (${duration} left, until ${until})`, `上游要求等待（剩余 ${duration}，至 ${until}）`)
+      : uiT(`Provider asked to wait (${duration} left)`, `上游要求等待（剩余 ${duration}）`);
   }
   if (entry.cooling_down && entry.unhealthy_until) {
     const until = formatDateTime(entry.unhealthy_until);
-    return uiF('Backoff until {0}', [until]);
+    return uiT(`Paused until ${until}`, `已暂停至 ${until}`);
   }
   if (entry.awaiting_verification) {
     if (entry.auto_recheck_state === 'budget_required') {
       return uiT(
-        'Wait elapsed · paid verification requires explicit one-time authorization',
-        '等待已过 · 付费验证需人工确认本次预算',
+        'Ready to recheck (approval needed)',
+        '等待已过 · 需确认预算后再验证',
       );
     }
     if (entry.auto_recheck_state === 'uncertain_stopped') {
       return uiT(
-        'Wait elapsed · previous probe uncertain; inspect before retrying',
-        '等待已过 · 上次探测结果待核对，已停止自动重试',
+        'Last check unclear — check usage first',
+        '上次探测结果待核对，已停止自动重试',
       );
     }
     return uiT(
-      'Wait elapsed · isolated until new valid execution evidence succeeds',
-      '等待已过 · 需新的有效执行证据后方可恢复',
+      'Waiting for a passing check to resume',
+      '需验证通过后方可恢复',
     );
   }
   return null;
@@ -213,7 +219,7 @@ function RateRecovery({
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const { budgetFields, capNanos, probeCurrency, capLabel, resetBudget } = useProbeBudget(apiBase);
-  const remaining = (recovery.cap_nanos - recovery.allocated_nanos) / 1e9;
+  const remaining = recovery.cap_nanos - recovery.allocated_nanos;
   const active = recovery.active && Date.parse(recovery.expires_at ?? '') > Date.now();
   async function save(allow: boolean) {
     if (busy || saving || (allow && !editing)) return;
@@ -263,7 +269,7 @@ function RateRecovery({
       {active ? (
         <>
           <p role="status" className="text-xs text-muted-foreground tabular-nums">
-            {t('Remaining', '剩余')} {recovery.currency} {remaining} / {recovery.cap_nanos / 1e9}
+            {t('Remaining', '剩余')} {recovery.currency} {formatExactNanos(remaining)} / {formatExactNanos(recovery.cap_nanos)}
             {' · '}{t('Expires', '到期')} {formatDateTime(recovery.expires_at)}
           </p>
           <Button type="button" size="sm" variant="outline" disabled={busy || saving} onClick={() => void save(false)}>
@@ -320,7 +326,7 @@ export default function ConnectionModelHealth({
   quoteCurrency?: string;
   onChanged?: () => void;
 }) {
-  const { t: uiT, format: uiF, locale } = useUILocale();
+  const { t: uiT, locale } = useUILocale();
   const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(apiBase);
   const isZh = locale === 'zh-CN';
   const endpoint = `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/health`;
@@ -520,11 +526,10 @@ export default function ConnectionModelHealth({
               resetBudget(quoteCurrency); setConfirmingProbe(true);
             }}
           >
-            <IconRefresh size={14} className={probing ? 'animate-spin' : undefined} aria-hidden="true" />
             <span>
               {probing
                 ? uiT('Verifying…', '验证中…')
-                : scoped ? uiT('Verify this model', '仅验证此模型') : uiT('Verify up to 50 models', '验证最多 50 个模型')}
+                : scoped ? uiT('Verify this model', '仅验证此模型') : uiT('Verify models', '验证模型')}
             </span>
           </Button>
           <Button
@@ -534,7 +539,8 @@ export default function ConnectionModelHealth({
             disabled={loading || probing}
             onClick={() => { refreshCount.current = 0; void loadHealth(); }}
           >
-            {uiT('Refresh')}
+            <IconRefresh size={14} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+            <span>{uiT('Refresh')}</span>
           </Button>
         </div>
       </div>
@@ -602,7 +608,7 @@ export default function ConnectionModelHealth({
             </TableHeader>
             <TableBody>
               {entries.map(entry => {
-                const detail = entryDetailLine(entry, uiT, uiF, isZh);
+                const detail = entryDetailLine(entry, uiT, isZh);
                 return (
                   <TableRow key={entry.model_alias}>
                     <TableCell className="whitespace-normal">

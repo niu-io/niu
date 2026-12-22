@@ -66,16 +66,29 @@ export function ProviderModelEditorDialog({
     return () => catalogRequest.current?.abort();
   }, [editor?.connectionId, editor?.model?.alias]);
 
+function makeRandomUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  throw new Error('Secure random generator unavailable.');
+}
+
   const selectedConnection = connections.find(connection => connection.id === editor?.connectionId);
 
   async function qualifyProtocols({probeCurrency,capNanos}:ProbeLimit): Promise<NativeProtocolQualificationResponse> {
     if (!editor?.model || !selectedConnection) {
-      throw new Error('Select a saved model first.');
+      throw new Error(uiT('Select a saved model first.', '请先选择一个已保存的模型。'));
     }
     const protocols = selectedConnection.adapter === 'anthropic' ? ['messages'] : ['messages', 'responses'];
-    const idempotencyKey = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : '00000000-0000-4000-8000-000000000000';
+    const idempotencyKey = makeRandomUuid();
     const result = await request<{ data: NativeProtocolQualificationResponse }>(
       token,
       `/api/v1/admin/providers/connections/${encodeURIComponent(selectedConnection.id)}/protocols`,

@@ -244,6 +244,27 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
           return (stop === null || stop > BigInt(start)) && (end === null || BigInt(rate.effective_from) < BigInt(end));
         })) throw new Error('This specification already has an active rate. Edit that rate instead.');
 
+        // Validate discount and customer maximum BEFORE mutating offers/authorization on the server.
+        let preparedDiscounts: CustomerMediaRateCard['discounts'] = [];
+        let preparedMaximum: CustomerMediaRateCard['maximum_quantity'] | undefined;
+        if (previous && discountsLocked) {
+          preparedDiscounts = preservedDiscounts;
+        } else if (discount.trim()) {
+          const unchanged = simplePriorDiscount && discount.trim() === initialDiscount;
+          if (unchanged) {
+            preparedDiscounts = preservedDiscounts;
+          } else {
+            const multiplier = discountMultiplier(discount);
+            if (multiplier.numerator !== multiplier.denominator) {
+              preparedDiscounts = [{ revision: crypto.randomUUID(), dimensions, offer: '', customer: customer ? organization : null, effective_from: start, effective_until: end, priority: 0, stacking: 'Exclusive', multiplier }];
+            }
+          }
+        }
+        if (customer) {
+          if (!selected!.vendor_id) throw new Error('The selected model is missing its vendor configuration. Refresh model choices.');
+          preparedMaximum = maximumExact ?? parseMediaQuantity(maximum, false);
+        }
+
         let offerRevision: string;
         if (previous) {
           offerRevision = previous.card.offer_revision;
@@ -290,20 +311,9 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
           offerRevision = selected!.offer_revision;
         }
 
-        let discounts: CustomerMediaRateCard['discounts'] = [];
-        if (previous && discountsLocked) {
-          discounts = preservedDiscounts;
-        } else if (discount.trim()) {
-          const unchanged = simplePriorDiscount && discount.trim() === initialDiscount;
-          if (unchanged) {
-            discounts = preservedDiscounts;
-          } else {
-            const multiplier = discountMultiplier(discount);
-            if (multiplier.numerator !== multiplier.denominator) {
-              discounts = [{ revision: crypto.randomUUID(), dimensions, offer: offerRevision, customer: customer ? organization : null, effective_from: start, effective_until: end, priority: 0, stacking: 'Exclusive', multiplier }];
-            }
-          }
-        }
+        const discounts: CustomerMediaRateCard['discounts'] = preparedDiscounts.map(entry =>
+          entry.offer === '' ? { ...entry, offer: offerRevision } : entry,
+        );
         const minimum = base?.minimum_quantity ?? { numerator: '0', denominator: '1' };
         card = {
           revision: crypto.randomUUID(),
@@ -327,10 +337,8 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
           },
           discounts,
         };
-        if (customer) {
-          if (!selected!.vendor_id) throw new Error('The selected model is missing its vendor configuration. Refresh model choices.');
-          const maximumQuantity = maximumExact ?? parseMediaQuantity(maximum, false);
-          card = { ...card, vendor_id: selected!.vendor_id, maximum_quantity: maximumQuantity, liability_qualification_revision: liabilityReference };
+        if (customer && selected?.vendor_id && preparedMaximum) {
+          card = { ...card, vendor_id: selected.vendor_id, maximum_quantity: preparedMaximum, liability_qualification_revision: liabilityReference };
         }
         setFrozen(card);
       }
@@ -391,12 +399,12 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
       {connectionBlocked && <p role="alert" className="text-sm">{uiT("This model’s Provider connection is unavailable. Restore its API key and model route before publishing a rate.")}</p>}
       {offerBlocked && <p role="alert" className="text-sm">{uiT("This offer is paused or needs its current configuration. Enable it from Media rates, or set a new rate instead of replacing the old one.")}</p>}
       {needsProvision && !connectionBlocked && <p className="text-xs text-muted-foreground">{uiT("Saves and enables the offer for this configuration.", "保存后将绑定并启用此配置的报价。")}</p>}
+      {!currencyConfigured && <PricingCurrencyNotice />}
       <div className="min-w-0 space-y-2">
         <Label htmlFor="media-rate-price">{uiT("Price")}</Label>
         <div className="flex min-w-0 items-center gap-3">
           <Input id="media-rate-price" required inputMode="decimal" autoComplete="off" className="min-w-0 flex-1" value={price} onChange={event => setPrice(event.target.value)} disabled={Boolean(frozen) || busy} aria-describedby="media-rate-price-basis" />
-          {!currencyConfigured && <PricingCurrencyNotice />}
-          <p id="media-rate-price-basis" className="shrink-0 text-sm text-muted-foreground">{currencyConfigured ? `${currency} ${basisLabel}` : uiT("Configure the platform currency in Admin before publishing a rate.")}</p>
+          {currencyConfigured && <p id="media-rate-price-basis" className="shrink-0 text-sm text-muted-foreground">{`${currency} ${basisLabel}`}</p>}
         </div>
         {previous && base && price === formatMediaAmount(base.amount_units, base.decimal_places) ? <p className="text-xs text-muted-foreground">{uiT("Exact stored amount")}{" "}{currency} {formatMediaAmount(base.amount_units, base.decimal_places)}.</p> : null}
       </div>
@@ -413,7 +421,7 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
         <div className="min-w-0 space-y-2"><Label htmlFor="media-rate-start">{uiT("Starts")}</Label><Input id="media-rate-start" type="datetime-local" step="1" required value={from} onChange={event => setFrom(event.target.value)} disabled={Boolean(frozen) || busy || startLocked} />{startLocked && <p className="text-xs text-muted-foreground">{uiT("Edits take effect from this date; earlier charges keep their original rate.")}</p>}</div>
         <div className="min-w-0 space-y-2"><Label htmlFor="media-rate-end">{uiT("Ends (optional)")}</Label><Input id="media-rate-end" type="datetime-local" step="1" value={until} onChange={event => setUntil(event.target.value)} disabled={Boolean(frozen) || busy} /></div>
       </div>
-      {error && <p role="alert" className="text-sm">{error}{frozen && " " + uiT("Retry preserves the same terms. Close to review saved history before creating another rate.")}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}{frozen && " " + uiT("Retry submits the same rate safely, or go back to check saved rates.", "重试会安全提交同一费率，或返回核对已保存费率。")}</p>}
       <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>{withinDialog ? uiT("Back to rates") : uiT("Cancel")}</Button><Button type="submit" disabled={busy || loading || (!frozen && (Boolean(unavailable) || !currencyConfigured))}>{busy ? uiT("Saving…") : frozen ? uiT("Retry save") : previous ? uiT("Save changes") : needsProvision ? uiT("Publish rate and enable offer") : uiT("Publish rate")}</Button></div>
     </form>}
     </>

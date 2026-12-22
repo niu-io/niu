@@ -303,28 +303,28 @@ export default function ProviderSettings() {
             </DialogHeader>
             <form onSubmit={event => void save(event)} className="space-y-5">
               <fieldset disabled={busy} className="space-y-5">
-                <div className="flex items-start gap-4">
-                  <div className="flex size-16 shrink-0 items-center justify-center rounded-lg bg-muted overflow-hidden" aria-label={uiT("Provider logo preview")}>
-                    {draft.logo_url && /^https?:\/\//i.test(draft.logo_url) && !brokenLogo ? <img src={providerLogoSource(draft.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(draft.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBrokenLogo(true)} /> : builtInBrandIdentity?.logo ? <ProviderLogo provider={builtInBrandIdentity} size="large" /> : <IconServer2 className="size-7 text-muted-foreground" aria-hidden="true" />}
+                <div className="space-y-2"><Label htmlFor="supplier-profile-name">{uiT("Name")}</Label><Input ref={nameInput} id="supplier-profile-name" autoFocus required maxLength={100} value={draft.name} onChange={event => change('name', event.target.value)} /></div>
+                <div className="space-y-2"><Label htmlFor="supplier-website">{uiT("Website URL")}</Label><Input id="supplier-website" type="url" maxLength={2048} value={draft.website_url} onChange={event => change('website_url', event.target.value)} placeholder="https://example.com" /></div>
+                <div className="space-y-2"><Label htmlFor="supplier-description">{uiT("Description")}</Label><Textarea id="supplier-description" rows={3} maxLength={2000} value={draft.description} onChange={event => change('description', event.target.value)} placeholder={uiT("A short description of the provider and its services.")} /></div>
+                <div className="flex items-start gap-4 border-t border-border/60 pt-4">
+                  <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted" aria-label={uiT("Provider logo preview")}>
+                    {draft.logo_url && /^https?:\/\//i.test(draft.logo_url) && !brokenLogo ? <img src={providerLogoSource(draft.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(draft.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBrokenLogo(true)} /> : builtInBrandIdentity?.logo ? <ProviderLogo provider={builtInBrandIdentity} /> : <IconServer2 className="size-5 text-muted-foreground" aria-hidden="true" />}
                   </div>
                   <div className="min-w-0 flex-1 space-y-2">
-                    <Label htmlFor="supplier-logo">{uiT("Logo URL")}</Label>
-                    <Input id="supplier-logo" type="url" maxLength={2048} value={draft.logo_url} onChange={event => change('logo_url', event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="supplier-logo-help" />
-                    <p id="supplier-logo-help" className="text-xs text-muted-foreground">{uiT("Preset or public image URL; blank for default.", "选择预设或填入公开图片地址，留空使用默认。")}{brokenLogo ? ` ${uiT("The image could not be loaded.")}` : ''}</p>
+                    <Label htmlFor="supplier-logo-preset">{uiT("Logo", "图标")}</Label>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild><Button id="supplier-logo-preset" type="button" variant="outline" size="sm">{providerLogoPresets.find(preset => preset.url === draft.logo_url)?.name ?? (draft.logo_url ? uiT("Custom logo") : uiT("Default logo"))}<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
+                      <DropdownMenuContent align="start">
+                        <DropdownMenuRadioGroup value={draft.logo_url} onValueChange={value => change('logo_url', value)}>
+                          <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
+                          {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <Input id="supplier-logo" type="url" maxLength={2048} value={draft.logo_url} onChange={event => change('logo_url', event.target.value)} placeholder={uiT("Or paste a public image URL", "或粘贴公开图片地址")} aria-label={uiT("Logo URL")} />
+                    {brokenLogo && <p className="text-xs text-destructive">{uiT("The image could not be loaded.")}</p>}
                   </div>
                 </div>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild><Button type="button" variant="outline">{providerLogoPresets.find(preset => preset.url === draft.logo_url)?.name ?? (draft.logo_url ? uiT("Custom logo") : uiT("Default logo"))}<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuRadioGroup value={draft.logo_url} onValueChange={value => change('logo_url', value)}>
-                      <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
-                      {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <div className="space-y-2"><Label htmlFor="supplier-profile-name">{uiT("Name")}</Label><Input ref={nameInput} id="supplier-profile-name" autoFocus required maxLength={100} value={draft.name} onChange={event => change('name', event.target.value)} /></div>
-                <div className="space-y-2"><Label htmlFor="supplier-description">{uiT("Description")}</Label><Textarea id="supplier-description" rows={4} maxLength={2000} value={draft.description} onChange={event => change('description', event.target.value)} placeholder={uiT("A short description of the provider and its services.")} /></div>
-                <div className="space-y-2"><Label htmlFor="supplier-website">{uiT("Website URL")}</Label><Input id="supplier-website" type="url" maxLength={2048} value={draft.website_url} onChange={event => change('website_url', event.target.value)} placeholder="https://example.com" /></div>
               </fieldset>
               {(error || conflict) && (
                 <div className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3.5" role="alert">
@@ -371,7 +371,9 @@ export default function ProviderSettings() {
               )}
               <DialogFooter>
                 <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
-                <Button type="submit" disabled={busy || conflict || !dirty || !draft.name.trim()}>{busy ? uiT("Saving…") : uiT("Save changes")}</Button>
+                {!conflict && (
+                  <Button type="submit" disabled={busy || !dirty || !draft.name.trim()}>{busy ? uiT("Saving…") : uiT("Save changes")}</Button>
+                )}
               </DialogFooter>
             </form>
           </>

@@ -65,11 +65,18 @@ export default function CredentialRequestLimit({ token, vendorId, withinDialog =
       </div>
       {parsed === undefined && <p role="alert" className="text-sm text-destructive">{uiT("Enter a whole number from 0 to 1,000,000, or leave blank.")}</p>}
       {editError && <p role="alert" className="text-sm text-destructive">{uiT(editError)}</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
-        {conflict || error ? <Button type="button" disabled={loading} onClick={() => setReload(value => value + 1)}>{uiT("Reload limit")}</Button> : <Button type="submit" disabled={!changed || saving || loading}>{uiT("Save limit")}</Button>}
-      </DialogFooter>
+      {error && !withinDialog && <p role="alert" className="text-sm text-destructive">{uiT(error)}</p>}
+      {withinDialog ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
+          {conflict || error ? <Button type="button" disabled={loading} onClick={() => setReload(value => value + 1)}>{uiT("Reload limit")}</Button> : <Button type="submit" disabled={!changed || saving || loading}>{uiT("Save limit")}</Button>}
+        </div>
+      ) : (
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
+          {conflict || error ? <Button type="button" disabled={loading} onClick={() => setReload(value => value + 1)}>{uiT("Reload limit")}</Button> : <Button type="submit" disabled={!changed || saving || loading}>{uiT("Save limit")}</Button>}
+        </DialogFooter>
+      )}
     </form>
   );
   return <div className="pt-1">
@@ -85,7 +92,7 @@ export default function CredentialRequestLimit({ token, vendorId, withinDialog =
         </div>
       )
     ) : (
-      <Dialog open={open} onOpenChange={next => {if (!saving) setOpen(next);}}><DialogContent><DialogHeader><DialogTitle>{uiT("Requests per minute")}</DialogTitle><DialogDescription>{uiT("Applies across workspaces per rolling 60s window.", "按滚动 60 秒窗口跨工作空间计数。")}</DialogDescription></DialogHeader>{editorForm}</DialogContent></Dialog>
+      <Dialog open={open} onOpenChange={next => {if (!saving) setOpen(next);}}><DialogContent><DialogHeader><DialogTitle>{uiT("Requests per minute")}</DialogTitle><DialogDescription>{uiT("Shared across all workspaces.", "跨所有工作空间共享。")}</DialogDescription></DialogHeader>{editorForm}</DialogContent></Dialog>
     )}
   </div>;
 }

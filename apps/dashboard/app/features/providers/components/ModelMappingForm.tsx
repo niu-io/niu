@@ -399,10 +399,10 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
       </>}</div>}
       <Label><Checkbox checked={stopConfirmed} disabled={disabled} onCheckedChange={v=>setStopConfirmed(v===true)}/>{uiT('Confirm stopping this route','确认停用这条渠道')}</Label>
     </div>}
-    {model&&publicCatalog!==model.public_catalog&&!personal&&<p className="text-sm">{uiT('Catalog visibility does not grant or revoke workspace access.','这里只改变公开目录展示，不会授予或撤销工作空间权限。')}</p>}
+    {model&&publicCatalog!==model.public_catalog&&!personal&&null}
     <details className="space-y-3"><summary className="cursor-pointer text-sm font-medium">{uiT("Advanced settings", "高级设置")}</summary>
     {capabilities.catalog && <div className="space-y-1 text-sm text-muted-foreground">
-      <h3 className="font-medium text-foreground">{uiT("Catalog metadata to save")}</h3>
+      <h3 className="font-medium text-foreground">{uiT("Model details", "模型详情")}</h3>
       {capabilities.catalog.name && <p>{capabilities.catalog.name}</p>}
       <p>{uiT("Context:")}{" "}{capabilities.catalog.context_length?.toLocaleString(readUILocale()) ?? uiT("Not reported")}{" "}{uiT("· Maximum output:")}{" "}{capabilities.catalog.max_completion_tokens?.toLocaleString(readUILocale()) ?? uiT("Not reported")}</p>
       <p>{uiT("Inputs:")}{" "}{capabilities.catalog.input_modalities?.join(', ') || uiT("Not reported")}{" "}{uiT("· Outputs:")}{" "}{capabilities.catalog.output_modalities?.join(', ') || uiT("Not reported")}</p>
@@ -422,7 +422,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
               {budgetFields(qualifyingProtocols || !!disabled,'protocol')}
-              <p className="text-xs text-muted-foreground">{uiT(`Platform pays up to ${capLabel} for this check. Existing prices and verified protocols stay unchanged.`, `由平台支付本次验证费用，最多 ${capLabel}。已有报价和已验证协议不变。`)}</p>
+              <p className="text-xs text-muted-foreground">{uiT(`Max ${capLabel}. Existing prices stay unchanged.`, `最多 ${capLabel}，已有报价不变。`)}</p>
             </div>
             <Button
               type="button"
@@ -432,8 +432,8 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
               onClick={() => void runProtocolQualification()}
             >
               {qualifyingProtocols
-                ? uiT("Verifying…", "实测中…")
-                : uiT("Authorize & verify Messages / Responses", "确认费用上限并实测 Messages 与 Responses")}
+                ? uiT("Verifying…", "验证中…")
+                : uiT("Verify protocols", "验证协议")}
             </Button>
           </div>
           {protocolError && <p role="alert" className="text-xs text-destructive">{protocolError}</p>}
@@ -444,8 +444,8 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
                   <strong className="text-foreground">{uiT("Messages API:", "Messages 协议：")}</strong>{' '}
                   {protocolResult.results.messages.verified
                     ? protocolResult.results.messages.streaming_verified
-                      ? uiT("Verified (buffered and streaming)", "已验证（支持非流式与流式）")
-                      : uiT("Verified (buffered only)", "已验证（仅支持非流式）")
+                      ? uiT("Verified (standard & streaming)", "已验证（支持常规与流式）")
+                      : uiT("Verified (standard only)", "已验证（仅支持常规）")
                     : (protocolResult.results.messages.detail || uiT("Not verified", "未通过验证"))}
                 </p>
               )}
@@ -459,14 +459,14 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
               )}
               <p>
                 {protocolResult.has_uncertain_expense
-                  ? uiT("Probe expense pending reconciliation (upstream usage or execution uncertain; not retried automatically).", "本次实测费用待核对（上游执行或用量不确定，系统未自动重发）。")
+                  ? uiT("Cost couldn’t be confirmed; not retried automatically.", "本次费用未能确认，未自动重试。")
                   : uiT(
-                      `Recorded probe expense: ${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency} (cap ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}).`,
-                      `已记入平台验证费用：${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency}（上限 ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}）。`,
+                      `Verification cost: ${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency} (max ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}).`,
+                      `本次验证费用：${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency}（上限 ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}）。`,
                     )}
               </p>
               {protocolResult.applied && (
-                <p className="text-foreground">{uiT("Verified protocols saved and active across routing pools without re-signing procurement.", "已保存已验证协议并在路由池即时生效，既有采购约定保持有效。")}</p>
+                <p className="text-foreground">{uiT("Saved. Existing pricing didn’t change.", "已保存，既有报价不受影响。")}</p>
               )}
             </div>
           )}

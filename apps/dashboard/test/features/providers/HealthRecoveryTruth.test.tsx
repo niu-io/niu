@@ -42,10 +42,10 @@ describe('ConnectionModelHealth evidence-only recovery & Retry-After gating', ()
 
     render(<ConnectionModelHealth token="admin" vendorId="v-1" expectedRevision={4} />);
 
-    await screen.findByText(/Rate limited \(429\)/i);
+    await screen.findByText(/^Rate limited$/i);
     expect(screen.getAllByText(/1h 59m|2h/i).length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByRole('button', { name: /Clear flags/i })).toBeNull();
-    const verifyBtn = screen.getByRole('button', { name: /Verify up to 50 models/i }) as HTMLButtonElement;
+    const verifyBtn = screen.getByRole('button', { name: /Verify models/i }) as HTMLButtonElement;
     expect(verifyBtn.disabled).toBe(true);
   });
 
@@ -107,11 +107,11 @@ describe('ConnectionModelHealth evidence-only recovery & Retry-After gating', ()
 
     render(<ConnectionModelHealth token="admin" vendorId="v-1" expectedRevision={7} />);
 
-    await screen.findByText(/Refused \(403\) · awaiting verification/i);
+    await screen.findByText(/Access denied · recheck/i);
     expect(screen.queryByText(/Expired backoff/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /Clear flags/i })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /Verify up to 50 models/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Verify models/i }));
     await screen.findByTestId('health-probe-confirm');
     // Inline confirmation inside existing dialog, never a nested dialog
     expect(screen.queryByRole('dialog')).toBeNull();

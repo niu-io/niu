@@ -98,11 +98,11 @@ function localizeParseGap(gap: string, t: (en: string, zh?: string) => string): 
     const clause = gap.split(':').slice(2).join(':').trim();
     return clause
       ? t(
-          `Could not recognize "${clause}". Enter explicit per-1M token rates with currency (e.g. "$1 per 1M input, $2 per 1M output"), a discount off official list price (e.g. "20% off"), or use the direct rate inputs below.`,
-          `未能识别条款「${clause}」。请填写带计量与币种的明确单价（如“每百万输入 1 美元，每百万输出 2 美元”）、原厂价折扣（如“下浮二成”），或使用下方结构化单价快捷填写。`,
+          `Could not recognize "${clause}". Enter explicit per-1M token rates with currency, a discount off list price, or switch to Per-1M rates.`,
+          `未能识别条款「${clause}」。请填写带计量与币种的明确单价、原厂价折扣，或切换到「固定单价」录入。`,
         )
       : t(
-          'Could not identify a deterministic rate or discount. Enter explicit rates with currency or a discount off official list price.',
+          'Could not identify a deterministic rate or discount. Enter explicit rates with currency or a discount off list price.',
           '未能识别出可执行的费率或折扣。请填写带计量与币种的明确单价或原厂价折扣。',
         );
   }
@@ -115,9 +115,10 @@ function localizeParseGap(gap: string, t: (en: string, zh?: string) => string): 
   }
   if (gap.startsWith('gap:conflicting_direct_rate:')) {
     const dim = gap.slice('gap:conflicting_direct_rate:'.length);
+    const label = humanDimension(dim, t);
     return t(
-      `Conflicting unit prices were specified for ${dim}. Keep only one rate per billing dimension.`,
-      `同一计费维度（${dim}）存在冲突的多个单价，请只保留一个明确单价。`,
+      `Conflicting unit prices were specified for ${label}. Keep only one rate for each usage type.`,
+      `同一计费项（${label}）存在多个冲突单价，请只保留一个明确单价。`,
     );
   }
   if (gap.startsWith('gap:missing_unit') || gap.startsWith('gap:missing_currency')) {
@@ -149,8 +150,8 @@ function localizeParseGap(gap: string, t: (en: string, zh?: string) => string): 
       );
     case 'gap:unsupported_or_unrecognized_clause':
       return t(
-        'Could not identify a deterministic rate or discount. Enter explicit rates (e.g. "$1 per 1M input, $2 per 1M output"), a discount off official list price (e.g. "20% off"), or use the direct rate inputs below.',
-        '未能识别出可执行的费率或折扣。可填写明确单价（如“每百万输入 1 美元，每百万输出 2 美元”）、原厂价折扣（如“下浮二成”），或使用下方结构化单价快捷填写。',
+        'Could not identify a deterministic rate or discount. Enter explicit rates, a discount off list price, or switch to Per-1M rates.',
+        '未能识别出可执行的费率或折扣。可填写明确单价、原厂价折扣，或切换到「固定单价」录入。',
       );
     case 'gap:conflicting_discount_and_markup':
       return t(
@@ -160,11 +161,14 @@ function localizeParseGap(gap: string, t: (en: string, zh?: string) => string): 
     default:
       if (gap.startsWith('Unsupported or unspecified pricing clause')) {
         return t(
-          'Could not identify a deterministic rate or discount. Enter explicit per-1M rates with currency (e.g. "$1 per 1M input, $2 per 1M output") or a discount off official list price.',
-          '未能识别出可执行的费率或折扣。请填写带计量与币种的明确单价（例如“每百万输入 1 美元，每百万输出 2 美元”）或原厂公开价折扣。',
+          'Could not identify a deterministic rate or discount. Enter explicit per-1M rates with currency or a discount off list price.',
+          '未能识别出可执行的费率或折扣。请填写带计量与币种的明确单价或原厂公开价折扣。',
         );
       }
-      return gap;
+      return t(
+        'One or more clauses need clearer pricing terms before saving as active.',
+        '部分条款仍不够明确，暂不能直接生效，请补充或存为草稿。',
+      );
   }
 }
 
@@ -626,7 +630,7 @@ export default function ProviderProcurementAgreements({
       const onlyFixedRates = existingTerms.length > 0 && existingTerms.every(term => term.term_kind === 'fixed_fee' && term.extra_amount_nanos != null && ['input_tokens', 'output_tokens', 'cached_input_tokens'].includes(term.applies_to_dimension ?? ''));
       if (!target) {
         setEntryMode('discount');
-        setDiscountPercent('90');
+        setDiscountPercent('');
         setQuickInputRate('');
         setQuickOutputRate('');
         setQuickCachedRate('');
@@ -1031,9 +1035,9 @@ export default function ProviderProcurementAgreements({
             ? format('Agreement saved and automatically resumed model verification for {0} key(s).', [resumedCount])
             : t('Agreement saved. Checking applicable rates against verified pricing evidence.', '约定已保存，正在核对实际费率。'),
       );
-      void loadAgreements();
+      if (onChanged) onChanged();
+      else void loadAgreements();
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
-      onChanged?.();
     } catch (cause) {
       setSaveError(
         formatUserFacingError(
@@ -1059,8 +1063,8 @@ export default function ProviderProcurementAgreements({
       );
       setCancelTarget(null);
       setNotice(t('Procurement agreement cancelled. No replacement discount was created.', '已取消该采购约定，未新建任何替代折扣。'));
-      void loadAgreements();
-      onChanged?.();
+      if (onChanged) onChanged();
+      else void loadAgreements();
     } catch (cause) {
       setCancelError(
         cause instanceof VendorRequestError
@@ -1257,7 +1261,7 @@ export default function ProviderProcurementAgreements({
                           {row.raw_expression || t('Structured contract', '结构化合同')}
                         </p>
                       )}
-                      {row.raw_expression && termsList.length > 0 && !/^(?:全局\s+[\d.]+%|[\d.]+%\s+of base rate|(?:输入|USD|CNY|EUR)\s+[\d.]+\s+.*(?:\/1M|\/ 1M))$/.test(row.raw_expression.trim()) && (
+                      {row.raw_expression && termsList.length > 0 && !/^(?:全局\s+[\d.]+%|[\d.]+%\s+of base rate|(?:输入|USD|CNY|EUR)\s+[\d.]+.*(?:\/1M|\/ 1M))$/.test(row.raw_expression.trim()) && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('Source wording:', '约定原文：')} {row.raw_expression}
                         </p>
@@ -1375,7 +1379,9 @@ export default function ProviderProcurementAgreements({
 
             {entryMode === 'discount' && (
               <div className="space-y-2.5">
-                <Label htmlFor="agreement-discount-pct">{t('Share of base price paid (%)', '按基准价支付比例（%）')}</Label>
+                <Label htmlFor="agreement-discount-pct">
+                  {t('Percent of base price paid (90 = 10% off)', '按基准价支付比例（90 = 打 9 折）')}
+                </Label>
                 <div className="flex flex-wrap items-center gap-2">
                   {['95', '90', '80', '70'].map(v => (
                     <Button
@@ -1387,7 +1393,7 @@ export default function ProviderProcurementAgreements({
                       disabled={saving}
                       onClick={() => { setDiscountPercent(v); setSaveError(''); }}
                     >
-                      {isZh ? `${Number(v) / 10} 折` : `${v}%`}
+                      {t(`${100 - Number(v)}% off`, `${Number(v) / 10} 折`)}
                     </Button>
                   ))}
                   <Input
@@ -1395,18 +1401,26 @@ export default function ProviderProcurementAgreements({
                     className="w-24 tabular-nums"
                     inputMode="decimal"
                     disabled={saving}
+                    aria-invalid={Boolean(discountPercent.trim()) && (discountBps < 0 || discountBps > 10_000)}
                     value={discountPercent}
                     onKeyDown={preventInputEnter}
                     onChange={e => { setDiscountPercent(e.target.value); setSaveError(''); }}
-                    placeholder="90"
+                    placeholder={t('e.g. 90', '如 90')}
                   />
                   <span className="text-sm text-muted-foreground">%</span>
                 </div>
-                {discountBps >= 0 && discountBps <= 10_000 && (
-                  <p className="text-xs text-muted-foreground tabular-nums">
-                    {formatMultiplier(discountBps, 10_000, t, isZh)} · {basisLabel(basisKind, t)} · {currency}
+                {discountPercent.trim() && (discountBps < 0 || discountBps > 10_000) ? (
+                  <p className="text-xs text-destructive" role="alert">
+                    {t('Enter a number between 0 and 100 (up to 2 decimals).', '请输入 0 至 100 之间的数字（最多 2 位小数）。')}
                   </p>
-                )}
+                ) : discountBps >= 0 && discountBps <= 10_000 ? (
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {t(
+                      `You pay ${discountBps / 100}% (${(10_000 - discountBps) / 100}% off)`,
+                      `实付 ${discountBps / 100}%（立省 ${(10_000 - discountBps) / 100}%）`,
+                    )} · {basisLabel(basisKind, t)} · {currency}
+                  </p>
+                ) : null}
               </div>
             )}
 
@@ -1454,7 +1468,7 @@ export default function ProviderProcurementAgreements({
                   </div>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {t('Saved directly as a custom net contract (0 for free).', '直接按净价合同保存，免费请填 0。')}
+                  {t('Saved as fixed per-1M rates (0 for free; blank cached uses input rate).', '按固定单价保存（免费填 0；缓存留空则不单设）。')}
                 </p>
               </div>
             )}
@@ -1492,12 +1506,15 @@ export default function ProviderProcurementAgreements({
               </div>
             )}
 
-            {/* Scope / Basis / Effective window / Timezone collapsed by default */}
-            <details className="border-t border-border/60 pt-3 text-sm">
+            {/* Scope / Basis / Effective window / Timezone collapsed by default; auto-open when invalid */}
+            <details
+              open={!windowResolution.ok || undefined}
+              className="border-t border-border/60 pt-3 text-sm"
+            >
               <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
                 {t(
-                  `Scope, currency & dates · ${basisLabel(basisKind, t)} · ${currency} · ${timezone}`,
-                  `适用范围、币种与日期 · ${basisLabel(basisKind, t)} · ${currency} · ${timezone}`,
+                  `Scope, currency & dates · ${basisLabel(entryMode === 'rates' ? 'custom_net' : basisKind, t)} · ${currency} · ${timezone}`,
+                  `适用范围、币种与日期 · ${basisLabel(entryMode === 'rates' ? 'custom_net' : basisKind, t)} · ${currency} · ${timezone}`,
                 )}
               </summary>
               <div className="mt-3 space-y-3">
@@ -1723,6 +1740,29 @@ export default function ProviderProcurementAgreements({
               </Alert>
             )}
 
+            {(() => {
+              const existingActive = conflictActive ?? activeForEditorScope;
+              if (!existingActive || (entryMode === 'text' && parsed)) return null;
+              return (
+                <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">
+                    {conflictActive
+                      ? format('Latest active version on server (v{0})', [conflictActive.revision])
+                      : format('Currently active on this scope (v{0})', [existingActive.revision])}
+                  </p>
+                  <p className="mt-0.5">
+                    {existingActive.raw_expression || t('Existing structured terms', '既有结构化约定')} ·{' '}
+                    {formatDateWindow(
+                      existingActive.effective_from,
+                      existingActive.effective_until,
+                      existingActive.timezone,
+                      format,
+                    )}
+                  </p>
+                </div>
+              );
+            })()}
+
             {entryMode === 'text' && parsed && (
               <div
                 className="space-y-3 rounded-[var(--radius-panel)] border border-border/70 bg-muted/30 p-3.5 text-sm"
@@ -1906,12 +1946,12 @@ export default function ProviderProcurementAgreements({
           <DialogHeader>
             <DialogTitle>{t('Cancel procurement agreement', '取消采购约定')}</DialogTitle>
             <DialogDescription>
-              {cancelTarget
-                ? format('Cancel revision v{0} ({1})? Future traffic will stop using this discount without creating a replacement agreement.', [
-                    cancelTarget.revision,
-                    scopeLabel(cancelTarget, connections, connectionsById, t, format),
-                  ])
-                : t('Cancel this procurement agreement without creating any replacement discount.', '取消此采购约定，不会新建替代折扣。')}
+                {cancelTarget
+                  ? t(
+                      `Stop applying this agreement (${scopeLabel(cancelTarget, connections, connectionsById, t, format)}) to future requests? Past usage isn’t changed.`,
+                      `停止将此约定（${scopeLabel(cancelTarget, connections, connectionsById, t, format)}）用于后续请求？历史用量不受影响。`,
+                    )
+                  : t('Stop applying this agreement to future requests? Past usage isn’t changed.', '停止将此约定用于后续请求？历史用量不受影响。')}
             </DialogDescription>
           </DialogHeader>
           {cancelError && (

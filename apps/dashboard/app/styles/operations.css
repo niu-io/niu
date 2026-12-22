@@ -277,7 +277,7 @@ body:has(.niu-workspace-sidebar-mobile[data-state="open"]) > [data-slot="sheet-o
 .supplier-section-heading h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
 .supplier-section-heading p { margin: 8px 0 0; color: var(--muted-foreground); font-size: 14px; line-height: 1.6; }
 .supplier-admin-surface { display: grid; gap: 28px; }
-.supplier-admin-surface .provider-admin-block { background: var(--muted); border-radius: 12px; padding-bottom: 20px; }
+.supplier-admin-surface .provider-admin-block { background: transparent; border-radius: 0; padding-bottom: 0; }
 .supplier-admin-surface .provider-balance-row { padding-bottom: 0; }
 @media (max-width: 580px) {
   .supplier-section-heading { margin-bottom: 14px; }

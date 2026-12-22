@@ -198,11 +198,11 @@ export default function ModelDirectory() {
     return verified && (!offer || (offer.active && offer.route_ready)) ? 'ready' : 'review';
   }
   const rank = { new: 0, ready: 1, review: 2, paused: 3 };
-  const compare = discover && !!query;
+  const compare = discover;
   items.sort((a, b) => (compare ? a.id.localeCompare(b.id) : 0) ||
     rank[group(a)] - rank[group(b)] || a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
   const visible = items.filter((item) =>
-    discover ? compare || !item.model : item.model && (filter === 'all' || group(item) === filter),
+    discover ? true : item.model && (filter === 'all' || group(item) === filter),
   );
   const counts = (which: typeof filter) =>
     items.filter((i) => i.model && (which === 'all' || group(i) === which)).length;
@@ -320,7 +320,7 @@ export default function ModelDirectory() {
           {discover
             ? compare
               ? t(`${configured} configured sources · ${addable} available to add`, `已添加 ${configured} 条渠道 · 可添加 ${addable} 条渠道`)
-              : t(`${addable} sources to compare`, `可添加 ${addable} 条渠道`)
+              : t(`${addable} new models available`, `可添加 ${addable} 个新模型`)
             : t(
               `${configuredNames.size} models · ${configured} sources`,
               `${configuredNames.size} 个模型 · ${configured} 条渠道`,
@@ -439,9 +439,9 @@ export default function ModelDirectory() {
           </Button>
         </div>
       )}
-      {discover && !!visible.length && (
+      {discover && items.some(i => /:batch$/i.test(i.id)) && !!visible.length && (
         <p className="text-sm text-muted-foreground">
-          {t('Compare the same version and billing unit. Batch processing and live calls are separate options.', '先核对版本、币种和计费单位。批处理和实时调用分别报价。')}
+          {t('Batch processing and live calls are billed separately.', '批处理和实时调用分别报价。')}
         </p>
       )}
       <div className="divide-y">
@@ -469,8 +469,8 @@ export default function ModelDirectory() {
               className={compare ? "grid min-w-0 items-center gap-3 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_13rem]" : "flex flex-wrap items-center justify-between gap-3 py-4"}
             >
               <div className="min-w-0 flex-1 basis-64 space-y-1">
-                {id.endsWith(':batch') && <Badge variant="secondary">{t('Batch processing','批处理')}</Badge>}
-                <h2 className="break-all text-sm font-semibold">{display || name}</h2>
+                {/:batch$/i.test(id) && <Badge variant="secondary">{t('Batch processing','批处理')}</Badge>}
+                <h2 className="break-words text-sm font-semibold">{display || name}</h2>
                 {model && display && display !== name && name !== id && <p className="break-all text-xs text-muted-foreground">{t('API model ID', '调用 ID')} · {name}</p>}
                 {model && name !== id
                   ? <p className="break-all text-xs text-muted-foreground">{t('Upstream', '上游')} · {id}</p>
