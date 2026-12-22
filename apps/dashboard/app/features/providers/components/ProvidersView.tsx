@@ -3,7 +3,8 @@ import ProviderConnectDialog from './ProviderConnectDialog';
 import { endpointCurrency, useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { IconDots, IconKey, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -209,6 +210,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   refreshWorkspace: () => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
+  const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
   const requestedReplacement = fixedConnectionId || search.has('incident') ? null : search.get('replacement');
   function clearReplacementTarget() {
@@ -1264,8 +1266,49 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const scopedModelsHref = modelsHref && connection.identity?.short_label
             ? `${modelsHref}?scope=1&key=${encodeURIComponent(connection.identity.short_label)}`
             : modelsHref;
+          const keyModelsHref = !embedded && modelsHref ? modelsHref : scopedModelsHref;
+          const openKeyPrimary = (targetEl: HTMLButtonElement | null) => {
+            if (busy) return;
+            if (needsKey) {
+              credentialTrigger.current = targetEl;
+              setError('');
+              if (legacyAdapter) { openKeyForm(); return; }
+              setReconnectApiKey('');
+              setReconnectingConnection(connection);
+              return;
+            }
+            if (!connection.enabled) {
+              credentialTrigger.current = targetEl;
+              setError('');
+              setResumeProgressLost(false);
+              resumeIdemRef.current = crypto.randomUUID();
+              setResumeTarget(connection);
+              return;
+            }
+            if (connection.rotation_pending) {
+              openRotateKeyDialog(connection, targetEl);
+              return;
+            }
+            if (needsVerifyBtn) {
+              openVerifyDialog(connection, targetEl);
+              return;
+            }
+            if (keyModelsHref) void navigate(keyModelsHref);
+          };
+          const keyRowInteractive = needsKey || !connection.enabled || connection.rotation_pending || needsVerifyBtn || Boolean(keyModelsHref);
           return (
-            <li key={connection.id} className="space-y-3 py-4">
+            <li
+              key={connection.id}
+              className={`group/row space-y-3 rounded-md px-2 -mx-2 py-4 transition-colors${keyRowInteractive ? ' cursor-pointer hover:bg-muted/40' : ''}`}
+              onClick={
+                keyRowInteractive
+                  ? event => {
+                      if (shouldIgnoreRowNavigation(event)) return;
+                      openKeyPrimary(event.currentTarget.querySelector('button'));
+                    }
+                  : undefined
+              }
+            >
               <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
@@ -1273,7 +1316,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   </span>
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-semibold text-foreground break-words">{connection.name}</h2>
+                      <h2 className={`text-sm font-semibold text-foreground break-words${keyRowInteractive ? ' group-hover/row:underline underline-offset-4' : ''}`}>{connection.name}</h2>
                       <Badge variant={statusBadgeVariant} className={statusBadgeClass}>
                         {statusBadgeLabel}
                       </Badge>

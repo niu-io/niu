@@ -1,3 +1,4 @@
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
@@ -380,7 +381,10 @@ export default function ProviderList() {
                 {filteredConfigured.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{uiT('No provider by that name. Use Search models to look up a model ID.', '没有同名供应商。若输入的是型号，请点“用此名称查模型”。')}</p>
                 ) : (
-                  <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Configured Providers')}>
+                  <ul
+                    className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3 min-[1800px]:grid-cols-4"
+                    aria-label={uiT('Configured Providers')}
+                  >
                     {filteredConfigured.map(provider => {
                       const availability = providerAvailability(provider);
                       const warmProvider = () => {
@@ -392,86 +396,57 @@ export default function ProviderList() {
                       const blockedCount = provider.isolated_offers ?? 0;
                       const detailHref = '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
                       return (
-                        <li key={provider.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-3.5">
-                          <div className="flex min-w-48 flex-1 items-center gap-3">
-                            <ProviderMark
-                              url={provider.logo_url}
-                              preset={providerPresets.find(
-                                item =>
-                                  item.name.toLowerCase() === provider.name.toLowerCase() ||
-                                  item.id === identifyProvider(provider.name)?.id,
-                              )}
-                            />
-                            <div className="min-w-0">
-                              <Link
-                                className="block truncate font-medium text-foreground hover:underline"
-                                to={detailHref}
-                                onMouseEnter={warmProvider}
-                                onFocus={warmProvider}
-                              >
-                                {provider.name}
-                              </Link>
-                              <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
-                                <span>
-                                  {availability.usable
-                                    ? uiT(`${activeCount} ready`, `${activeCount} 个模型可用`)
-                                    : availability.isolated
-                                      ? (provider.isolated_offers ?? 0) === 1
-                                        ? uiT('1 model isolated by upstream errors', '1 个模型因上游异常隔离')
-                                        : uiT(`${provider.isolated_offers ?? 0} models isolated by upstream errors`, `${provider.isolated_offers ?? 0} 个模型因上游异常隔离`)
-                                      : uiT(availability.detail)}
-                                </span>
-                                {availability.usable && blockedCount > 0 && (
-                                  <Link className="text-amber-800 underline underline-offset-4 dark:text-amber-300" to={`${detailHref}/models?status=review`}>
-                                    {uiT(`${blockedCount} isolated`, `${blockedCount} 个受阻`)}
-                                  </Link>
+                        <li
+                          key={provider.id}
+                          className="group/row flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border border-border/75 bg-card p-4 transition-colors hover:border-foreground/20 hover:bg-muted/35"
+                          onClick={event => {
+                            if (shouldIgnoreRowNavigation(event)) return;
+                            void navigate(detailHref);
+                          }}
+                        >
+                          <div className="flex min-w-0 items-start justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-3">
+                              <ProviderMark
+                                url={provider.logo_url}
+                                preset={providerPresets.find(
+                                  item =>
+                                    item.name.toLowerCase() === provider.name.toLowerCase() ||
+                                    item.id === identifyProvider(provider.name)?.id,
                                 )}
-                              </p>
-                              {waiting.length > 0 && provider.slug && (
-                                <Link className="inline-block text-sm font-medium text-amber-800 underline underline-offset-4 dark:text-amber-300"
-                                  to={replacementHref(provider.slug, waiting.length === 1 ? waiting[0] : null)}>
-                                  {waiting.length === 1
-                                    ? uiT(waiting[0] ? `Review replacement · ${waiting[0]}` : 'Review key replacement', waiting[0] ? `查看待处理的换钥 · ${waiting[0]}` : '查看待处理的换钥')
-                                    : uiT(`Review ${waiting.length} key replacements`, `查看 ${waiting.length} 项待处理的换钥`)}
-                                </Link>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {!availability.usable && (
-                              <Badge variant={availability.isolated ? 'destructive' : 'outline'}>
-                                {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : uiT(availability.label)}
-                              </Badge>
-                            )}
-                            <Button
-                              asChild={availability.section !== 'refresh'}
-                              onClick={availability.section === 'refresh' ? () => setRevision(value => value + 1) : undefined}
-                              variant="outline"
-                              size="sm"
-                            >
-                              {availability.section === 'refresh' ? (
-                                uiT(availability.action)
-                              ) : (
+                              />
+                              <div className="min-w-0">
                                 <Link
-                                  to={
-                                    detailHref +
-                                    (!provider.enabled_api_keys || availability.isolated ? '/keys' :
-                                    (availability.section === 'config' || availability.section === 'models'
-                                      ? ''
-                                      : '/' + availability.section))
-                                  }
+                                  className="block truncate font-medium text-foreground group-hover/row:underline underline-offset-4 hover:underline"
+                                  to={detailHref}
                                   onMouseEnter={warmProvider}
                                   onFocus={warmProvider}
                                 >
-                                  {availability.usable ? uiT('Manage models','管理模型') : uiT(availability.action)}
+                                  {provider.name}
                                 </Link>
-                              )}
-                            </Button>
+                                <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                                  <span>
+                                    {availability.usable
+                                      ? uiT(`${activeCount} ready`, `${activeCount} 个模型可用`)
+                                      : availability.isolated
+                                        ? (provider.isolated_offers ?? 0) === 1
+                                          ? uiT('1 model isolated by upstream errors', '1 个模型因上游异常隔离')
+                                          : uiT(`${provider.isolated_offers ?? 0} models isolated by upstream errors`, `${provider.isolated_offers ?? 0} 个模型因上游异常隔离`)
+                                        : uiT(availability.detail)}
+                                  </span>
+                                  {availability.usable && blockedCount > 0 && (
+                                    <Link className="text-amber-800 underline underline-offset-4 dark:text-amber-300" to={`${detailHref}/models?status=review`}>
+                                      {uiT(`${blockedCount} isolated`, `${blockedCount} 个受阻`)}
+                                    </Link>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <Button
                                   variant="ghost"
                                   size="icon-sm"
+                                  className="-mr-1 -mt-1 shrink-0"
                                   ref={node => {
                                     if (node) actionTriggers.current.set(provider.id, node);
                                     else actionTriggers.current.delete(provider.id);
@@ -511,6 +486,46 @@ export default function ProviderList() {
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </div>
+                          {waiting.length > 0 && provider.slug && (
+                            <Link className="inline-block text-xs font-medium text-amber-800 underline underline-offset-4 dark:text-amber-300"
+                              to={replacementHref(provider.slug, waiting.length === 1 ? waiting[0] : null)}>
+                              {waiting.length === 1
+                                ? uiT(waiting[0] ? `Review replacement · ${waiting[0]}` : 'Review key replacement', waiting[0] ? `查看待处理的换钥 · ${waiting[0]}` : '查看待处理的换钥')
+                                : uiT(`Review ${waiting.length} key replacements`, `查看 ${waiting.length} 项待处理的换钥`)}
+                            </Link>
+                          )}
+                          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+                            {!availability.usable && (
+                              <Badge variant={availability.isolated ? 'destructive' : 'outline'}>
+                                {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : uiT(availability.label)}
+                              </Badge>
+                            )}
+                            <Button
+                              className="ml-auto"
+                              asChild={availability.section !== 'refresh'}
+                              onClick={availability.section === 'refresh' ? () => setRevision(value => value + 1) : undefined}
+                              variant="outline"
+                              size="sm"
+                            >
+                              {availability.section === 'refresh' ? (
+                                uiT(availability.action)
+                              ) : (
+                                <Link
+                                  to={
+                                    detailHref +
+                                    (!provider.enabled_api_keys || availability.isolated ? '/keys' :
+                                    (availability.section === 'config' || availability.section === 'models'
+                                      ? ''
+                                      : '/' + availability.section))
+                                  }
+                                  onMouseEnter={warmProvider}
+                                  onFocus={warmProvider}
+                                >
+                                  {availability.usable ? uiT('Manage models','管理模型') : uiT(availability.action)}
+                                </Link>
+                              )}
+                            </Button>
+                          </div>
                         </li>
                       );
                     })}
@@ -539,13 +554,24 @@ export default function ProviderList() {
                   </EmptyHeader>
                 </Empty>
               ) : (
-                <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Available Providers')}>
+                <ul
+                  className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3 min-[1800px]:grid-cols-4"
+                  aria-label={uiT('Available Providers')}
+                >
                   {availablePresets.map(item => (
-                    <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 py-3">
+                    <li
+                      key={item.id}
+                      className="group/row flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/75 bg-card p-4 transition-colors hover:border-foreground/20 hover:bg-muted/35"
+                      onClick={event => {
+                        if (shouldIgnoreRowNavigation(event)) return;
+                        dialogTrigger.current = event.currentTarget.querySelector('button');
+                        setPreset(item);
+                      }}
+                    >
                       <span className="flex min-w-0 items-center gap-3">
                         <ProviderMark preset={item} />
                         <span className="min-w-0">
-                          <span className="block truncate font-medium text-foreground">{item.name}</span>
+                          <span className="block truncate font-medium text-foreground group-hover/row:underline underline-offset-4">{item.name}</span>
                           {modelFamily(item) && (
                             <span className="block truncate text-xs text-muted-foreground">{modelFamily(item)}</span>
                           )}
@@ -554,6 +580,7 @@ export default function ProviderList() {
                       <Button
                         variant={item.id === 'google' && visible.length === 0 ? 'default' : 'outline'}
                         size="sm"
+                        className="shrink-0"
                         onClick={event => { dialogTrigger.current = event.currentTarget; setPreset(item); }}
                         aria-label={uiF('Connect {0}', [item.name])}
                       >

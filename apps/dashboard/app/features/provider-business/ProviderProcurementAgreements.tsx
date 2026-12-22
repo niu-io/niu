@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { isQueryFresh, isQueryInvalidated, peekQuery, primeQuery } from '@/lib/query-cache';
 import { useSearchParams } from 'react-router';
 import {
@@ -1270,9 +1271,21 @@ export default function ProviderProcurementAgreements({
                   : [];
                 const canMutate = row.status === 'active' || row.status === 'scheduled' || row.status === 'draft';
                 return (
-                  <TableRow key={row.id}>
+                  <TableRow
+                    key={row.id}
+                    className={canMutate ? 'group/row cursor-pointer' : undefined}
+                    onClick={
+                      canMutate
+                        ? event => {
+                            if (shouldIgnoreRowNavigation(event)) return;
+                            openerRef.current = event.currentTarget.querySelector('button');
+                            openEditor(row);
+                          }
+                        : undefined
+                    }
+                  >
                     <TableCell data-label={t('Account / Scope', '账户与范围')} className="align-top whitespace-normal">
-                      <p className="font-medium text-foreground">{scopeLabel(row, connections, connectionsById, t, format)}</p>
+                      <p className={`font-medium text-foreground${canMutate ? ' group-hover/row:underline underline-offset-4' : ''}`}>{scopeLabel(row, connections, connectionsById, t, format)}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {basisLabel(row.basis_kind, t)} · {row.currency}
                       </p>

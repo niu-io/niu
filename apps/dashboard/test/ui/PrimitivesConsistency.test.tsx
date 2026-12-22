@@ -1427,3 +1427,25 @@ it('separates paused replacement prices from unrelated models and targets a sing
   expect(costs).toContain('const sourceOff = off.has(row);');
   expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias');
 });
+
+it('makes entity and primary-action rows clickable through the shared row navigation guard', () => {
+  const helper = readFileSync(resolve('app/lib/interactive-row.ts'), 'utf8');
+  expect(helper).toContain('export function shouldIgnoreRowNavigation');
+  for (const rel of [
+    'app/features/customers/customer-directory.tsx',
+    'app/features/providers/ProviderList.tsx',
+    'app/features/providers/components/ProvidersView.tsx',
+    'app/features/provider-business/ModelCosts.tsx',
+    'app/features/provider-business/ModelDirectory.tsx',
+    'app/features/provider-business/ProviderProcurementAgreements.tsx',
+  ]) {
+    const src = readFileSync(resolve(rel), 'utf8');
+    expect(src).toContain("from '@/lib/interactive-row'");
+    expect(src).toContain('shouldIgnoreRowNavigation(event)');
+    expect(src).toContain('cursor-pointer');
+  }
+  const providerList = readFileSync(resolve('app/features/providers/ProviderList.tsx'), 'utf8');
+  expect(providerList).toContain('grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3');
+  const directory = readFileSync(resolve('app/features/provider-business/ModelDirectory.tsx'), 'utf8');
+  expect(directory).toContain('grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3');
+});

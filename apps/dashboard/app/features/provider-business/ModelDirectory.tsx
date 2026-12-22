@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { isQueryFresh, isQueryInvalidated, peekQuery, primeQuery } from '@/lib/query-cache';
-import { Link, useSearchParams, useLocation } from 'react-router';
+import { Link, useSearchParams, useLocation, useNavigate } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { IconLoader2, IconPlus, IconRefresh } from '@tabler/icons-react';
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { TableSkeleton } from '@/components/PageSkeletons';
@@ -73,6 +74,7 @@ export default function ModelDirectory() {
     reloadProviderDirectory,
   } = useDashboardContext();
   const { t } = useLocale();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
   const query = q.trim().toLowerCase();
@@ -435,7 +437,7 @@ export default function ModelDirectory() {
           {t('Batch processing and live calls are billed separately.', '批处理和实时调用分别报价。')}
         </p>
       )}
-      <div className="divide-y">
+      <div className={compare ? 'divide-y' : 'grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3 min-[1800px]:grid-cols-4'}>
         {visible.slice(0, limit).map((item) => {
           const { id, name, c, provider, path, model, record } = item;
           const display = model?.capabilities.catalog?.name?.trim();
@@ -454,15 +456,31 @@ export default function ModelDirectory() {
               search.delete('q');
             }
           }
+          const rowHref = path ? `${path}?${search}` : '';
+          const rowState = model ? undefined : {
+            comparison: { query: q, id, key, slug: providerDirectory?.find(p => p.id === provider?.id)?.slug },
+          };
           return (
             <article
               key={JSON.stringify([c.id, model?.alias, id])}
-              className={compare ? "grid min-w-0 items-center gap-3 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_13rem]" : "flex flex-wrap items-center justify-between gap-3 py-4"}
+              onClick={
+                rowHref
+                  ? (event) => {
+                      if (shouldIgnoreRowNavigation(event)) return;
+                      void navigate(rowHref, { state: rowState });
+                    }
+                  : undefined
+              }
+              className={
+                compare
+                  ? `group/row grid min-w-0 items-center gap-3 rounded-md px-2 -mx-2 py-4 transition-colors md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_13rem]${rowHref ? ' cursor-pointer hover:bg-muted/40' : ''}`
+                  : `group/row flex min-w-0 flex-col gap-3 rounded-xl border border-border/75 bg-card p-4 transition-colors${rowHref ? ' cursor-pointer hover:border-foreground/20 hover:bg-muted/35' : ''}`
+              }
             >
-              <div className="min-w-0 flex-1 basis-64 space-y-1">
+              <div className={compare ? 'min-w-0 flex-1 basis-64 space-y-1' : 'min-w-0 space-y-1'}>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   {/:batch$/i.test(id) && <Badge variant="secondary">{t('Batch processing','批处理')}</Badge>}
-                  <h2 className="break-words text-sm font-semibold">{display || name}</h2>
+                  <h2 className={`break-words text-sm font-semibold${rowHref ? ' group-hover/row:underline underline-offset-4' : ''}`}>{display || name}</h2>
                   {model && <Badge variant="secondary" className="font-normal">
                     {item.imported ? t('Imported · review cost', '已导入，待核价') : paused
                         ? t('Disabled', '已停用')
@@ -501,7 +519,7 @@ export default function ModelDirectory() {
                   <ChannelQuote model={item.candidate} price={item.advertised} />
                 </div>
               )}
-              <div className="flex flex-wrap items-center gap-2 md:justify-end">
+              <div className={compare ? 'flex flex-wrap items-center gap-2 md:justify-end' : 'mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border/50 pt-3'}>
               {model && group(item) === 'ready' && (
                 <Button asChild size="sm" variant="ghost">
                   <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(name)}`}>

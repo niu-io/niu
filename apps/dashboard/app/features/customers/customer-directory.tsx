@@ -1,7 +1,7 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { IconAlertTriangle, IconBuilding, IconChevronDown, IconDots, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react';
 import { usePlatformCurrency } from '@/shell/platform-currency';
@@ -27,18 +27,12 @@ import { TopupEditor } from './topups';
 import { CompanyBrandedUnitsDialog } from './unit-accounts';
 import { CreditEditor, CreditsSummaryCell, customerDisplayName, isPersonalCustomer, type AccountPage, type Company, type Editor } from './customer-shared';
 
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { CreateCompany } from './create-company';
 import { CUSTOMER_ACCOUNTS_PATH } from './customer-shared';
 
 function primaryCustomerAccount(company: Company, platformCurrency: string): CustomerBalance | null {
   return company.accounts.find(acc => acc.currency === platformCurrency) ?? company.accounts[0] ?? null;
-}
-
-function shouldIgnoreRowNavigation(event: MouseEvent<HTMLTableRowElement>): boolean {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
-  if (typeof window !== 'undefined' && window.getSelection()?.toString()) return true;
-  const target = event.target as HTMLElement | null;
-  return Boolean(target?.closest('a, button, input, [role="menuitem"], [role="menu"], [data-slot="dropdown-menu-trigger"]'));
 }
 
 /**

@@ -51,6 +51,7 @@ import {
 import { useLocale } from '@/shell/ui-locale';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { formatRateMoney as money } from '@/lib/money';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { invalidateForMutation, isQueryFresh, isQueryInvalidated, peekQuery, primeQuery } from '@/lib/query-cache';
 
 import { fields, type Field, type Rates, meterLabel, RateDifference, decimal } from './RateDifference';
@@ -2073,17 +2074,65 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 (!m.operator_disabled || (offer && !offer.active));
               const secondaryEditModel = mapping && (m.callable_ready || showStateAction || canEdit || m.unpricedImport);
 
+              const openRowPrimary = () => {
+                if (m.callable_ready) {
+                  if (canEdit) setEdit(row);
+                  else void navigate(tryHref);
+                  return;
+                }
+                if (showStateAction) {
+                  if (offer && !offer.active) {
+                    setError('');
+                    setReviewRow(row);
+                  } else if (paused || (m.health_isolated && issue === 'credential_cooling_down')) {
+                    void navigate(`${path}/keys`);
+                  } else if (m.health_isolated) {
+                    if (!job) setHealth(row);
+                  } else if (settle || canCorrect || !cost) {
+                    if (!job) setEdit(row);
+                  } else if (offer?.rate_kind === 'media' || needsReview) {
+                    void navigate(`${path}/models?view=${offer?.rate_kind === 'media' ? 'media' : 'text'}&q=${encodeURIComponent(m.model_alias)}`);
+                  } else if (!pending && !job) {
+                    resetBudget(currency);
+                    setVerify(m);
+                    setError('');
+                  }
+                  return;
+                }
+                if (m.unpricedImport && !job) {
+                  resetBudget();
+                  setPreview(undefined);
+                  setVerify(m);
+                  setError('');
+                  return;
+                }
+                if (canEdit) setEdit(row);
+              };
+              const rowInteractive =
+                m.callable_ready ||
+                Boolean(showStateAction && (!pending || !!(offer && !offer.active) || paused || offer?.rate_kind === 'media' || needsReview)) ||
+                Boolean(m.unpricedImport && !job) ||
+                canEdit;
+
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
                   data-highlighted={isHighlighted ? 'true' : undefined}
-                  className={`grid min-w-0 items-center gap-x-4 gap-y-2.5 py-3.5 transition-colors lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_16rem] ${
-                    isHighlighted ? 'rounded-md bg-primary/6 px-2.5 -mx-2.5' : ''
-                  }`}
+                  onClick={
+                    rowInteractive
+                      ? (event) => {
+                          if (shouldIgnoreRowNavigation(event)) return;
+                          openRowPrimary();
+                        }
+                      : undefined
+                  }
+                  className={`group/row grid min-w-0 items-center gap-x-4 gap-y-2.5 rounded-md px-2 -mx-2 py-3.5 transition-colors lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_16rem] ${
+                    rowInteractive ? 'cursor-pointer hover:bg-muted/40' : ''
+                  } ${isHighlighted ? 'bg-primary/6' : ''}`}
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <h3 className="break-all text-sm font-semibold text-foreground">{displayName || m.upstream_model}</h3>
+                      <h3 className={`break-all text-sm font-semibold text-foreground${rowInteractive ? ' group-hover/row:underline underline-offset-4' : ''}`}>{displayName || m.upstream_model}</h3>
                       <span
                         className={`inline-flex items-center gap-1 text-xs ${
                           m.callable_ready
