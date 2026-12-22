@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isQueryFresh, isQueryInvalidated, peekQuery, primeQuery } from '@/lib/query-cache';
 import { Link, useSearchParams, useLocation } from 'react-router';
 import { IconLoader2, IconPlus, IconRefresh } from '@tabler/icons-react';
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
@@ -92,7 +93,7 @@ export default function ModelDirectory() {
   useEffect(() => {
     const controller = new AbortController();
     setPublicIds(undefined);
-    loadPublicCatalogModels({ signal: controller.signal, force: true })
+    loadPublicCatalogModels({ signal: controller.signal, force: refresh > 0 })
       .then(({ models }) => {
         if (!controller.signal.aborted)
           setPublicIds(models.filter((m) => m.callable === true).map((m) => m.id));
@@ -102,10 +103,11 @@ export default function ModelDirectory() {
       });
     return () => controller.abort();
   }, [discover, refresh]);
+  const cacheKey = `/api/v1/admin/routing#inventory:${discover ? 'upstream' : 'configured'}`;
   const [filter, setFilter] = useState<'all' | 'ready' | 'review' | 'paused'>('all');
   const [limit, setLimit] = useState(40);
-  const [data, setData] = useState<Inventory[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<Inventory[]>(() => peekQuery<Inventory[]>(token, cacheKey) ?? []);
+  const [loading, setLoading] = useState(() => !peekQuery<Inventory[]>(token, cacheKey));
   const [retryKey, setRetryKey] = useState('');
   const [retryFailed, setRetryFailed] = useState('');
   const retryController = useRef<AbortController | null>(null);
@@ -136,12 +138,27 @@ export default function ModelDirectory() {
     retryController.current = null;
     setRetryKey('');
     setRetryFailed('');
-    setLoading(true);
-    setData([]);
+    const cached = peekQuery<Inventory[]>(token, cacheKey);
+    if (cached && refresh === 0 && !isQueryInvalidated(token, cacheKey) && isQueryFresh(token, cacheKey, 20_000)) {
+      setData(cached);
+      setLoading(false);
+      setError(false);
+      return () => controller.abort();
+    }
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+    } else {
+      setData([]);
+      setLoading(true);
+    }
     setError(false);
-    inventory(token, discover, controller.signal, setData)
+    inventory(token, discover, controller.signal, cached ? undefined : setData)
       .then((rows) => {
-        if (!controller.signal.aborted) setData(rows);
+        if (!controller.signal.aborted) {
+          setData(rows);
+          if (!rows.some(item => item.failed)) primeQuery(token, cacheKey, rows);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -153,7 +170,7 @@ export default function ModelDirectory() {
       controller.abort();
       retryController.current?.abort();
     };
-  }, [token, discover, refresh]);
+  }, [token, discover, refresh, cacheKey]);
   const matches = (...names: (string | null | undefined)[]) =>
     names.some((n) => n && (n.toLowerCase().includes(query) ||
       n.toLowerCase().replace(/[-_/]+/g, ' ').includes(query.replace(/[-_/]+/g, ' '))));

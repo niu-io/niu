@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { isQueryFresh, isQueryInvalidated, peekQuery, primeQuery } from '@/lib/query-cache';
 import { useSearchParams } from 'react-router';
 import {
   IconBan,
@@ -420,13 +421,24 @@ export default function ProviderProcurementAgreements({
   const [search] = useSearchParams();
   const requestedKey = search.get('key');
 
-  const [connections, setConnections] = useState<ProviderConnection[]>([]);
+  const connectionsCacheKey = `/api/v1/admin/providers/connections?supplier=${encodeURIComponent(providerId)}`;
+  const [connections, setConnections] = useState<ProviderConnection[]>(
+    () => (token && providerId ? peekQuery<{ data: ProviderConnection[] }>(token, connectionsCacheKey)?.data ?? [] : []),
+  );
   const urlVendorId = requestedKey ? connections.find(c=>c.identity?.short_label===requestedKey)?.id ?? '' : search.get('vendor') ?? '';
   const [selectedVendorId, setSelectedVendorId] = useState<string>(urlVendorId);
   const [includeInactive, setIncludeInactive] = useState(false);
-  const [agreements, setAgreements] = useState<ProcurementAgreementRecord[]>([]);
-  const [discoveredCandidates, setDiscoveredCandidates] = useState<DiscoveredCandidate[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialAgreementsPath = `/api/v1/admin/providers/${encodeURIComponent(providerId)}/agreements${urlVendorId ? `?vendor_id=${encodeURIComponent(urlVendorId)}` : ''}`;
+  const initialAgreementsCache = token && providerId
+    ? peekQuery<{ data: ProcurementAgreementRecord[]; discovered_candidates?: DiscoveredCandidate[] }>(token, initialAgreementsPath)
+    : undefined;
+  const [agreements, setAgreements] = useState<ProcurementAgreementRecord[]>(
+    () => (Array.isArray(initialAgreementsCache?.data) ? initialAgreementsCache.data : []),
+  );
+  const [discoveredCandidates, setDiscoveredCandidates] = useState<DiscoveredCandidate[]>(
+    () => (Array.isArray(initialAgreementsCache?.discovered_candidates) ? initialAgreementsCache.discovered_candidates : []),
+  );
+  const [loading, setLoading] = useState(() => !initialAgreementsCache);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const connectionsRequestRef = useRef<AbortController | null>(null);
@@ -484,50 +496,73 @@ export default function ProviderProcurementAgreements({
   }, [urlVendorId]);
 
   // Load credentials belonging to this provider using the canonical supplier-scoped endpoint
-  const loadConnections = useCallback(async () => {
+  const loadConnections = useCallback(async (force = false) => {
     if (!token || !providerId) return;
+    const cached = peekQuery<{ data: ProviderConnection[] }>(token, connectionsCacheKey);
+    if (cached && !force && !isQueryInvalidated(token, connectionsCacheKey) && isQueryFresh(token, connectionsCacheKey, 20_000)) {
+      if (Array.isArray(cached.data)) setConnections(cached.data);
+      return;
+    }
     connectionsRequestRef.current?.abort();
     const controller = new AbortController();
     connectionsRequestRef.current = controller;
     try {
       const res = await request<{ data: ProviderConnection[] }>(
         token,
-        `/api/v1/admin/providers/connections?supplier=${encodeURIComponent(providerId)}`,
+        connectionsCacheKey,
         'GET',
         undefined,
         controller.signal,
       );
       if (!controller.signal.aborted && Array.isArray(res?.data)) {
         setConnections(res.data);
+        primeQuery(token, connectionsCacheKey, res);
       }
     } catch {
-      if (!controller.signal.aborted) setConnections([]);
+      if (!controller.signal.aborted && !cached) setConnections([]);
     }
-  }, [token, providerId]);
+  }, [token, providerId, connectionsCacheKey]);
 
   useEffect(() => {
     void loadConnections();
     return () => connectionsRequestRef.current?.abort();
   }, [loadConnections]);
 
-  const loadAgreements = useCallback(async () => {
+  const loadAgreements = useCallback(async (force = false) => {
     if (!token || !providerId) return;
+    const params = new URLSearchParams();
+    if (selectedVendorId) params.set('vendor_id', selectedVendorId);
+    if (includeInactive) params.set('include_inactive', 'true');
+    const qs = params.size ? `?${params.toString()}` : '';
+    const agreementsPath = `/api/v1/admin/providers/${encodeURIComponent(providerId)}/agreements${qs}`;
+    const cached = peekQuery<{
+      data: ProcurementAgreementRecord[];
+      discovered_candidates?: DiscoveredCandidate[];
+    }>(token, agreementsPath);
+    if (cached && !force && !isQueryInvalidated(token, agreementsPath) && isQueryFresh(token, agreementsPath, 20_000)) {
+      setAgreements(Array.isArray(cached.data) ? cached.data : []);
+      setDiscoveredCandidates(Array.isArray(cached.discovered_candidates) ? cached.discovered_candidates : []);
+      setLoading(false);
+      return;
+    }
     agreementsRequestRef.current?.abort();
     const controller = new AbortController();
     agreementsRequestRef.current = controller;
-    setLoading(true);
+    if (cached) {
+      setAgreements(Array.isArray(cached.data) ? cached.data : []);
+      setDiscoveredCandidates(Array.isArray(cached.discovered_candidates) ? cached.discovered_candidates : []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError('');
     try {
-      const params = new URLSearchParams();
-      if (selectedVendorId) params.set('vendor_id', selectedVendorId);
-      if (includeInactive) params.set('include_inactive', 'true');
-      const qs = params.size ? `?${params.toString()}` : '';
       const res = await request<{
         data: ProcurementAgreementRecord[];
         discovered_candidates?: DiscoveredCandidate[];
       }>(
         token,
-        `/api/v1/admin/providers/${encodeURIComponent(providerId)}/agreements${qs}`,
+        agreementsPath,
         'GET',
         undefined,
         controller.signal,
@@ -537,6 +572,7 @@ export default function ProviderProcurementAgreements({
         setDiscoveredCandidates(
           Array.isArray(res?.discovered_candidates) ? res.discovered_candidates : [],
         );
+        primeQuery(token, agreementsPath, res);
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
@@ -559,8 +595,8 @@ export default function ProviderProcurementAgreements({
   useEffect(() => {
     if (lastRefreshSignalRef.current === refreshSignal) return;
     lastRefreshSignalRef.current = refreshSignal;
-    void loadConnections();
-    void loadAgreements();
+    void loadConnections(true);
+    void loadAgreements(true);
   }, [refreshSignal, loadConnections, loadAgreements]);
 
   const openEditor = useCallback(
@@ -1036,7 +1072,7 @@ export default function ProviderProcurementAgreements({
             : t('Agreement saved. Checking applicable rates against verified pricing evidence.', '约定已保存，正在核对实际费率。'),
       );
       if (onChanged) onChanged();
-      else void loadAgreements();
+      else void loadAgreements(true);
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
     } catch (cause) {
       setSaveError(
@@ -1064,7 +1100,7 @@ export default function ProviderProcurementAgreements({
       setCancelTarget(null);
       setNotice(t('Procurement agreement cancelled. No replacement discount was created.', '已取消该采购约定，未新建任何替代折扣。'));
       if (onChanged) onChanged();
-      else void loadAgreements();
+      else void loadAgreements(true);
     } catch (cause) {
       setCancelError(
         cause instanceof VendorRequestError
@@ -1161,7 +1197,7 @@ export default function ProviderProcurementAgreements({
             size="icon-sm"
             disabled={loading}
             aria-label={t('Refresh agreements', '刷新采购约定')}
-            onClick={() => void loadAgreements()}
+            onClick={() => void loadAgreements(true)}
           >
             <IconRefresh size={15} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
           </Button>
@@ -1190,7 +1226,7 @@ export default function ProviderProcurementAgreements({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{error}</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => void loadAgreements()}>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadAgreements(true)}>
               {t('Retry', '重试')}
             </Button>
           </AlertDescription>

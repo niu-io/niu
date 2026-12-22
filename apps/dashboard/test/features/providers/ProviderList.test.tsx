@@ -2,6 +2,7 @@ import { render, screen, within, waitFor, fireEvent } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, RouterProvider, createMemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { clearSessionCache } from '@/lib/query-cache';
 import { request, ProviderRequestError } from '../../../app/features/providers/api';
 import ProviderList from '../../../app/features/providers/ProviderList';
 
@@ -22,6 +23,7 @@ vi.mock('../../../app/features/providers/api', async importOriginal => ({
 }));
 
 beforeEach(() => {
+  clearSessionCache();
   vi.mocked(request).mockReset().mockResolvedValue({
     data: [
       { id: 'fixture', name: 'Example', members: 0, api_keys: 0, models: 0 },

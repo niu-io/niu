@@ -51,7 +51,7 @@ import {
 import { useLocale } from '@/shell/ui-locale';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { formatRateMoney as money } from '@/lib/money';
-import { invalidateForMutation } from '@/lib/query-cache';
+import { invalidateForMutation, isQueryFresh, isQueryInvalidated, peekQuery, primeQuery } from '@/lib/query-cache';
 
 import { fields, type Field, type Rates, meterLabel, RateDifference, decimal } from './RateDifference';
 type Quote = Pick<AdapterModelPrice, 'rates' | 'unsupported_dimensions'> & Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & {
@@ -1040,8 +1040,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const focusKey = params.get('key');
   const scopedKey = params.has('scope') ? focusKey : null;
   const resumedKey = useRef<string | null>(null);
-  const [keys, setKeys] = useState<ProviderConnection[]>([]);
-  const [entries, setEntries] = useState<{ c: ProviderConnection; m: ProviderModel }[]>([]);
+  const snapshotKey = `${api}/${providerId}#model-costs`;
+  const initialSnapshot = token ? peekQuery<{ keys: ProviderConnection[]; entries: { c: ProviderConnection; m: ProviderModel }[]; routes: Row[] }>(token, snapshotKey) : undefined;
+  const [keys, setKeys] = useState<ProviderConnection[]>(() => initialSnapshot?.keys ?? []);
+  const [entries, setEntries] = useState<{ c: ProviderConnection; m: ProviderModel }[]>(() => initialSnapshot?.entries ?? []);
   const [adding, setAdding] = useState(false);
   const [editor, setEditor] = useState<ModelEditorTarget | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -1090,7 +1092,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     });
   }
   const lookupReview = useRef<string | null>(null);
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const [rows, setRows] = useState<Row[] | null>(() => initialSnapshot?.routes ?? null);
   const [query, changeQuery] = useState(params.get('q') ?? '');
   function setQuery(value: string, clearScope = false) {
     lookupReview.current = null;
@@ -1197,6 +1199,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   useEffect(() => {
     const controller = new AbortController();
+    const cached = token ? peekQuery<{ keys: ProviderConnection[]; entries: { c: ProviderConnection; m: ProviderModel }[]; routes: Row[] }>(token, snapshotKey) : undefined;
+    if (cached && revision === 0 && !scopedKey && !isQueryInvalidated(token, snapshotKey) && isQueryFresh(token, snapshotKey, 20_000)) {
+      setKeys(cached.keys);
+      setEntries(cached.entries);
+      setRows(cached.routes);
+      return () => controller.abort();
+    }
     const get = <T,>(suffix: string) =>
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
@@ -1205,7 +1214,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           get<{ data: Agreement[]; discovered_candidates: Candidate[] }>('/agreements'),
           providerOffers(token, providerId, controller.signal),
           configuredModels(token, providerId, controller.signal).catch(() => null),
-          loadPublicCatalogModels({ signal: controller.signal, force: true })
+          loadPublicCatalogModels({ signal: controller.signal, force: revision > 0 })
             .then(({ models }) => models.filter((m) => m.callable === true).map((m) => m.id))
             .catch(() => null),
         ]);
@@ -1330,6 +1339,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           return false;
         });
         setRows(routes);
+        if (inventory && published && token) {
+          primeQuery(token, snapshotKey, { keys: inventory.keys, entries: inventory.entries, routes });
+        }
         if (changedSource.current) {
           const { key, alias, upstream, offerId } = changedSource.current;
           changedSource.current = null;
@@ -1370,7 +1382,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
     void load();
     return () => controller.abort();
-  }, [token, providerId, revision, scopedKey, t]);
+  }, [token, providerId, revision, scopedKey, snapshotKey, t]);
   const saved = useCallback(
     (text: string) => {
       invalidateForMutation(token, api, 'POST');

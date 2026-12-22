@@ -66,7 +66,7 @@ export default function ProviderList() {
     if (!token) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void cachedGet<{ data: ProviderConnection[] }>(token, '/api/v1/admin/providers/connections', {signal, force:true})
+    void cachedGet<{ data: ProviderConnection[] }>(token, '/api/v1/admin/providers/connections', { signal, freshMs: 15_000, force: revision > 0 })
       .then(({data}) => {
         if (signal.aborted) return;
         const pending = new Map<string, string[]>();
@@ -82,9 +82,10 @@ export default function ProviderList() {
       .catch(() => {if (!signal.aborted) setReplacements(null);});
     return () => controller.abort();
   }, [token, revision]);
-  const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([]);
+  const cachedPresets = token ? peekQuery<{ data: ProviderServiceDescriptor[] }>(scope, '/api/v1/admin/providers/presets')?.data ?? null : null;
+  const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>(() => (cachedPresets ? sortPresetsGoogleFirst(cachedPresets.map(providerPreset)) : []));
   const [presetError, setPresetError] = useState('');
-  const [presetsLoading, setPresetsLoading] = useState(true);
+  const [presetsLoading, setPresetsLoading] = useState(() => !cachedPresets);
   const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
   const [preset, setPreset] = useState<ProviderPreset | null>(null);
   const [presetQuery, setPresetQuery] = useState('');
@@ -141,8 +142,20 @@ export default function ProviderList() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setPresetsLoading(true); setPresetError(''); setProviderPresets([]);
-    void request<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', 'GET', undefined, controller.signal)
+    const cached = token ? peekQuery<{ data: ProviderServiceDescriptor[] }>(scope, '/api/v1/admin/providers/presets')?.data ?? null : null;
+    if (cached) {
+      setProviderPresets(sortPresetsGoogleFirst(cached.map(providerPreset)));
+      setPresetsLoading(false);
+    } else {
+      setPresetsLoading(true);
+    }
+    setPresetError('');
+    void fetchQuery<{ data: ProviderServiceDescriptor[] }>(
+      scope,
+      '/api/v1/admin/providers/presets',
+      signal => request<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', 'GET', undefined, signal),
+      { signal: controller.signal, freshMs: 5 * 60_000, force: revision > 0, awaitRevalidate: true },
+    )
       .then(result => {
         if (!controller.signal.aborted) {
           setProviderPresets(sortPresetsGoogleFirst(result.data.map(providerPreset)));
@@ -155,7 +168,7 @@ export default function ProviderList() {
       })
       .finally(() => { if (!controller.signal.aborted) setPresetsLoading(false); });
     return () => controller.abort();
-  }, [token, revision]);
+  }, [scope, token, revision]);
 
   // Support deep link `/admin/providers?connect=google` to open the preset onboarding dialog directly.
   const requestedConnect = searchParams.get('connect')?.trim().toLowerCase() ?? '';
