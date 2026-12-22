@@ -50,7 +50,7 @@ import {
 } from '@/components/ui/dialog';
 import { useLocale } from '@/shell/ui-locale';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { money } from '@/lib/money';
+import { formatRateMoney as money } from '@/lib/money';
 import { invalidateForMutation } from '@/lib/query-cache';
 
 import { fields, type Field, type Rates, meterLabel, RateDifference, decimal } from './RateDifference';
@@ -2064,9 +2064,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     {displayName && displayName !== m.upstream_model && (
                       <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>
                     )}
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
-                    </p>
+                    {keys.length > 1 && !focusKey && (m.short_label || m.key_last4) && (
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
+                      </p>
+                    )}
                     {row.sharedOwner && (
                       <p className="text-xs text-muted-foreground">
                         {row.sharedOwner.published ? t('Shared price by ', '共享报价：') : t('Enable first on ', '请先启用：')}

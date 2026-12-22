@@ -822,7 +822,6 @@ function Administration({ token }: { token: string }) {
     (!Array.isArray(data?.media_consumption) || data.media_consumption.length === 0);
   const emptyAnalytics = section === 'usage' && emptyUsageData && (internal || emptyLedger);
   const emptySettlements = section === 'settlements' && !internal && emptyLedger;
-  const [showEmptyBreakdowns, setShowEmptyBreakdowns] = useState(false);
   const sectionDescription = {
     overview: internal
       ? 'Choose which imported models are enabled.'
@@ -1111,34 +1110,37 @@ function Administration({ token }: { token: string }) {
           )}
           {section === 'usage' && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[7, 30, 90].map((days) => (
+              {(!emptyAnalytics || period !== 90) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[7, 30, 90].map((days) => (
+                      <Button
+                        key={days}
+                        size="sm"
+                        aria-pressed={period === days}
+                        variant="outline"
+                        onClick={() =>
+                          setSearch((current) => {
+                            current.set('days', String(days));
+                            return current;
+                          })
+                        }
+                      >
+                        {uiT(`Last ${days} days`, `最近 ${days} 天`)}
+                      </Button>
+                    ))}
+                  </div>
+                  {Boolean(data?.consumption.length || data?.media_consumption?.length) && (
                     <Button
-                      key={days}
                       size="sm"
-                      aria-pressed={period === days}
                       variant="outline"
-                      onClick={() =>
-                        setSearch((current) => {
-                          current.set('days', String(days));
-                          return current;
-                        })
-                      }
+                      onClick={() => data && exportConsumption(data, period, internal)}
                     >
-                      {uiT(`Last ${days} days`, `最近 ${days} 天`)}
+                      {uiT('Export usage CSV', '导出用量 CSV')}
                     </Button>
-                  ))}
+                  )}
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!data || !(data.consumption.length || data.media_consumption?.length)}
-                  onClick={() => data && exportConsumption(data, period, internal)}
-                >
-                  {uiT('Export usage CSV', '导出用量 CSV')}
-                </Button>
-              </div>
+              )}
               {emptyAnalytics ? (
                 <Empty className="min-h-60 bg-transparent py-14">
                   <EmptyHeader>
@@ -1153,16 +1155,6 @@ function Administration({ token }: { token: string }) {
                       )}
                     </EmptyDescription>
                   </EmptyHeader>
-                  {!showEmptyBreakdowns && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setShowEmptyBreakdowns(true)}
-                    >
-                      {uiT('Inspect request breakdowns', '查看按请求明细')}
-                    </Button>
-                  )}
                 </Empty>
               ) : (
                 <>
@@ -1270,7 +1262,7 @@ function Administration({ token }: { token: string }) {
               </div>
             </div>
           )}
-          {!internal && ((section === 'usage' && (!emptyAnalytics || showEmptyBreakdowns)) || section === 'settlements') && selected && (
+          {!internal && ((section === 'usage' && !emptyAnalytics) || section === 'settlements') && selected && (
             <ProviderPayableBreakdowns
               token={token}
               providerId={selected}

@@ -1099,7 +1099,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     )}
 
     {loadingConnections ? (
-      <section className="rounded-[var(--radius-panel)] bg-card p-5"><FormSectionSkeleton fields={3} label={uiT("Loading API keys…")} /></section>
+      <FormSectionSkeleton fields={3} label={uiT("Loading API keys…")} />
     ) : connections.length === 0 ? (
       fixedConnectionId ? (
         <Alert variant="destructive"><AlertDescription>{uiT("This connection is unavailable. Return to incidents and refresh before taking action.")}</AlertDescription></Alert>
@@ -1115,9 +1115,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           </EmptyContent>
         </Empty>
       )
-    ) : (
+    ) : (() => {
+      const sharedEndpoint = connections.length > 1 && connections.every(c => c.adapter === connections[0].adapter && c.api_base === connections[0].api_base)
+        ? connections[0]
+        : null;
+      const sharedActivePoolCount = sharedEndpoint
+        ? connections.filter(c => c.enabled && c.has_credential).length
+        : 0;
+      return (
       <>
-        {connections.length > 1 && (
+        {(connections.length > 3 || keyFilter.trim().length > 0) && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Input
               type="search"
@@ -1128,6 +1135,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               className="w-full sm:w-72"
             />
           </div>
+        )}
+        {sharedEndpoint && (
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+            <span>{uiT(providerAdapterApiLabels[sharedEndpoint.adapter])}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono break-all">{sharedEndpoint.api_base}</span>
+            {sharedActivePoolCount > 1 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{uiT(`${sharedActivePoolCount} keys share traffic`, `${sharedActivePoolCount} 把密钥按模型分流`)}</span>
+              </>
+            )}
+          </p>
         )}
         <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT("Provider API keys", "供应商 API 密钥")}>
         {connections
@@ -1243,7 +1263,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <Badge variant={statusBadgeVariant}>
                         {statusBadgeLabel}
                       </Badge>
-                      {isReady && !isUpstreamIsolated && (isCoolingDown || effectiveIsolatedCount > 0) && (
+                      {isReady && !isUpstreamIsolated && !(isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated)) && (isCoolingDown || effectiveIsolatedCount > 0) && (
                         <Badge variant="destructive">
                           {isCoolingDown
                             ? isCooldownAwaitingVerification
@@ -1255,10 +1275,14 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     </div>
                     <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
                       {identityLine && <span className="font-mono text-foreground/80">{identityLine}</span>}
-                      <span>{uiT(providerAdapterApiLabels[connection.adapter])}</span>
-                      <span className="font-mono break-all">{connection.api_base}</span>
+                      {!sharedEndpoint && (
+                        <>
+                          <span>{uiT(providerAdapterApiLabels[connection.adapter])}</span>
+                          <span className="font-mono break-all">{connection.api_base}</span>
+                        </>
+                      )}
                     </p>
-                    {((!connection.enabled && connection.identity?.paused_at) || connection.identity?.last_rotated_at || (isReady && activePoolCount > 1)) && (
+                    {((!connection.enabled && connection.identity?.paused_at) || connection.identity?.last_rotated_at || (!sharedEndpoint && isReady && activePoolCount > 1)) && (
                       <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                         {connection.identity?.last_rotated_at && (
                           <span>{uiF("Last replaced {0}", [connection.identity.last_rotated_at.slice(0, 10)])}</span>
@@ -1266,7 +1290,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         {!connection.enabled && connection.identity?.paused_at && (
                           <span>{uiF("Paused {0}", [connection.identity.paused_at.slice(0, 10)])}</span>
                         )}
-                        {isReady && activePoolCount > 1 && (
+                        {!sharedEndpoint && isReady && activePoolCount > 1 && (
                           <span>{uiT(`${activePoolCount} keys share this endpoint`, `同地址共 ${activePoolCount} 把密钥，按模型分流`)}</span>
                         )}
                       </p>
@@ -1465,7 +1489,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                           <Link
                             to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
                           >
-                            {uiT('View models', '查看')}
+                            {uiT('View models', '查看模型')}
                           </Link>
                         </Button>
                       )}
@@ -1498,7 +1522,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         })}
       </ul>
       </>
-    )}
+      );
+    })()}
 
     {/* Rate limit & cooldown modal */}
     <Dialog open={Boolean(rateLimitTarget)} onOpenChange={open => { if (!open) setRateLimitTarget(null); }}>

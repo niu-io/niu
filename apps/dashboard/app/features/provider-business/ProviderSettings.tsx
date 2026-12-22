@@ -2,7 +2,7 @@ import { useLocale as useUILocale } from '@/shell/ui-locale';
 import IntegrationSettings from '@/features/providers/components/IntegrationSettings';
 import { resolveProvider, useProviderParams } from '@/shell/provider-route';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router';
+import { useParams } from 'react-router';
 import { ChevronDown } from 'lucide-react';
 import { providerLogoPresets, providerLogoSource, providerLogoIsMonochrome } from '@/features/providers/provider-logos';
 import ProviderLogo from '@/components/ProviderLogo';
@@ -269,17 +269,6 @@ export default function ProviderSettings() {
             </div>
           </dl>
         </div>
-        {profile.slug && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium">{uiT('Connection details','连接信息')}</h3>
-              <p className="text-sm text-muted-foreground">{uiT('Manage the API endpoint and credentials for each key.', '接口地址和密钥按连接分别管理。')}</p>
-            </div>
-            <Button asChild size="sm" variant="outline">
-              <Link to={`/admin/providers/${encodeURIComponent(profile.slug)}/keys`}>{uiT('Manage keys','管理密钥')}</Link>
-            </Button>
-          </div>
-        )}
         {saved && <p role="status" className="text-sm text-muted-foreground">{uiT(savedNotice || "Provider details saved.")}</p>}
         {canManageIntegration && (
           <IntegrationSettings

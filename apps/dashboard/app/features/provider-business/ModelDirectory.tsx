@@ -313,14 +313,6 @@ export default function ModelDirectory() {
               )}
             </div>
           )}
-          {callable.length > 0 && (
-            <p className="text-xs text-muted-foreground">
-              {t(
-                'Available through at least one source. Workspace permissions still apply.',
-                '公开目录中至少有一条可用渠道。试用受工作空间权限限制。',
-              )}
-            </p>
-          )}
         </section>
       )}
       {!loading && !providerDirectoryLoading && (

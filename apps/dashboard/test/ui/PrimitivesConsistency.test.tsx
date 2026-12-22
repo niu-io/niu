@@ -1392,6 +1392,17 @@ it('keeps reference prices visible without asking for another import after provi
   const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
   expect(keys).toContain('const hasIsolated = isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated);');
   expect(keys).toContain('const hasPending = pendingModels.length > 0 || (connection.enabled && otherDisabled > 0);');
+  expect(keys).toContain('const sharedEndpoint = connections.length > 1');
+  expect(keys).toContain('connections.length > 3 || keyFilter.trim().length > 0');
+  const providerList = readFileSync(resolve('app/features/providers/ProviderList.tsx'), 'utf8');
+  expect(providerList).toContain('{!availability.usable && (');
+  const admin = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
+  expect(admin).toContain('{(!emptyAnalytics || period !== 90) && (');
+  expect(admin).not.toContain('showEmptyBreakdowns');
+  const settings = readFileSync(resolve('app/features/provider-business/ProviderSettings.tsx'), 'utf8');
+  expect(settings).not.toContain('Manage keys');
+  expect(costs).toContain('keys.length > 1 && !focusKey');
+  expect(costs).toContain("import { formatRateMoney as money } from '@/lib/money'");
 });
 
 it('separates paused replacement prices from unrelated models and targets a single review', () => {

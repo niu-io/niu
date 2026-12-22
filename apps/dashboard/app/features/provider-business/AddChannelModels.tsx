@@ -203,7 +203,7 @@ export function AddChannelModels({
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
-  const { capLabel, budgetFields, probeCurrency, capNanos, resetBudget, reviewFirst, reviewNotice } = useProbeBudget(connection?.api_base);
+  const { budgetFields, probeCurrency, capNanos, resetBudget, reviewFirst, reviewNotice } = useProbeBudget(connection?.api_base);
   const [prices, setPrices] = useState<Map<string, Price>>(new Map());
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
@@ -532,10 +532,11 @@ export function AddChannelModels({
                 : t('Free import — adjust discounts or rates before verifying.', '免费导入，调整折扣或单价后再验证。')}
             </p>
           ) : <>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{t(`Verification cap: ${capLabel} total`, `验证上限：合计 ${capLabel}`)}</span>
-              {selected.length > 1 && <span>{t('Shared across selection', '所选模型共用')}</span>}
-            </div>
+            {selected.length > 1 && (
+              <p className="text-xs text-muted-foreground">
+                {t('Cap is shared across selected models.', '验证上限由所选模型共用。')}
+              </p>
+            )}
             {budgetFields(busy)}
             {!lookup && wrongBudget && <p role="alert" className="text-xs text-destructive">{t('Switch to the quote currency to verify.', '请选择与渠道报价一致的验证币种。')}</p>}
             <Label className="cursor-pointer items-center gap-2 text-xs font-normal">

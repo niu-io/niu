@@ -327,7 +327,7 @@ export default function ProviderList() {
             aria-label={uiT('Search Providers', '搜索供应商')}
             className="min-w-0 flex-1 basis-48"
           />
-          <Button asChild variant="outline">
+          <Button asChild variant={presetQuery.trim() ? 'outline' : 'ghost'}>
             <Link to={`/admin/routing?${new URLSearchParams({q:presetQuery.trim()})}`}>
               {presetQuery.trim() ? uiT('Search models', '用此名称查模型') : uiT('Find a model', '按模型找渠道')}
             </Link>
@@ -424,9 +424,11 @@ export default function ProviderList() {
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
-                            <Badge variant={availability.isolated ? 'destructive' : availability.usable ? 'secondary' : 'outline'}>
-                              {blockedCount && availability.usable ? uiT('Partially available', '部分可用') : availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
-                            </Badge>
+                            {!availability.usable && (
+                              <Badge variant={availability.isolated ? 'destructive' : 'outline'}>
+                                {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : uiT(availability.label)}
+                              </Badge>
+                            )}
                             <Button
                               asChild={availability.section !== 'refresh'}
                               onClick={availability.section === 'refresh' ? () => setRevision(value => value + 1) : undefined}
