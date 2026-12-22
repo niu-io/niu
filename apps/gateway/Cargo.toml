@@ -14,6 +14,7 @@ path = "src/main.rs"
 mock-payments = ["niu-payments/mock-payments"]
 
 [dependencies]
+arc-swap = "1.7"
 http-body-util = "0.1"
 ipnet = "=2.12.2"
 tower = { version = "0.5", features = ["util"] }
@@ -32,6 +33,7 @@ niu-guardrails = { path = "../../crates/guardrails" }
 niu-plugin-api = { path = "../../crates/plugin-api" }
 niu-plugin-sdk = { path = "../../crates/plugin-sdk" }
 niu-plugin-hello-echo = { path = "../../plugins/hello-echo" }
+niu-plugin-guardrails-basic = { path = "../../plugins/guardrails-basic" }
 niu-plugin-request-tagger = { path = "../../plugins/request-tagger" }
 niu-plugin-webhook-audit = { path = "../../plugins/webhook-audit" }
 niu-media = { path = "../../crates/media" }

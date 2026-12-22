@@ -17,6 +17,7 @@ mod encryption_rotation;
 mod enterprise;
 mod error;
 mod financial_recovery;
+mod filter_coordinator;
 mod guardrails;
 mod inference_schema;
 mod native_messages_tools;

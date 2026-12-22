@@ -159,6 +159,27 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             crate::guardrails::input::Protocol::GenerateContent => extra.generate_content_streaming,
             _ => body["stream"] == true,
         };
+        let filter_outcome = state
+            .filter_coordinator
+            .pre_dispatch(
+                principal.scope(),
+                principal.key_id(),
+                Uuid::new_v4(),
+                protocol,
+                &public_model,
+                body.clone(),
+                state.enterprise.as_deref().map(|e| e.hooks.as_ref()),
+            )
+            .await;
+        if let Some((reason_code, _message)) = filter_outcome.deny {
+            let mut resp = ApiError::guardrail_denied().into_response();
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&reason_code) {
+                resp.headers_mut().insert("x-niu-filter-reason", hv);
+            }
+            return (public_model, Ok(resp));
+        }
+        body = filter_outcome.body;
+        let active_restore_map = filter_outcome.restore_map;
         let request = ProtocolAttempt {
             public_model: &public_model,
             headers: &headers,
@@ -171,25 +192,120 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             prefetched_guardrails: Some(prefetched_guardrails),
             extra: &extra,
         };
-        let outcome = match protocol {
-            crate::guardrails::input::Protocol::Chat => {
-                super::chat::execute_chat_attempt(&state, &principal, request).await
+        let outcome: Result<(Uuid, Uuid, Response), ApiError> = if stream {
+            let res = match protocol {
+                crate::guardrails::input::Protocol::Chat => {
+                    super::chat::execute_chat_attempt(&state, &principal, request).await
+                }
+                crate::guardrails::input::Protocol::Responses => {
+                    super::responses::execute_responses_attempt(&state, &principal, request).await
+                }
+                crate::guardrails::input::Protocol::Messages => {
+                    super::messages::execute_messages_attempt(&state, &principal, request).await
+                }
+                crate::guardrails::input::Protocol::GenerateContent => {
+                    super::generate_content::execute_generate_content_attempt(
+                        &state, &principal, request,
+                    )
+                    .await
+                }
+                _ => return (public_model, Err(ApiError::unavailable())),
+            };
+            match res {
+                Ok((dispatch, provider_res)) => {
+                    let op = dispatch.operation;
+                    let att = dispatch.attempt;
+                    let mut resp = finalize_response(&state, dispatch, provider_res).await;
+                    if !active_restore_map.is_empty() && resp.status().is_success() {
+                        let (parts, resp_body) = resp.into_parts();
+                        let wrapped = crate::filter_coordinator::wrap_sse_body_with_restorer(
+                            resp_body,
+                            active_restore_map.clone(),
+                        );
+                        resp = Response::from_parts(parts, wrapped);
+                    }
+                    Ok((op, att, resp))
+                }
+                Err(e) => Err(e),
             }
-            crate::guardrails::input::Protocol::Responses => {
-                super::responses::execute_responses_attempt(&state, &principal, request).await
-            }
-            crate::guardrails::input::Protocol::Messages => {
-                super::messages::execute_messages_attempt(&state, &principal, request).await
-            }
-            crate::guardrails::input::Protocol::GenerateContent => {
-                super::generate_content::execute_generate_content_attempt(
-                    &state, &principal, request,
-                )
-                .await
-            }
-            _ => return (public_model, Err(ApiError::unavailable())),
+        } else {
+            // Bounded background completion for already-dispatched non-streaming
+            // requests so client disconnects still settle exact usage.
+            let state_bg = state.clone();
+            let principal_bg = principal.clone();
+            let public_model_bg = public_model.clone();
+            let headers_bg = headers.clone();
+            let body_bg = body.clone();
+            let extra_bg = extra.clone();
+            let resolved_bg = request.resolved;
+            let prefetched_bg = request.prefetched_guardrails;
+            let restore_bg = active_restore_map.clone();
+            crate::filter_coordinator::run_to_end_non_stream(deadline, async move {
+                let req_bg = ProtocolAttempt {
+                    public_model: &public_model_bg,
+                    headers: &headers_bg,
+                    body: body_bg,
+                    stream: false,
+                    timeout,
+                    deadline,
+                    retry,
+                    resolved: resolved_bg,
+                    prefetched_guardrails: prefetched_bg,
+                    extra: &extra_bg,
+                };
+                let res = match protocol {
+                    crate::guardrails::input::Protocol::Chat => {
+                        super::chat::execute_chat_attempt(&state_bg, &principal_bg, req_bg).await
+                    }
+                    crate::guardrails::input::Protocol::Responses => {
+                        super::responses::execute_responses_attempt(&state_bg, &principal_bg, req_bg)
+                            .await
+                    }
+                    crate::guardrails::input::Protocol::Messages => {
+                        super::messages::execute_messages_attempt(&state_bg, &principal_bg, req_bg)
+                            .await
+                    }
+                    crate::guardrails::input::Protocol::GenerateContent => {
+                        super::generate_content::execute_generate_content_attempt(
+                            &state_bg,
+                            &principal_bg,
+                            req_bg,
+                        )
+                        .await
+                    }
+                    _ => Err(ApiError::unavailable()),
+                };
+                match res {
+                    Ok((dispatch, provider_res)) => {
+                        let op = dispatch.operation;
+                        let att = dispatch.attempt;
+                        let mut resp = finalize_response(&state_bg, dispatch, provider_res).await;
+                        if !restore_bg.is_empty() && resp.status().is_success() {
+                            let (mut parts, resp_body) = resp.into_parts();
+                            if let Ok(bytes) = axum::body::to_bytes(resp_body, 16 * 1024 * 1024).await {
+                                let final_bytes = match serde_json::from_slice::<Value>(&bytes) {
+                                    Ok(mut json_val) => {
+                                        crate::filter_coordinator::restore_json_value(&mut json_val, &restore_bg);
+                                        serde_json::to_vec(&json_val)
+                                            .map(axum::body::Bytes::from)
+                                            .unwrap_or(bytes)
+                                    }
+                                    Err(_) => bytes,
+                                };
+                                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                                resp = Response::from_parts(parts, axum::body::Body::from(final_bytes));
+                            } else {
+                                resp = Response::from_parts(parts, axum::body::Body::empty());
+                            }
+                        }
+                        Ok((op, att, resp))
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .await
         };
-        let (dispatch, result) = match outcome {
+        let (operation, attempt, response) = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
                 // If an individual pooled key hit its RPM cap before dispatch
@@ -262,9 +378,16 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 return (public_model, Err(error));
             }
         };
-        let operation = dispatch.operation;
-        let attempt = dispatch.attempt;
-        let response = finalize_response(&state, dispatch, result).await;
+        // Post-response shadow tap (non-blocking, metadata-only unless consented).
+        state.filter_coordinator.tap_post_response_shadow(
+            principal.scope(),
+            principal.key_id(),
+            operation,
+            protocol,
+            &public_model,
+            None,
+            state.enterprise.as_deref().map(|e| e.hooks.as_ref()),
+        );
         // Only an immediate confirmed pre-execution rejection is eligible. A
         // returned stream (including any later SSE/transport failure) never
         // reaches this branch.

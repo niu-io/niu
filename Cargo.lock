@@ -2574,6 +2574,7 @@ dependencies = [
 name = "niu-gateway"
 version = "0.4.14"
 dependencies = [
+ "arc-swap",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -2592,6 +2593,7 @@ dependencies = [
  "niu-metered-cost",
  "niu-payments",
  "niu-plugin-api",
+ "niu-plugin-guardrails-basic",
  "niu-plugin-hello-echo",
  "niu-plugin-request-tagger",
  "niu-plugin-sdk",
