@@ -70,6 +70,7 @@ pub enum ExternalFilterMode {
 pub trait ExternalSidecar: Send + Sync {
     fn id(&self) -> &str;
     fn configuration_fingerprint(&self) -> &str;
+    #[allow(dead_code)]
     fn mode(&self) -> ExternalFilterMode;
     fn failure_mode(&self) -> FailureMode;
     fn filter_hook(&self) -> Arc<dyn FilterHook>;
@@ -889,6 +890,7 @@ fn unix_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use niu_plugin_api::{ExtensionManifest, NiuExtension};
     use serde_json::json;
 
     #[tokio::test]
@@ -952,5 +954,199 @@ mod tests {
         assert_eq!(outcome.body, body);
         assert!(outcome.observed_categories.contains(&"secret:aws-access-token".to_owned()));
         assert!(!coord.recent_observations(None).is_empty());
+    }
+
+    struct StubSidecar {
+        id: String,
+        fp: String,
+        mode: ExternalFilterMode,
+        calls: Arc<AtomicU64>,
+        delay_ms: u64,
+    }
+
+    impl NiuExtension for StubSidecar {
+        fn manifest(&self) -> &ExtensionManifest {
+            static MANIFEST: std::sync::OnceLock<ExtensionManifest> = std::sync::OnceLock::new();
+            MANIFEST.get_or_init(|| ExtensionManifest {
+                id: "stub-sidecar".into(),
+                version: "1".into(),
+                api_version: niu_plugin_api::PLUGIN_API_VERSION.into(),
+                capabilities: vec![niu_plugin_api::ExtensionCapability::Policy],
+                deadline_ms: 500,
+                failure_mode: FailureMode::FailOpen,
+            })
+        }
+    }
+
+    impl FilterHook for StubSidecar {
+        fn evaluate_filter<'a>(
+            &'a self,
+            input: FilterInput,
+            _ctx: &'a ExtensionContext,
+        ) -> niu_plugin_api::ExtensionFuture<'a, niu_plugin_api::BoundFilterDecision> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, Relaxed);
+                Ok(niu_plugin_api::BoundFilterDecision {
+                    binding: input.binding,
+                    decision: FilterDecision::Allow {
+                        reason_code: "stub_allow".into(),
+                    },
+                })
+            })
+        }
+    }
+
+    impl ShadowObserver for StubSidecar {
+        fn observe<'a>(
+            &'a self,
+            _event: ShadowEvent,
+            _ctx: &'a ExtensionContext,
+        ) -> niu_plugin_api::ExtensionFuture<'a, ()> {
+            let calls = self.calls.clone();
+            let delay = self.delay_ms;
+            Box::pin(async move {
+                calls.fetch_add(1, Relaxed);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                Ok(())
+            })
+        }
+    }
+
+    impl ExternalSidecar for StubSidecar {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn configuration_fingerprint(&self) -> &str {
+            &self.fp
+        }
+        fn mode(&self) -> ExternalFilterMode {
+            self.mode
+        }
+        fn failure_mode(&self) -> FailureMode {
+            FailureMode::FailOpen
+        }
+        fn filter_hook(&self) -> Arc<dyn FilterHook> {
+            Arc::new(Self {
+                id: self.id.clone(),
+                fp: self.fp.clone(),
+                mode: self.mode,
+                calls: self.calls.clone(),
+                delay_ms: self.delay_ms,
+            })
+        }
+        fn shadow_observer(&self) -> Arc<dyn ShadowObserver> {
+            Arc::new(Self {
+                id: self.id.clone(),
+                fp: self.fp.clone(),
+                mode: self.mode,
+                calls: self.calls.clone(),
+                delay_ms: self.delay_ms,
+            })
+        }
+        fn circuit_status(&self) -> Value {
+            serde_json::json!({ "id": self.id, "state": "closed" })
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_fingerprint_and_missing_consent_block_external_dispatch() {
+        let coord = RequestCoordinator::new();
+        let ws = Uuid::new_v4();
+        let calls = Arc::new(AtomicU64::new(0));
+        let sidecar = Arc::new(StubSidecar {
+            id: "stub-sidecar".into(),
+            fp: "a".repeat(64),
+            mode: ExternalFilterMode::Filter,
+            calls: calls.clone(),
+            delay_ms: 0,
+        });
+        coord.set_sidecars(HashMap::from([("stub-sidecar".into(), sidecar as Arc<dyn ExternalSidecar>)]));
+        // Stale fingerprint must never dispatch.
+        coord.set_workspace_bindings(
+            ws,
+            vec![WorkspaceFilterBinding {
+                filter_id: "stub-sidecar".into(),
+                configuration_fingerprint: "b".repeat(64),
+                consent_to_external_processing: true,
+                mode: ExternalFilterMode::Filter,
+            }],
+        );
+        let _ = coord
+            .pre_dispatch(
+                niu_storage::TenantScope { organization_id: Uuid::new_v4(), project_id: ws },
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                niu_guardrails::input::Protocol::Chat,
+                "gpt-5",
+                json!({ "messages": [{ "role": "user", "content": "hello" }] }),
+                None,
+            )
+            .await;
+        assert_eq!(calls.load(Relaxed), 0);
+
+        // Missing consent must never dispatch even with matching fingerprint.
+        coord.set_workspace_bindings(
+            ws,
+            vec![WorkspaceFilterBinding {
+                filter_id: "stub-sidecar".into(),
+                configuration_fingerprint: "a".repeat(64),
+                consent_to_external_processing: false,
+                mode: ExternalFilterMode::Filter,
+            }],
+        );
+        let _ = coord
+            .pre_dispatch(
+                niu_storage::TenantScope { organization_id: Uuid::new_v4(), project_id: ws },
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                niu_guardrails::input::Protocol::Chat,
+                "gpt-5",
+                json!({ "messages": [{ "role": "user", "content": "hello" }] }),
+                None,
+            )
+            .await;
+        assert_eq!(calls.load(Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn slow_shadow_sidecar_never_adds_latency_to_pre_dispatch() {
+        let coord = RequestCoordinator::new();
+        let ws = Uuid::new_v4();
+        let calls = Arc::new(AtomicU64::new(0));
+        let sidecar = Arc::new(StubSidecar {
+            id: "stub-sidecar".into(),
+            fp: "c".repeat(64),
+            mode: ExternalFilterMode::Shadow,
+            calls: calls.clone(),
+            delay_ms: 800,
+        });
+        coord.set_sidecars(HashMap::from([("stub-sidecar".into(), sidecar as Arc<dyn ExternalSidecar>)]));
+        coord.set_workspace_bindings(
+            ws,
+            vec![WorkspaceFilterBinding {
+                filter_id: "stub-sidecar".into(),
+                configuration_fingerprint: "c".repeat(64),
+                consent_to_external_processing: true,
+                mode: ExternalFilterMode::Shadow,
+            }],
+        );
+        let t0 = Instant::now();
+        let outcome = coord
+            .pre_dispatch(
+                niu_storage::TenantScope { organization_id: Uuid::new_v4(), project_id: ws },
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                niu_guardrails::input::Protocol::Messages,
+                "claude-sonnet-4-5",
+                json!({
+                    "tools": [{"name": "bash", "input_schema": {"type": "object"}}],
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+                }),
+                None,
+            )
+            .await;
+        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert!(outcome.deny.is_none());
     }
 }
