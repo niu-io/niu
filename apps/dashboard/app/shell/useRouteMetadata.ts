@@ -154,6 +154,7 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
                         pricing: t('Pricing', '价格'),
                         branding: t('Branding', '品牌'),
                         audit: t('Audit', '审计'),
+                        filters: t('Filters', '过滤器'),
                         incidents: t('Incidents', '故障'),
                         pools: t('Models', '模型'),
                         routing: t('Models', '模型'),

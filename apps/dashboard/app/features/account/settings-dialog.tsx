@@ -35,7 +35,11 @@ export default function SettingsDialog({context, children, pendingSection}: {con
   };
   return <Dialog open={open} onOpenChange={value => { if (!value) close(); }}>
     <DialogContent onEscapeKeyDown={event => {
-      const back = [...document.querySelectorAll<HTMLButtonElement>('[data-global-settings-dialog] [data-settings-back], [data-global-settings-dialog] [data-settings-member-back]')].find(el => el.getClientRects().length > 0 && !el.closest('[hidden]'));
+      const back = [...document.querySelectorAll<HTMLButtonElement>('[data-global-settings-dialog] [data-settings-back], [data-global-settings-dialog] [data-settings-member-back]')].find(el => {
+        if (el.closest('[hidden], .hidden')) return false;
+        const style = getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      });
       if (back) { event.preventDefault(); if (!back.disabled) back.click(); }
     }} onKeyDownCapture={event => {if(event.key.toLowerCase() === 'b' && (event.metaKey || event.ctrlKey)){event.preventDefault();event.stopPropagation();}}} data-global-settings-dialog className="flex h-[min(760px,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl" onOpenAutoFocus={event => {
       event.preventDefault();

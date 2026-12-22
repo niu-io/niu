@@ -76,7 +76,7 @@ function roleLabel(role: MemberInvitationPreview['role'], uiT: (en: string, zh?:
 function destinationFor(invitation: MemberInvitationPreview): string {
   return invitation.project_slug
     ? `/workspaces/${encodeURIComponent(invitation.project_slug)}/`
-    : '/workspaces/default/';
+    : '/workspaces';
 }
 
 export default function AcceptInvitationPage() {
@@ -205,16 +205,17 @@ export default function AcceptInvitationPage() {
                 : problem?.message || uiT('Try again later or ask the organization owner for help.', '请稍后重试，或联系组织所有者获取帮助。')}
             </p>
             <div className="flex flex-wrap gap-2">
-              {problem?.status === 401 ? (
+              {problem?.status === 401 || !context.session ? (
                 <Button asChild>
-                  <Link to="/login" state={{ from: invitationToken ? `/invite/${invitationToken}` : '/workspaces/default/' }}>
-                    {uiT('Sign in again', '重新登录')}
+                  <Link to="/login" state={{ from: invitationToken ? `/invite/${invitationToken}` : '/workspaces' }}>
+                    {uiT('Sign in', '登录')}
                   </Link>
                 </Button>
-              ) : null}
-              <Button asChild variant="outline">
-                <Link to="/workspaces/default/">{uiT('Return to workspace', '返回工作空间')}</Link>
-              </Button>
+              ) : (
+                <Button asChild variant="outline">
+                  <Link to="/workspaces">{uiT('Return to workspace', '返回工作空间')}</Link>
+                </Button>
+              )}
             </div>
           </section>
         </div>
@@ -312,11 +313,25 @@ export default function AcceptInvitationPage() {
                       <strong>{preview.recipient_email}</strong>.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <Button type="button" variant="outline" disabled={!context.signOut} onClick={() => void context.signOut()}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!context.signOut}
+                        onClick={() => {
+                          if (invitationToken) {
+                            const returnTo = encodeURIComponent(`/invite/${invitationToken}`);
+                            void Promise.resolve(context.signOut()).then(() => {
+                              navigate(`/login?returnTo=${returnTo}`, { replace: true });
+                            });
+                          } else {
+                            void context.signOut();
+                          }
+                        }}
+                      >
                         {uiT('Sign out', '退出登录')}
                       </Button>
                       <Button asChild variant="ghost">
-                        <Link to="/workspaces/default/">{uiT('Return to workspace', '返回工作空间')}</Link>
+                        <Link to="/workspaces">{uiT('Return to workspace', '返回工作空间')}</Link>
                       </Button>
                     </div>
                   </AlertDescription>
@@ -339,9 +354,6 @@ export default function AcceptInvitationPage() {
               <div className="flex flex-wrap gap-2">
                 <Button type="button" onClick={() => navigate(destination, { replace: true })}>
                   {uiT('Open workspace', '打开工作空间')}
-                </Button>
-                <Button asChild variant="outline">
-                  <Link to="/workspaces/default/">{uiT('Return to workspace', '返回工作空间')}</Link>
                 </Button>
               </div>
             </>

@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { money, amountToNanos, formatUnitAtoms } from '@/lib/money';
 import { FormSectionSkeleton, MetricStripSkeleton, TableSkeleton } from '@/components/PageSkeletons';
+import { useDashboardContext } from '@/shell/dashboard-context';
 import { cachedGet, markCachedStale, peekCachedGet, request, VendorRequestError } from '@/features/providers/api';
 import TopupFunding, { type UnitBalanceSnapshot } from './TopupFunding';
 type Balance = {
@@ -67,6 +68,8 @@ export default function AccountBilling({
   canConfigure?: boolean;
   section?: 'all' | 'billing' | 'payments';
 }) {
+ const dashboardContext = useDashboardContext() as { organizations?: { id: string; slug?: string }[] } | null;
+ const orgSlug = dashboardContext?.organizations?.find(item => item.id === organization)?.slug || organization;
  const { t, format: uiF } = useLocale();
  const {currency:platformCurrency, billingMode:platformBillingMode, unit:platformUnit}=usePlatformCurrency();
  const [onlineTopupAvailable, setOnlineTopupAvailable] = useState<boolean | null>(null);
@@ -333,11 +336,11 @@ export default function AccountBilling({
                             : t("Paid requests are paused until funds are added.")
                           : t("Paid requests are paused. Contact your billing administrator to add funds.")}
                     </p>
-                    {section === 'billing' && (isPlatformAdmin || workspaceBillingHref) && (
+                    {(section === 'billing' || section === 'all') && (isPlatformAdmin || workspaceBillingHref) && (
                       <div className="flex flex-wrap items-center gap-2">
                         {isPlatformAdmin && (
                           <Button asChild size="sm" variant="default">
-                            <Link to={`/admin/customers/${encodeURIComponent(organization)}`}>
+                            <Link to={`/admin/customers/${encodeURIComponent(orgSlug)}`}>
                               {t("Arrange funding / grants", "去入账 / 授信")}
                             </Link>
                           </Button>
@@ -379,6 +382,11 @@ export default function AccountBilling({
             canCreate={canConfigure}
             currencies={accounts.map(account => account.currency)}
             unitSnapshot={unitSnapshot}
+            hideUnavailableNotice={
+              section === 'all' &&
+              (unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' &&
+              accounts.some(acc => acc.currency === platformCurrency && !acc.unlimited_credit && BigInt(acc.available_nanos) <= 0n)
+            }
             onAvailabilityChange={setOnlineTopupAvailable}
             onPaid={() => setRevision(value => value + 1)}
           />

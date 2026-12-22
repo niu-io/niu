@@ -84,11 +84,27 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
   const [publishing, setPublishing] = useState(false);
   const [editing, setEditing] = useState<RateRecord | undefined>();
   const [initialModel, setInitialModel] = useState('');
-  const [configuredModels, setConfiguredModels] = useState<ProviderMediaOfferModel[]>([]);
-  const [modelsCursor, setModelsCursor] = useState<string | null>(null);
+  const [configuredModels, setConfiguredModels] = useState<ProviderMediaOfferModel[]>(() => {
+    if (!showConfiguredModels || customer || !canConfigure || !supplier || !token) return [];
+    const cached = peekCachedGet<{data: ProviderMediaOfferModel[];has_more:boolean;next_after:string|null}>(
+      token,
+      `/api/v1/admin/providers/${encodeURIComponent(supplier)}/media-offer-models?limit=100`,
+    );
+    return cached?.data ?? [];
+  });
+  const [modelsCursor, setModelsCursor] = useState<string | null>(() => {
+    if (!showConfiguredModels || customer || !canConfigure || !supplier || !token) return null;
+    const cached = peekCachedGet<{data: ProviderMediaOfferModel[];has_more:boolean;next_after:string|null}>(
+      token,
+      `/api/v1/admin/providers/${encodeURIComponent(supplier)}/media-offer-models?limit=100`,
+    );
+    return cached?.has_more ? cached.next_after : null;
+  });
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState('');
   const [modelsRevision, setModelsRevision] = useState(0);
+  const lastModelsRevision = useRef(0);
+  const lastRefreshSignal = useRef(refreshSignal);
   const [modelBusy, setModelBusy] = useState<string | null>(null);
   const [modelActionError, setModelActionError] = useState('');
   const [now, setNow] = useState(() => BigInt(Math.floor(Date.now() / 1000)));
@@ -159,9 +175,20 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
   useEffect(() => {
     if (!showConfiguredModels || customer || !canConfigure || !supplier) return;
     const controller = new AbortController();
-    setModelsLoading(true);
+    const modelsPath = `/api/v1/admin/providers/${encodeURIComponent(supplier)}/media-offer-models?limit=100`;
+    const force = lastModelsRevision.current !== modelsRevision || lastRefreshSignal.current !== refreshSignal;
+    lastModelsRevision.current = modelsRevision;
+    lastRefreshSignal.current = refreshSignal;
+    const cached = peekCachedGet<{data: ProviderMediaOfferModel[];has_more:boolean;next_after:string|null}>(token, modelsPath);
+    if (cached && !force) {
+      setConfiguredModels(cached.data);
+      setModelsCursor(cached.has_more ? cached.next_after : null);
+      setModelsLoading(false);
+    } else if (!cached) {
+      setModelsLoading(true);
+    }
     setModelsError('');
-    void request<{data: ProviderMediaOfferModel[];has_more:boolean;next_after:string|null}>(token, `/api/v1/admin/providers/${encodeURIComponent(supplier)}/media-offer-models?limit=100`, 'GET', undefined, controller.signal)
+    void cachedGet<{data: ProviderMediaOfferModel[];has_more:boolean;next_after:string|null}>(token, modelsPath, { signal: controller.signal, force })
       .then(page => {
         if (controller.signal.aborted) return;
         setConfiguredModels(page.data);

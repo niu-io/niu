@@ -2075,8 +2075,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
 
               const openRowPrimary = () => {
                 if (m.callable_ready) {
-                  if (canEdit) setEdit(row);
-                  else void navigate(tryHref);
+                  void navigate(tryHref);
                   return;
                 }
                 if (showStateAction) {
@@ -2371,7 +2370,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {t('Look up rates', '查找报价')}
                       </Button>
                     ) : null}
-                    {canEdit && (
+                    {canEdit && !m.callable_ready && !secondaryEditModel && (
                       <Button variant="ghost" size="sm" onClick={() => setEdit(row)}>
                         {t('Adjust cost', '调整成本')}
                       </Button>
@@ -2388,6 +2387,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          {canEdit && (
+                            <DropdownMenuItem onSelect={() => setEdit(row)}>
+                              {t('Adjust cost', '调整成本')}
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem
                             disabled={!!job}
                             onSelect={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, callableId: row.callableId, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}

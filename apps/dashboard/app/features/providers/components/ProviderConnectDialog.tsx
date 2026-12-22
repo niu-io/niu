@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { amountFromNanos, amountToNanos } from '@/lib/money';
+import { amountFromNanos } from '@/lib/money';
 import {
   formatCredentialBadge,
   request,
@@ -30,20 +30,6 @@ type OnboardingActionMode = 'verify_and_publish' | 'verify_only' | 'discover_onl
 function isTerminalJob(job: VendorOnboardingJob | null | undefined): boolean {
   if (!job) return true;
   return ['succeeded', 'failed', 'cancelled', 'waiting_pricing', 'waiting_verification', 'waiting_confirmation'].includes(job.status);
-}
-
-function parseCapNanos(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return DEFAULT_PROBE_CAP_NANOS;
-  try {
-    const nanos = Number(amountToNanos(trimmed, true));
-    if (!Number.isFinite(nanos) || nanos <= 0 || nanos > 100_000_000) {
-      return null;
-    }
-    return Math.trunc(nanos);
-  } catch {
-    return null;
-  }
 }
 
 // Connect for free by default. Catalog-wide verification needs a separate
@@ -67,9 +53,8 @@ export default function ProviderConnectDialog({
   const [name, setName] = useState(preset?.name ?? initialResult?.provider_name ?? '');
   const [keyAlias, setKeyAlias] = useState('');
   const [base, setBase] = useState(preset?.apiBase ?? initialResult?.vendor.api_base ?? '');
-  const { probeCurrency, missingCurrency, reviewFirst, reviewNotice, capLabel, connectionBudget, resetBudget } = useProbeBudget(base);
+  const { probeCurrency, missingCurrency, reviewFirst, reviewNotice, capLabel, capNanos, connectionBudget, resetBudget } = useProbeBudget(base);
   const [key, setKey] = useState('');
-  const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
   const [intent, setIntent] = useState<OnboardingActionMode>('discover_only');
   const action = reviewFirst ? 'discover_only' : intent;
@@ -94,8 +79,8 @@ export default function ProviderConnectDialog({
   const activeJob = liveState?.latest_job ?? result?.job ?? null;
   const vendorId = result?.vendor?.id ?? null;
   const pollingActive = Boolean(vendorId && !result?.deduplicated && !isTerminalJob(activeJob));
-  const resolvedCapNanos = parseCapNanos(probeCapInput);
-  const capDisplay = resolvedCapNanos != null ? `${probeCurrency} ${amountFromNanos(String(resolvedCapNanos))}` : capLabel;
+  const resolvedCapNanos = capNanos;
+  const capDisplay = capLabel;
 
   const onComplete = useRef(onSaved);
   useEffect(() => { onComplete.current = onSaved; }, [onSaved]);
@@ -337,25 +322,7 @@ export default function ProviderConnectDialog({
                   </div>
                   {action !== 'discover_only' && (
                     <div className="space-y-2">
-                      {connectionBudget(busy, false)}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-medium">{t('Verification budget cap', '验证预算上限')}</span>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button id="preset-probe-cap" type="button" variant="outline" size="sm" disabled={busy}>
-                              {capDisplay} <ChevronDown className="size-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {(['0.002', '0.01', '0.05', '0.1'] as const).map(amount => (
-                              <DropdownMenuItem key={amount} onSelect={() => { setProbeCapInput(amount); setError(''); }}>
-                                {probeCurrency} {amount}
-                                {probeCapInput === amount && <Check className="ml-auto size-4" />}
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
+                      {connectionBudget(busy, true, 'preset-probe-cap')}
                     </div>
                   )}
                   <div className="grid gap-2">

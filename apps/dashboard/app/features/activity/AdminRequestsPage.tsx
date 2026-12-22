@@ -25,6 +25,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
+import { fetchQuery, peekQuery } from '@/lib/query-cache';
 import { money } from '@/lib/money';
 import { readLocale as readUILocale, useLocale as useUILocale } from '@/shell/ui-locale';
 
@@ -187,17 +188,30 @@ export default function AdminRequestsPage({ token }: { token: string }) {
     [selectedWorkspace, selectedOutcome],
   );
 
-  const loadRequests = useCallback(() => {
+  const loadRequests = useCallback((force = false) => {
     listRequestRef.current?.abort();
     const controller = new AbortController();
     listRequestRef.current = controller;
-    setLoading(true);
+    const queryPath = `/api/v1/admin/requests?${buildQuery()}`;
+    const scope = token || 'public';
+    const cached = !force ? peekQuery<AdminRequestPagePayload>(scope, queryPath) : undefined;
+    if (cached) {
+      setPayload(cached);
+      setRows(cached.data ?? []);
+      setNextBefore(cached.next_before ?? null);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError('');
-    void fetch(`/api/v1/admin/requests?${buildQuery()}`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    })
-      .then(async res => {
+    void fetchQuery<AdminRequestPagePayload>(
+      scope,
+      queryPath,
+      async signal => {
+        const res = await fetch(queryPath, {
+          headers: { authorization: `Bearer ${token}` },
+          signal,
+        });
         const body = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(
@@ -207,7 +221,9 @@ export default function AdminRequestsPage({ token }: { token: string }) {
           );
         }
         return body as AdminRequestPagePayload;
-      })
+      },
+      { signal: controller.signal, force, freshMs: 15_000, awaitRevalidate: true },
+    )
       .then(data => {
         if (controller.signal.aborted) return;
         setPayload(data);
@@ -229,7 +245,7 @@ export default function AdminRequestsPage({ token }: { token: string }) {
   }, [token, buildQuery]);
 
   useEffect(() => {
-    loadRequests();
+    loadRequests(false);
     return () => listRequestRef.current?.abort();
   }, [loadRequests]);
 

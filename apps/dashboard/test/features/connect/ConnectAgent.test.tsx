@@ -207,14 +207,14 @@ it('supports narrowing to specific models and choosing non-expiring (ttl_seconds
   await user.click(screen.getByRole('button', { name: 'Session duration' }));
   await user.click(screen.getByRole('menuitemradio', { name: 'No expiration (until revoked)' }));
 
-  // Switch to Specific models only -> auto-populated with all current models, then deselect 'careful'
+  // Switch to Specific models only -> starts empty (least privilege), explicitly select 'fast'
   await user.click(screen.getByRole('button', { name: 'Specific models only' }));
   await user.click(await screen.findByRole('button', { name: 'Allowed models' }));
-  await user.click(screen.getByRole('menuitemcheckbox', { name: 'careful' }));
+  await user.click(screen.getByRole('menuitemcheckbox', { name: 'fast' }));
   await user.keyboard('{Escape}');
 
-  // Narrow capabilities & interfaces inside Advanced options
-  await user.click(screen.getByRole('button', { name: 'Advanced options' }));
+  // Narrow capabilities & interfaces inside Customize permissions
+  await user.click(screen.getByRole('button', { name: 'Customize permissions' }));
   expect(await screen.findByText('Review the current routing policy')).toBeTruthy();
   await user.click(screen.getByRole('checkbox', { name: 'Create and change workspace model routing' }));
   await user.click(screen.getByRole('checkbox', { name: 'Embeddings' }));

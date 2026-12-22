@@ -185,11 +185,11 @@ export function RegistrationPolicySection({
         <div className="space-y-4">
           {!policy.password_login_configured && (
             <Alert>
-              <AlertTitle>{t('Password sign-in origin required', '需要配置密码登录来源')}</AlertTitle>
+              <AlertTitle>{t('Public sign-in origin required', '需要配置公开登录来源')}</AlertTitle>
               <AlertDescription>
                 {t(
-                  'NIU_AUTH_PUBLIC_ORIGIN is not configured on this gateway, so public password sign-in and self-registration are inactive until deployed with a public HTTPS origin.',
-                  '此网关尚未配置 NIU_AUTH_PUBLIC_ORIGIN，在配置公开 HTTPS 来源前，访客无法使用密码登录或提交注册申请。',
+                  'Configure a public HTTPS origin for this deployment before visitors can use password sign-in or self-registration.',
+                  '请先为当前部署配置公开 HTTPS 访问来源，配置完成后访客才能使用密码登录或提交注册申请。',
                 )}
               </AlertDescription>
             </Alert>

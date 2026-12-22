@@ -17,6 +17,7 @@ import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableSkeleton } from '@/components/PageSkeletons';
+import { useDashboardContext } from '@/shell/dashboard-context';
 import { cachedGet, markCachedStale, peekCachedGet, ProviderRequestError, request } from '@/features/providers/api';
 import { amountToNanos, formatExactUnitAtoms, formatUnitAtoms, money } from '@/lib/money';
 
@@ -128,6 +129,7 @@ export default function TopupFunding({
   unitSnapshot,
   onPaid,
   onAvailabilityChange,
+  hideUnavailableNotice = false,
   className,
 }: {
   token: string;
@@ -140,8 +142,11 @@ export default function TopupFunding({
   unitSnapshot?: UnitBalanceSnapshot | null;
   onPaid: () => void;
   onAvailabilityChange?: (available: boolean | null) => void;
+  hideUnavailableNotice?: boolean;
   className?: string;
 }) {
+  const dashboardContext = useDashboardContext() as { organizations?: { id: string; slug?: string }[] } | null;
+  const orgSlug = dashboardContext?.organizations?.find(item => item.id === organization)?.slug || organization;
   const { t: uiT, format: uiF } = useUILocale();
  const { t } = useLocale();
   const {currency, billingMode: platformBillingMode, unit: platformUnit} = usePlatformCurrency();
@@ -438,7 +443,7 @@ export default function TopupFunding({
         <Button disabled={busy} onClick={event => { opener.current = event.currentTarget; begin(); }}>{effectiveBillingMode === 'credits' && activeUnit ? t(`Buy ${activeUnit.name}`, `购买 ${activeUnit.name}`) : t("Add credits")}</Button>
       </div>
     )}
-    {canCreate && availability && !availability.available && (
+    {canCreate && availability && !availability.available && !hideUnavailableNotice && (
       <div className="w-full space-y-3 rounded-lg border border-border/70 px-4 py-3.5" data-testid="topup-unavailable-panel">
         <p className="text-sm leading-relaxed text-muted-foreground">
           {availability.unavailable_reason === 'currency_account_missing'
@@ -461,7 +466,7 @@ export default function TopupFunding({
         <div className="flex flex-wrap items-center gap-2">
           {isPlatformAdmin && (
             <Button asChild size="sm" variant="default">
-              <Link to={`/admin/customers/${encodeURIComponent(organization)}`}>
+              <Link to={`/admin/customers/${encodeURIComponent(orgSlug)}`}>
                 {t("Arrange funding / grants", "去入账 / 授信")}
               </Link>
             </Button>

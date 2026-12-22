@@ -27,7 +27,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableSkeleton } from '@/components/PageSkeletons';
-import { request } from '@/lib/api-client';
+import { cachedGet, peekCachedGet, request } from '@/lib/api-client';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale } from '@/shell/ui-locale';
 
@@ -146,11 +146,19 @@ export function PlatformAdministratorsSection({ token }: { token: string }) {
   const load = useCallback(
     async (silent = false) => {
       if (!token) return;
-      if (silent) setRefreshing(true);
-      else setLoading(true);
+      const endpoint = '/api/v1/admin/administrators';
+      const cached = !silent ? peekCachedGet<AdministratorsResponse>(token, endpoint) : undefined;
+      if (cached?.data) {
+        setData(cached.data);
+        setLoading(false);
+      } else if (silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
       setError('');
       try {
-        const res = await request<AdministratorsResponse>(token, '/api/v1/admin/administrators', 'GET');
+        const res = await cachedGet<AdministratorsResponse>(token, endpoint, { force: silent });
         setData(res.data);
       } catch (cause) {
         setError(

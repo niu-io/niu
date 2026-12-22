@@ -82,7 +82,7 @@ export function useProbeBudget(base?: string) {
   const resetBudget = useCallback((quote?: string) => {
     setOverride(quote === 'CNY' || quote === 'USD' ? { probeCurrency: quote, capNanos: initial } : undefined);
   }, []);
-  function budgetFields(disabled: boolean, mode: 'currency' | 'protocol' | 'run' | 'recovery' | 'cap' = 'run') {
+  function budgetFields(disabled: boolean, mode: 'currency' | 'protocol' | 'run' | 'recovery' | 'cap' = 'run', capButtonId?: string) {
     return (
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {(['currency', 'cap'] as const).map((field) => {
@@ -97,7 +97,7 @@ export function useProbeBudget(base?: string) {
           return (
             <DropdownMenu key={field}>
               <DropdownMenuTrigger asChild>
-                <Button type="button" disabled={disabled} variant="outline" size="sm">
+                <Button id={!money ? capButtonId : undefined} type="button" disabled={disabled} variant="outline" size="sm">
                   {label} {format(current)} <ChevronDown />
                 </Button>
               </DropdownMenuTrigger>
@@ -127,10 +127,10 @@ export function useProbeBudget(base?: string) {
       </div>
     );
   }
-  function connectionBudget(disabled: boolean, cap = true) {
-    if (!knownCurrency) return budgetFields(disabled, !cap ? 'currency' : 'run');
+  function connectionBudget(disabled: boolean, cap = true, capButtonId?: string) {
+    if (!knownCurrency) return budgetFields(disabled, !cap ? 'currency' : 'run', capButtonId);
     if (reviewFirst || !cap) return null;
-    return budgetFields(disabled, 'cap');
+    return budgetFields(disabled, 'cap', capButtonId);
   }
   return { probeCurrency, missingCurrency, reviewFirst, reviewNotice, connectionBudget, currencyNotice, capLabel, capNanos, budgetFields, resetBudget };
 }

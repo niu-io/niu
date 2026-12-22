@@ -59,6 +59,7 @@ export default [
         route('reports', 'features/commercial-position/page.tsx', { id: 'admin-reports' }),
         redirectRoute('legacy-admin-account-balances', 'account-balances'),
         redirectRoute('admin-settings-registration', 'settings/registration'),
+        route('filters', 'features/filters/page.tsx', { id: 'admin-filters' }),
         route('settings', 'features/platform-settings/page.tsx', { id: 'admin-settings' }),
         redirectRoute('admin-registrations', 'registrations'),
         route('customers', 'features/customers/page.tsx', { id: 'admin-customers' }),

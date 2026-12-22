@@ -1,18 +1,20 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { IconChevronDown, IconLanguage } from '@tabler/icons-react';
 import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronsUpDown,
-  ExternalLink,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  UserRoundCog,
-} from 'lucide-react';
+  IconAlertTriangle as AlertTriangle,
+  IconCheck as Check,
+  IconChevronDown,
+  IconSelector as ChevronsUpDown,
+  IconExternalLink as ExternalLink,
+  IconLanguage,
+  IconLoader2,
+  IconRefresh as RefreshCw,
+  IconShieldCheck as ShieldCheck,
+  IconSparkles as Sparkles,
+  IconUserCog as UserRoundCog,
+  IconX,
+} from '@tabler/icons-react';
 import { canManagePlatform, useDashboardContext } from '@/shell/dashboard-context';
 import { organizationDisplayName, resolveWorkspacePathSegment, workspacePathSegment } from '@/shell/workspace-route';
 import { authJourneyHref } from '@/shell/login-return';
@@ -43,7 +45,7 @@ import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import { catalogTitle } from '@/lib/providers';
 import { money } from '@/lib/money';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { request } from '@/lib/api-client';
+import { cachedGet, request } from '@/lib/api-client';
 
 type Grant = { client_name: string; state: string; capabilities?: string[]; task?: string | null };
 type ModelScopeMode = 'all' | 'specific';
@@ -92,7 +94,7 @@ type OrgBalanceAccount = {
 };
 
 type OrgBalanceSummary =
-  | { status: 'ready'; label: string; funded: boolean }
+  | { status: 'ready'; kind: 'unfunded' | 'unlimited' | 'amount'; amount?: string; currency?: string; funded: boolean }
   | { status: 'unavailable' };
 
 type BlockerAction = {
@@ -115,7 +117,7 @@ export default function ConnectAgent() {
   const context = useDashboardContext();
   const { settings, logo } = useBranding();
   const { currency: platformCurrency } = usePlatformCurrency();
-  const { locale, setLocale, t, isZh } = useLocale();
+  const { locale, setLocale, t } = useLocale();
   const location = useLocation();
   const navigate = useNavigate();
   const [query, setQuery] = useSearchParams();
@@ -320,7 +322,7 @@ export default function ConnectAgent() {
         organization_id: item.organization_id,
         project_id: item.id,
       });
-      void request<{ data: { id: string }[] }>(context.token, `/api/v1/models?${params}`, 'GET', undefined, controller.signal)
+      void cachedGet<{ data: { id: string }[] }>(context.token, `/api/v1/models?${params}`, { signal: controller.signal, force: modelRetry > 0 })
         .then(result => {
           if (controller.signal.aborted || !Array.isArray(result?.data)) return;
           const validIds = result.data.filter(m => m && typeof m.id === 'string' && m.id.trim() && m.id !== '*');
@@ -347,12 +349,10 @@ export default function ConnectAgent() {
     if (distinctOrgIds.length === 0) return;
     const controller = new AbortController();
     for (const orgId of distinctOrgIds) {
-      void request<{ data: OrgBalanceAccount[] }>(
+      void cachedGet<{ data: OrgBalanceAccount[] }>(
         context.token,
         `/api/v1/organizations/${encodeURIComponent(orgId)}/billing/balance`,
-        'GET',
-        undefined,
-        controller.signal,
+        { signal: controller.signal, force: modelRetry > 0 },
       )
         .then(result => {
           if (controller.signal.aborted || !Array.isArray(result?.data)) return;
@@ -363,14 +363,14 @@ export default function ConnectAgent() {
           if (!primary) {
             setOrgBalances(prev => ({
               ...prev,
-              [orgId]: { status: 'ready', label: isZh ? '未入账' : 'Unfunded', funded: false },
+              [orgId]: { status: 'ready', kind: 'unfunded', funded: false },
             }));
             return;
           }
           if (primary.unlimited_credit) {
             setOrgBalances(prev => ({
               ...prev,
-              [orgId]: { status: 'ready', label: isZh ? '无限授信' : 'Unlimited credit', funded: true },
+              [orgId]: { status: 'ready', kind: 'unlimited', funded: true },
             }));
             return;
           }
@@ -381,10 +381,9 @@ export default function ConnectAgent() {
             available = 0n;
           }
           const funded = available > 0n;
-          const formatted = money(primary.available_nanos, primary.currency);
           setOrgBalances(prev => ({
             ...prev,
-            [orgId]: { status: 'ready', label: formatted, funded },
+            [orgId]: { status: 'ready', kind: 'amount', amount: primary.available_nanos, currency: primary.currency, funded },
           }));
         })
         .catch(() => {
@@ -394,7 +393,13 @@ export default function ConnectAgent() {
         });
     }
     return () => controller.abort();
-  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry, isZh]);
+  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry]);
+
+  const formatBalanceLabel = (bal: Extract<OrgBalanceSummary, { status: 'ready' }>) => {
+    if (bal.kind === 'unfunded') return t('Unfunded', '未入账');
+    if (bal.kind === 'unlimited') return t('Unlimited credit', '无限授信');
+    return money(bal.amount ?? '0', bal.currency ?? platformCurrency ?? 'USD');
+  };
 
   const hintedWorkspace = workspaceHint
     ? resolveWorkspacePathSegment(workspaceHint, context.workspaces)
@@ -548,7 +553,7 @@ export default function ConnectAgent() {
         actions: [
           {
             label: t('Open Dashboard', '前往控制台'),
-            href: '/workspaces/default/',
+            href: '/workspaces',
             external: true,
             icon: 'external',
             variant: 'default',
@@ -678,8 +683,8 @@ export default function ConnectAgent() {
         blockers.push({
           id: 'protocols',
           message: t(
-            'Select at least one model interface under Advanced options, or disable model calls.',
-            '请在高级选项中至少选择一个模型接口，或关闭模型调用。',
+            'Select at least one model interface under Customize permissions, or disable model calls.',
+            '请在“自定义权限”中至少选择一个模型接口，或关闭模型调用。',
           ),
           actions: [
             {
@@ -932,8 +937,10 @@ export default function ConnectAgent() {
             {terminal && (
               <div role="status" className="divide-y divide-border/70">
                 <div className="flex items-start gap-3 px-6 py-5">
-                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                    <Check className="size-4" aria-hidden="true" />
+                  <div className={grant.state === 'denied'
+                    ? 'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground'
+                    : 'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary'}>
+                    {grant.state === 'denied' ? <IconX className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
                   </div>
                   <div className="space-y-1">
                     <h2 className="text-base font-semibold">
@@ -1097,10 +1104,8 @@ export default function ConnectAgent() {
                                       {bal?.status === 'ready' && (
                                         <span className={bal.funded ? 'text-muted-foreground' : 'text-destructive'}>
                                           {bal.funded
-                                            ? bal.label
-                                            : isZh
-                                              ? `${bal.label}（${t('Unfunded', '余额不足')}）`
-                                              : `${bal.label} (${t('Unfunded', '余额不足')})`}
+                                            ? formatBalanceLabel(bal)
+                                            : `${formatBalanceLabel(bal)} (${t('Unfunded', '余额不足')})`}
                                         </span>
                                       )}
                                     </span>
@@ -1133,7 +1138,7 @@ export default function ConnectAgent() {
                             </span>
                             {activeBalance?.status === 'ready' && (
                               <span className={activeBalance.funded ? 'tabular-nums text-foreground/80' : 'tabular-nums text-destructive'}>
-                                · {t('Balance', '余额')}: {activeBalance.label}
+                                · {t('Balance', '余额')}: {formatBalanceLabel(activeBalance)}
                                 {!activeBalance.funded && ` (${t('Unfunded', '余额不足')})`}
                               </span>
                             )}
@@ -1261,12 +1266,7 @@ export default function ConnectAgent() {
                             className="h-auto min-h-9 w-full justify-center px-3 py-1.5 whitespace-normal text-center leading-snug"
                             aria-pressed={modelScopeMode === 'specific'}
                             disabled={pending}
-                            onClick={() => {
-                              setModelScopeMode('specific');
-                              if (selectedModels.length === 0 && catalog.models.length > 0) {
-                                setSelectedModels(catalog.models);
-                              }
-                            }}
+                            onClick={() => setModelScopeMode('specific')}
                           >
                             {t('Specific models only', '仅限指定模型')}
                           </Button>
@@ -1425,8 +1425,8 @@ export default function ConnectAgent() {
                       className="h-auto w-full justify-between rounded-none px-6 py-3.5 text-sm font-medium text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                       aria-expanded={advancedOpen}
                     >
-                      <span>{advancedOpen ? t('Hide advanced options', '隐藏高级选项') : t('Advanced options', '高级选项')}</span>
-                      <ChevronDown
+                      <span>{advancedOpen ? t('Hide permission details', '收起权限明细') : t('Customize permissions', '自定义权限')}</span>
+                      <IconChevronDown
                         className={advancedOpen ? 'size-4 rotate-180 transition-transform' : 'size-4 transition-transform'}
                         aria-hidden="true"
                       />
@@ -1515,7 +1515,11 @@ export default function ConnectAgent() {
                       variant={blockers.every(b => b.id === 'loading-models') ? 'default' : 'destructive'}
                       data-testid="connect-submit-blockers"
                     >
-                      <AlertTriangle className="size-4" aria-hidden="true" />
+                      {blockers.every(b => b.id === 'loading-models') ? (
+                        <IconLoader2 className="size-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <AlertTriangle className="size-4" aria-hidden="true" />
+                      )}
                       <AlertTitle>
                         {blockers.every(b => b.id === 'loading-models')
                           ? t('Preparing workspace…', '正在准备授权信息…')

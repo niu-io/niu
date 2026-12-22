@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import {
   IconAlertTriangle,
   IconCheck,
@@ -15,7 +16,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { loadIncidents } from '@/features/incidents/api';
-import { request } from '@/features/providers/api';
+import { cachedGet, peekCachedGet } from '@/features/providers/api';
 import ProviderConnectDialog from '@/features/providers/components/ProviderConnectDialog';
 import ProviderMark from '@/features/providers/components/ProviderMark';
 import { providerPreset, type ProviderPreset } from '@/features/providers/provider-presets';
@@ -172,19 +173,33 @@ function formatCredentialName(
 }
 
 export default function AdminOverviewPage() {
+  const navigate = useNavigate();
   const { token } = useDashboardContext();
   const { currency, ready: currencyReady, failed: currencyFailed, reload: reloadCurrency } = usePlatformCurrency();
   const { t, format } = useLocale();
   const locale = readLocale() === 'zh-CN' ? 'zh-CN' : 'en-US';
 
-  const [providers, setProviders] = useState<ProviderSummary[] | null>(null);
+  const localTimeZone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  }, []);
+  const overviewPath = `/api/v1/admin/overview?timezone=${encodeURIComponent(localTimeZone)}`;
+  const cachedProviders = token ? peekCachedGet<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers')?.data : undefined;
+  const cachedOverview = token ? peekCachedGet<{ data: PlatformOverviewData }>(token, overviewPath)?.data : undefined;
+  const cachedRegs = token ? peekCachedGet<PlatformRegistrationQueuePage>(token, '/api/v1/admin/registrations?status=pending&limit=1')?.counts?.pending : undefined;
+
+  const [providers, setProviders] = useState<ProviderSummary[] | null>(() => Array.isArray(cachedProviders) ? cachedProviders : null);
   const [providersError, setProvidersError] = useState(false);
-  const [overview, setOverview] = useState<PlatformOverviewData | null>(null);
+  const [overview, setOverview] = useState<PlatformOverviewData | null>(() => cachedOverview ?? null);
   const [overviewError, setOverviewError] = useState(false);
-  const [pendingRegistrations, setPendingRegistrations] = useState<number>(0);
+  const [pendingRegistrations, setPendingRegistrations] = useState<number>(() => cachedRegs ?? 0);
+  const [registrationsError, setRegistrationsError] = useState(false);
   const [googlePreset, setGooglePreset] = useState<ProviderPreset>(FALLBACK_GOOGLE_PRESET);
   const [connectOpen, setConnectOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(token && !(Array.isArray(cachedProviders) && cachedOverview)));
   const overviewRequestRef = useRef<AbortController | null>(null);
   const refreshIncidentsRef = useRef<(() => void) | null>(null);
   const [incidentMonitor, setIncidentMonitor] = useState<IncidentMonitorState>({
@@ -194,22 +209,15 @@ export default function AdminOverviewPage() {
     checkedAtMs: null,
   });
 
-  const localTimeZone = useMemo(() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    } catch {
-      return 'UTC';
+  const loadAll = useCallback(async (signal: AbortSignal, force = false) => {
+    if (force || !(peekCachedGet(token, '/api/v1/admin/providers') && peekCachedGet(token, overviewPath))) {
+      setLoading(true);
     }
-  }, []);
-
-  const loadAll = useCallback(async (signal: AbortSignal) => {
-    setLoading(true);
-    const tzParam = encodeURIComponent(localTimeZone);
     const [providersRes, overviewRes, registrationsRes, presetsRes] = await Promise.allSettled([
-      request<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers', 'GET', undefined, signal),
-      request<{ data: PlatformOverviewData }>(token, `/api/v1/admin/overview?timezone=${tzParam}`, 'GET', undefined, signal),
-      request<PlatformRegistrationQueuePage>(token, '/api/v1/admin/registrations?status=pending&limit=1', 'GET', undefined, signal),
-      request<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', 'GET', undefined, signal),
+      cachedGet<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers', { signal, force }),
+      cachedGet<{ data: PlatformOverviewData }>(token, overviewPath, { signal, force }),
+      cachedGet<PlatformRegistrationQueuePage>(token, '/api/v1/admin/registrations?status=pending&limit=1', { signal, force }),
+      cachedGet<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', { signal, force }),
     ]);
     if (signal.aborted) return;
 
@@ -231,6 +239,9 @@ export default function AdminOverviewPage() {
 
     if (registrationsRes.status === 'fulfilled' && registrationsRes.value?.counts) {
       setPendingRegistrations(registrationsRes.value.counts.pending);
+      setRegistrationsError(false);
+    } else {
+      setRegistrationsError(true);
     }
 
     if (presetsRes.status === 'fulfilled' && Array.isArray(presetsRes.value?.data)) {
@@ -239,18 +250,18 @@ export default function AdminOverviewPage() {
     }
 
     setLoading(false);
-  }, [token, localTimeZone]);
+  }, [token, overviewPath]);
 
-  const triggerOverviewLoad = useCallback(() => {
+  const triggerOverviewLoad = useCallback((force = false) => {
     if (!token) return;
     overviewRequestRef.current?.abort();
     const controller = new AbortController();
     overviewRequestRef.current = controller;
-    void loadAll(controller.signal);
+    void loadAll(controller.signal, force);
   }, [token, loadAll]);
 
   useEffect(() => {
-    triggerOverviewLoad();
+    triggerOverviewLoad(false);
     return () => overviewRequestRef.current?.abort();
   }, [triggerOverviewLoad]);
 
@@ -361,6 +372,14 @@ export default function AdminOverviewPage() {
         title: format('{0} registration requests awaiting approval', [pendingRegistrations]),
         detail: t('Review applicant details and decide whether to approve access.', '核对申请人信息并决定是否批准开通。'),
         actionLabel: t('Review requests', '前往审批'),
+        to: '/admin/customers?tab=registrations',
+      });
+    } else if (registrationsError) {
+      decisions.push({
+        id: 'decision-registrations-error',
+        title: t('Could not check pending registration requests', '无法检查待审批注册申请'),
+        detail: t('Open the registrations queue to confirm there are no waiting applicants.', '请打开注册审批列表确认是否有待处理申请。'),
+        actionLabel: t('Open queue', '查看审批队列'),
         to: '/admin/customers?tab=registrations',
       });
     }
@@ -777,7 +796,14 @@ export default function AdminOverviewPage() {
                     ? `/admin/requests?ref=${encodeURIComponent(reqRef)}${req.workspace_slug ? `&workspace=${encodeURIComponent(req.workspace_slug)}` : ''}`
                     : '/admin/requests';
                   return (
-                    <li key={reqRef || req.created_at} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3.5 text-sm">
+                    <li
+                      key={reqRef || req.created_at}
+                      className="flex cursor-pointer flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-md -mx-2 px-2 py-3.5 text-sm transition-colors hover:bg-muted/40"
+                      onClick={event => {
+                        if (shouldIgnoreRowNavigation(event)) return;
+                        void navigate(evidenceHref);
+                      }}
+                    >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{req.model_alias}</span>

@@ -584,30 +584,42 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   }, [impactId, impactRevision, token]);
 
   const onboardingRequestRef = useRef<AbortController | null>(null);
-  const loadOnboardingStates = useCallback(() => {
+  const loadOnboardingStates = useCallback((force = false) => {
     onboardingRequestRef.current?.abort();
     if (!canManage || !token || connections.length === 0) {
       setOnboardingById({});
       return;
     }
+    const credentialed = connections.filter(c => c.has_credential);
+    if (!force && credentialed.length > 0) {
+      const seeded: Record<string, ProviderCredentialOnboardingState> = {};
+      for (const conn of credentialed) {
+        const path = `/api/v1/admin/providers/connections/${encodeURIComponent(conn.id)}/onboarding`;
+        const hit = peekCachedGet<{ data: ProviderCredentialOnboardingState }>(token, path);
+        if (hit?.data) seeded[conn.id] = hit.data;
+      }
+      if (Object.keys(seeded).length > 0) {
+        setOnboardingById(prev => ({ ...seeded, ...prev }));
+      }
+    }
     const controller = new AbortController();
     onboardingRequestRef.current = controller;
     void Promise.all(
-      connections
-        .filter(c => c.has_credential)
+      credentialed
         .map(async conn => {
           try {
-            const res = await request<{ data: ProviderCredentialOnboardingState }>(
+            const path = `/api/v1/admin/providers/connections/${encodeURIComponent(conn.id)}/onboarding`;
+            const res = await cachedGet<{ data: ProviderCredentialOnboardingState }>(
               token,
-              `/api/v1/admin/providers/connections/${encodeURIComponent(conn.id)}/onboarding`,
-              'GET',
-              undefined,
-              controller.signal,
+              path,
+              { signal: controller.signal, force },
             );
             // A new key can reset verification even for a source the administrator turned off.
             if (res.data.models.some(m => !m.callable_ready && !m.operator_disabled && m.pricing_status.startsWith('verified_'))) {
-              const configured = await request<{ data: ProviderModel[] }>(
-                token, `/api/v1/admin/providers/connections/${encodeURIComponent(conn.id)}/models`, 'GET', undefined, controller.signal,
+              const configured = await cachedGet<{ data: ProviderModel[] }>(
+                token,
+                `/api/v1/admin/providers/connections/${encodeURIComponent(conn.id)}/models`,
+                { signal: controller.signal, force },
               ).catch(() => null);
               const off = new Set(configured?.data.filter(m => m.vendor_id === conn.id && m.configured_enabled === false && m.has_text_offer).map(m => m.alias));
               if (off.size) return [conn.id, {
@@ -631,8 +643,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   }, [canManage, token, connections]);
 
   useEffect(() => {
-    loadOnboardingStates();
-    const onModelsUpdated = () => loadOnboardingStates();
+    loadOnboardingStates(false);
+    const onModelsUpdated = () => loadOnboardingStates(true);
     window.addEventListener('niu:provider-models-updated', onModelsUpdated);
     return () => {
       window.removeEventListener('niu:provider-models-updated', onModelsUpdated);
@@ -1258,7 +1270,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             candidate => candidate.enabled && candidate.has_credential,
           ).length;
           const identityLine = [
-            badge.shortLabel && !connection.name.endsWith(badge.shortLabel) ? badge.shortLabel : '',
+            connections.length > 1 && badge.shortLabel && !connection.name.endsWith(badge.shortLabel) ? badge.shortLabel : '',
             badge.maskedLast4 ?? '',
             badge.disambiguator ?? '',
           ].filter(Boolean).join(' · ');
@@ -1412,7 +1424,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <Link to={scopedModelsHref}>{uiT("Models", "模型")}</Link>
                     </Button>
                   ) : null}
-                  {(!needsKey || connection.enabled) && (
+                  {(!legacyAdapter || !needsKey || connection.enabled) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button type="button" variant="ghost" size="icon-sm" disabled={busy}
@@ -1450,7 +1462,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                             {uiT("Limits & health", "限流与健康")}
                           </DropdownMenuItem>
                         )}
-                        {!needsKey && (
+                        {!legacyAdapter && (
                           <DropdownMenuItem onSelect={() => openEditEndpointDialog(connection, rateLimitTriggerRef.current)}>
                             {uiT("Edit endpoint", "修改接口地址")}
                           </DropdownMenuItem>
@@ -1468,17 +1480,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         )}
                       </DropdownMenuContent>
                     </DropdownMenu>
-                  )}
-                  {!legacyAdapter && needsKey && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={event => openEditEndpointDialog(connection, event.currentTarget)}
-                    >
-                      <span>{uiT("Edit endpoint", "修改地址")}</span>
-                    </Button>
                   )}
                 </div>
               </div>

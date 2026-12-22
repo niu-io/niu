@@ -122,6 +122,7 @@ export function CustomerDetail({
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteError, setInviteError] = useState('');
   const [inviteLink, setInviteLink] = useState('');
+  const [copiedInviteLink, setCopiedInviteLink] = useState(false);
   const [revokeMemberTarget, setRevokeMemberTarget] = useState<CompanyMemberSummary | null>(null);
   const [revokeMemberBusy, setRevokeMemberBusy] = useState(false);
   const [revokeMemberError, setRevokeMemberError] = useState('');
@@ -1010,9 +1011,27 @@ export function CustomerDetail({
               <p className="text-sm text-foreground">
                 {uiT('Invitation created. Waiting for the member to accept using this one-time link:', '已创建邀请，等待成员通过下方一次性链接接受：')}
               </p>
-              <Input readOnly value={inviteLink} aria-label={uiT('One-time invitation link', '一次性邀请链接')} className="font-mono text-xs" />
+              <div className="flex items-center gap-2">
+                <Input readOnly value={inviteLink} aria-label={uiT('One-time invitation link', '一次性邀请链接')} className="font-mono text-xs" />
+                {inviteLink.startsWith('http') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(inviteLink).then(() => {
+                        setCopiedInviteLink(true);
+                        window.setTimeout(() => setCopiedInviteLink(false), 2000);
+                      });
+                    }}
+                  >
+                    {copiedInviteLink ? uiT('Copied', '已复制') : uiT('Copy', '复制')}
+                  </Button>
+                )}
+              </div>
               <DialogFooter>
-                <Button type="button" onClick={() => setInviteOpen(false)}>{uiT('Done', '完成')}</Button>
+                <Button type="button" onClick={() => { setInviteOpen(false); setCopiedInviteLink(false); }}>{uiT('Done', '完成')}</Button>
               </DialogFooter>
             </div>
           ) : (
@@ -1042,10 +1061,14 @@ export function CustomerDetail({
                   if (!res.ok) {
                     throw new Error(payload?.error?.message || uiT('Could not create invitation.', '无法创建成员邀请。'));
                   }
+                  const acceptPath = payload?.data?.accept_path ?? payload?.accept_path;
                   const rawToken = payload?.data?.token ?? payload?.token ?? '';
-                  const link = rawToken
-                    ? `${window.location.origin}/invite/${encodeURIComponent(rawToken)}`
-                    : uiT('Invitation sent by email.', '邀请已发送。');
+                  const link = typeof acceptPath === 'string' && acceptPath.startsWith('/')
+                    ? `${window.location.origin}${acceptPath}`
+                    : rawToken
+                      ? `${window.location.origin}/invite/${encodeURIComponent(rawToken)}`
+                      : uiT('Invitation sent by email.', '邀请已发送。');
+                  setCopiedInviteLink(false);
                   setInviteLink(link);
                   setNotice(uiT('Member invitation created.', '已创建成员邀请，等待本人接受。'));
                 } catch (cause) {

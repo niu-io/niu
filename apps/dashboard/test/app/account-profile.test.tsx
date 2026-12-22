@@ -165,7 +165,7 @@ it('discards unsaved profile edits without writing to the server',async()=>{
  vi.stubGlobal('fetch',fetcher);
  render(<AccountProfile token="session" onSaved={vi.fn()}/>);
  const user=userEvent.setup();
- const name=screen.getByLabelText('Display name') as HTMLInputElement;
+ const name=await screen.findByLabelText('Display name') as HTMLInputElement;
  await waitFor(()=>expect(name.disabled).toBe(false));
  await user.type(name,' edited');
  await user.click(screen.getByRole('button',{name:'Remove photo'}));

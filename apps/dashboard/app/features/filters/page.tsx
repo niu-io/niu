@@ -1,6 +1,9 @@
+import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
+import { fetchQuery, invalidateQueries, peekQuery } from '@/lib/query-cache';
+import { MetricStripSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  IconCheck,
   IconChevronDown,
   IconPlus,
   IconRefresh,
@@ -22,7 +25,8 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -111,26 +115,42 @@ export default function AdminFiltersPage() {
   const { token } = useDashboardContext();
   const { t } = useUILocale();
 
-  const [data, setData] = useState<FiltersPayload | null>(null);
+  const cacheKey = '/api/v1/admin/filters';
+  const initialCached = token ? peekQuery<FiltersPayload>(token, cacheKey) : undefined;
+  const [data, setData] = useState<FiltersPayload | null>(() => initialCached ?? null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => !initialCached);
   const [saving, setSaving] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<ExternalFilterRow | null>(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(DEFAULT_FORM);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true);
     setError(null);
     try {
-      const resp = await fetch('/api/v1/admin/filters', {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (!resp.ok) {
-        throw new Error(t('Could not load filter settings.', '无法加载过滤器设置。'));
-      }
-      const json = (await resp.json()) as { data?: FiltersPayload };
-      setData(json.data ?? null);
+      const payload = await fetchQuery<FiltersPayload>(
+        token || 'anon',
+        cacheKey,
+        async (signal) => {
+          const resp = await fetch(cacheKey, {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            signal,
+          });
+          if (!resp.ok) {
+            throw new Error(t('Could not load filter settings.', '无法加载过滤器设置。'));
+          }
+          const json = (await resp.json()) as { data?: FiltersPayload };
+          if (!json.data || !Array.isArray(json.data.filters) || !json.data.metrics || !json.data.basic_default_mode) {
+            throw new Error(t('Could not load filter settings.', '无法加载过滤器设置。'));
+          }
+          return json.data;
+        },
+        { force, freshMs: 20_000, awaitRevalidate: true },
+      );
+      setData(payload);
     } catch (e) {
       setError(e instanceof Error ? e.message : t('Could not load filter settings.', '无法加载过滤器设置。'));
     } finally {
@@ -157,7 +177,8 @@ export default function AdminFiltersPage() {
       if (!resp.ok) {
         throw new Error(t('Could not update built-in guardrails mode.', '无法更新内置护栏模式。'));
       }
-      await load();
+      invalidateQueries((k) => k.includes('/api/v1/admin/filters'));
+      await load(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : t('Update failed.', '更新失败。'));
     } finally {
@@ -167,12 +188,14 @@ export default function AdminFiltersPage() {
 
   const openCreate = () => {
     setEditing(false);
+    setDialogError(null);
     setForm(DEFAULT_FORM);
     setDialogOpen(true);
   };
 
   const openEdit = (row: ExternalFilterRow) => {
     setEditing(true);
+    setDialogError(null);
     setForm({
       id: row.id,
       display_name: row.display_name,
@@ -192,7 +215,7 @@ export default function AdminFiltersPage() {
 
   const saveSidecar = async () => {
     setSaving(true);
-    setError(null);
+    setDialogError(null);
     try {
       const resp = await fetch('/api/v1/admin/filters', {
         method: 'POST',
@@ -214,9 +237,10 @@ export default function AdminFiltersPage() {
         );
       }
       setDialogOpen(false);
-      await load();
+      invalidateQueries((k) => k.includes('/api/v1/admin/filters'));
+      await load(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('Save failed.', '保存失败。'));
+      setDialogError(e instanceof Error ? e.message : t('Save failed.', '保存失败。'));
     } finally {
       setSaving(false);
     }
@@ -224,7 +248,7 @@ export default function AdminFiltersPage() {
 
   const removeSidecar = async (id: string) => {
     setSaving(true);
-    setError(null);
+    setDialogError(null);
     try {
       const resp = await fetch(`/api/v1/admin/filters/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -233,39 +257,46 @@ export default function AdminFiltersPage() {
       if (!resp.ok) {
         throw new Error(t('Could not remove sidecar.', '无法移除外部过滤器。'));
       }
-      await load();
+      setConfirmRemove(null);
+      invalidateQueries((k) => k.includes('/api/v1/admin/filters'));
+      await load(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('Remove failed.', '移除失败。'));
+      setDialogError(e instanceof Error ? e.message : t('Remove failed.', '移除失败。'));
     } finally {
       setSaving(false);
     }
   };
 
-  const basicMode: BasicMode = data?.basic_default_mode ?? 'observe';
+  const basicMode: BasicMode =
+    data?.basic_default_mode && data.basic_default_mode in BASIC_MODE_LABELS
+      ? data.basic_default_mode
+      : 'observe';
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={t('Filters', '过滤器')}
         action={
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-              <IconRefresh className="size-4" />
-              {t('Refresh', '刷新')}
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => void load(true)}
+              disabled={loading}
+              aria-label={t('Refresh', '刷新')}
+              title={t('Refresh', '刷新')}
+            >
+              <IconRefresh className={loading ? 'size-4 animate-spin' : 'size-4'} />
             </Button>
-            <Button size="sm" onClick={openCreate}>
-              <IconPlus className="size-4" />
-              {t('Add sidecar', '添加 sidecar')}
-            </Button>
+            {(data?.filters.length ?? 0) > 0 && (
+              <Button size="sm" onClick={openCreate}>
+                <IconPlus className="size-4" />
+                {t('Add sidecar', '添加外部过滤器')}
+              </Button>
+            )}
           </div>
         }
       />
-      <p className="-mt-4 text-sm leading-5 text-muted-foreground">
-        {t(
-          'Manage the built-in non-mutating guardrails default and optional external sidecars such as OpenGuardrails.',
-          '管理内置非破坏性默认护栏及可选外部 sidecar 插件（如 OpenGuardrails）。',
-        )}
-      </p>
 
       {error && (
         <Alert variant="destructive">
@@ -273,13 +304,17 @@ export default function AdminFiltersPage() {
         </Alert>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <MetricCard label={t('Observed events', '已观测事件')} value={data?.metrics.observed_events ?? 0} />
-        <MetricCard label={t('Shadow dropped', '旁路丢弃')} value={data?.metrics.shadow_dropped ?? 0} />
-        <MetricCard label={t('Redactions', '脱敏次数')} value={data?.metrics.filter_redactions ?? 0} />
-        <MetricCard label={t('Denials', '拦截次数')} value={data?.metrics.filter_denials ?? 0} />
-        <MetricCard label={t('Active sidecars', '活跃 sidecar')} value={data?.metrics.active_sidecars ?? 0} />
-      </div>
+      {loading && !data ? (
+        <MetricStripSkeleton count={5} label={t('Loading filter metrics…', '正在加载过滤指标…')} />
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <MetricCard label={t('Observed events', '已观测事件')} value={data?.metrics?.observed_events ?? 0} />
+          <MetricCard label={t('Shadow dropped', '旁路丢弃')} value={data?.metrics?.shadow_dropped ?? 0} />
+          <MetricCard label={t('Redactions', '脱敏次数')} value={data?.metrics?.filter_redactions ?? 0} />
+          <MetricCard label={t('Denials', '拦截次数')} value={data?.metrics?.filter_denials ?? 0} />
+          <MetricCard label={t('Active sidecars', '活跃外部过滤器')} value={data?.metrics?.active_sidecars ?? 0} />
+        </div>
+      )}
 
       <section className="rounded-lg border border-border bg-card p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -305,16 +340,13 @@ export default function AdminFiltersPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-52">
-              {(Object.keys(BASIC_MODE_LABELS) as BasicMode[]).map((mode) => (
-                <DropdownMenuItem
-                  key={mode}
-                  onSelect={() => void updateBasicMode(mode)}
-                  className="flex items-center justify-between gap-3"
-                >
-                  <span>{t(BASIC_MODE_LABELS[mode].en, BASIC_MODE_LABELS[mode].zh)}</span>
-                  {basicMode === mode && <IconCheck className="size-4 text-primary" />}
-                </DropdownMenuItem>
-              ))}
+              <DropdownMenuRadioGroup value={basicMode} onValueChange={(v) => void updateBasicMode(v as BasicMode)}>
+                {(Object.keys(BASIC_MODE_LABELS) as BasicMode[]).map((mode) => (
+                  <DropdownMenuRadioItem key={mode} value={mode}>
+                    {t(BASIC_MODE_LABELS[mode].en, BASIC_MODE_LABELS[mode].zh)}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -322,26 +354,28 @@ export default function AdminFiltersPage() {
 
       <section className="space-y-3">
         <h2 className="text-sm font-medium leading-5 text-foreground">
-          {t('External Sidecars', '外部 Sidecar')}
+          {t('External filters', '外部过滤器')}
         </h2>
-        {!loading && (data?.filters.length ?? 0) === 0 ? (
+        {loading && !data ? (
+          <TableSkeleton columns={5} rows={3} label={t('Loading external filters…', '正在加载外部过滤器…')} />
+        ) : (data?.filters?.length ?? 0) === 0 ? (
           <Empty className="bg-transparent py-10">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <IconShieldCheck className="size-5" />
               </EmptyMedia>
-              <EmptyTitle>{t('No external sidecars configured', '尚未配置外部 sidecar')}</EmptyTitle>
+              <EmptyTitle>{t('No external filters configured', '尚未配置外部过滤器')}</EmptyTitle>
               <EmptyDescription>
                 {t(
-                  'Connect an external OpenGuardrails instance in shadow mode first, then enable workspace opt-in with explicit processing consent.',
-                  '建议先以旁路 shadow 模式接入独立部署的 OpenGuardrails，再按工作空间显式授权开启。',
+                  'Connect an external OpenGuardrails instance in shadow mode first, then enable workspace opt-in with explicit consent.',
+                  '建议先以旁路模式接入独立部署的 OpenGuardrails，再按工作空间显式授权开启。',
                 )}
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <Button variant="outline" size="sm" onClick={openCreate}>
                 <IconPlus className="size-4" />
-                {t('Add sidecar', '添加 sidecar')}
+                {t('Add sidecar', '添加外部过滤器')}
               </Button>
             </EmptyContent>
           </Empty>
@@ -360,10 +394,16 @@ export default function AdminFiltersPage() {
               </TableHeader>
               <TableBody>
                 {(data?.filters ?? []).map((row) => (
-                  <TableRow key={row.id}>
+                  <TableRow
+                    key={row.id}
+                    className="cursor-pointer"
+                    onClick={(event) => {
+                      if (shouldIgnoreRowNavigation(event)) return;
+                      openEdit(row);
+                    }}
+                  >
                     <TableCell className="font-medium">
                       <div>{row.display_name}</div>
-                      <div className="text-xs text-muted-foreground">{row.id}</div>
                     </TableCell>
                     <TableCell>{row.provider_kind === 'openguardrails' ? t('OpenGuardrails', 'OpenGuardrails') : t('HTTP Evaluate', 'HTTP 评估')}</TableCell>
                     <TableCell>
@@ -375,7 +415,7 @@ export default function AdminFiltersPage() {
                       </Badge>
                     </TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">
-                      {row.configuration_fingerprint.slice(0, 12)}…
+                      {row.configuration_fingerprint ? `${row.configuration_fingerprint.slice(0, 12)}…` : '—'}
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
@@ -386,8 +426,11 @@ export default function AdminFiltersPage() {
                           variant="ghost"
                           size="sm"
                           disabled={saving}
-                          onClick={() => void removeSidecar(row.id)}
-                          aria-label={t('Remove sidecar', '移除 sidecar')}
+                          onClick={() => {
+                            setDialogError(null);
+                            setConfirmRemove(row);
+                          }}
+                          aria-label={t('Remove sidecar', '移除外部过滤器')}
                         >
                           <IconTrash className="size-4" />
                         </Button>
@@ -405,7 +448,7 @@ export default function AdminFiltersPage() {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {editing ? t('Edit external sidecar', '编辑外部 sidecar') : t('Add external sidecar', '添加外部 sidecar')}
+              {editing ? t('Edit external filter', '编辑外部过滤器') : t('Add external filter', '添加外部过滤器')}
             </DialogTitle>
             <DialogDescription>
               {t(
@@ -473,27 +516,60 @@ export default function AdminFiltersPage() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent className="min-w-44">
-                    {(['shadow', 'filter'] as FilterMode[]).map((mode) => (
-                      <DropdownMenuItem
-                        key={mode}
-                        onSelect={() => setForm((f) => ({ ...f, default_mode: mode }))}
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <span>{mode === 'shadow' ? t('Shadow (async)', '旁路 shadow（异步）') : t('Filter (inline)', '同步 filter')}</span>
-                        {form.default_mode === mode && <IconCheck className="size-4 text-primary" />}
-                      </DropdownMenuItem>
-                    ))}
+                    <DropdownMenuRadioGroup
+                      value={form.default_mode}
+                      onValueChange={(v) => setForm((f) => ({ ...f, default_mode: v as FilterMode }))}
+                    >
+                      <DropdownMenuRadioItem value="shadow">{t('Shadow (async)', '旁路（异步）')}</DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="filter">{t('Filter (inline)', '同步拦截')}</DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
             </div>
+            {dialogError && (
+              <Alert variant="destructive">
+                <AlertDescription>{dialogError}</AlertDescription>
+              </Alert>
+            )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>
+            <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>
               {t('Cancel', '取消')}
             </Button>
             <Button onClick={() => void saveSidecar()} disabled={saving}>
-              {t('Save sidecar', '保存 sidecar')}
+              {t('Save sidecar', '保存')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmRemove !== null} onOpenChange={(open) => { if (!open && !saving) { setConfirmRemove(null); setDialogError(null); } }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('Remove external filter?', '移除外部过滤器？')}</DialogTitle>
+            <DialogDescription>
+              {t(
+                `Remove ${confirmRemove?.display_name ?? ''}? Workspaces using it will stop forwarding requests.`,
+                `确定移除「${confirmRemove?.display_name ?? ''}」吗？已启用的工作空间将停止向其转发请求。`,
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {dialogError && (
+            <Alert variant="destructive">
+              <AlertDescription>{dialogError}</AlertDescription>
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmRemove(null)} disabled={saving}>
+              {t('Cancel', '取消')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={saving || !confirmRemove}
+              onClick={() => confirmRemove && void removeSidecar(confirmRemove.id)}
+            >
+              {t('Remove', '移除')}
             </Button>
           </DialogFooter>
         </DialogContent>

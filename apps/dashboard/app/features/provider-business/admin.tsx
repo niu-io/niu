@@ -1104,6 +1104,7 @@ function Administration({ token }: { token: string }) {
                   key={selected}
                   token={token}
                   supplier={selected}
+                  allowPublish={false}
                   showConfiguredModels
                   refreshSignal={mediaRateVersion}
                 />

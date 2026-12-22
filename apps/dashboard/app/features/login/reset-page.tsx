@@ -4,6 +4,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router';
 import { IconChevronDown, IconEye, IconEyeOff, IconLanguage } from '@tabler/icons-react';
+import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -58,6 +59,8 @@ export default function ResetPasswordRoute() {
   const [email, setEmail] = useState(() => initialEmailFromSearch(location.search));
   const loginHref = authJourneyHref('/login', new URLSearchParams(location.search).get('returnTo'), initialEmailFromSearch(location.search));
   const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
+  const [configError, setConfigError] = useState(false);
+  const [configRetry, setConfigRetry] = useState(0);
   const [requestSentTo, setRequestSentTo] = useState('');
   const [resendCount, setResendCount] = useState(0);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -95,6 +98,7 @@ export default function ResetPasswordRoute() {
   useEffect(() => {
     if (token) return;
     const controller = new AbortController();
+    setConfigError(false);
     void loadAuthConfig({ signal: controller.signal })
       .then(config => {
         if (!controller.signal.aborted) {
@@ -103,11 +107,11 @@ export default function ResetPasswordRoute() {
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setEmailResetEnabled(false);
+          setConfigError(true);
         }
       });
     return () => controller.abort();
-  }, [token]);
+  }, [token, configRetry]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -413,10 +417,18 @@ export default function ResetPasswordRoute() {
                 </Button>
               </div>
             </div>
+          ) : configError ? (
+            <div className="space-y-4">
+              <p className="dashboard-login-error" role="alert">
+                {t('Could not check password recovery availability. Please try again.', '无法检查密码找回配置，请重试。')}
+              </p>
+              <Button type="button" variant="outline" className="w-full" onClick={() => setConfigRetry(v => v + 1)}>
+                {t('Try again', '重试')}
+              </Button>
+              <Button asChild variant="ghost" className="w-full"><Link to={loginHref}>{t('Back to sign in', '返回登录')}</Link></Button>
+            </div>
           ) : emailResetEnabled === null ? (
-            <p className="dashboard-login-status" role="status">
-              {t('Checking password recovery availability…', '正在检查密码找回配置…')}
-            </p>
+            <FormSectionSkeleton fields={1} label={t('Checking password recovery availability…', '正在检查密码找回配置…')} />
           ) : emailResetEnabled ? (
             <form className="dashboard-login-form space-y-4" onSubmit={event => void submitEmailRequest(event)} noValidate>
               <p className="dashboard-login-intro">

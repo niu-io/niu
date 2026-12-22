@@ -13,7 +13,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { catalogTitle } from '@/lib/providers';
 import { readLocale, useLocale } from '@/shell/ui-locale';
-import { loadIncidents } from './api';
+import { fetchQuery, peekQuery } from '@/lib/query-cache';
+import { loadIncidents, type IncidentPage } from './api';
 import IncidentConnection from './IncidentConnection';
 
 function notificationLabel(t: (english: string, chinese?: string) => string, value: PlatformConnectionIncident['notifications']) {
@@ -28,16 +29,35 @@ function notificationLabel(t: (english: string, chinese?: string) => string, val
 
 function IncidentList({ token, status }: { token: string; status: 'active' | 'resolved' }) {
   const { t, format } = useLocale();
-  const [rows, setRows] = useState<PlatformConnectionIncident[]>([]);
+  const baseKey = `/api/v1/admin/incidents?status=${status}`;
+  const scope = token || 'public';
+  const initialPage = token ? peekQuery<IncidentPage>(scope, baseKey) : undefined;
+  const [rows, setRows] = useState<PlatformConnectionIncident[]>(() => initialPage?.data ?? []);
   const [cursor, setCursor] = useState<string>();
-  const [next, setNext] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [next, setNext] = useState<string | null>(() => initialPage?.next_before ?? null);
+  const [loading, setLoading] = useState(() => Boolean(token && !initialPage));
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError(false);
-    void loadIncidents(token, status, controller.signal, cursor)
+    const cached = !cursor && retry === 0 ? peekQuery<IncidentPage>(scope, baseKey) : undefined;
+    if (cached) {
+      setRows(cached.data);
+      setNext(cached.next_before);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    setError(false);
+    const loadPromise = cursor
+      ? loadIncidents(token, status, controller.signal, cursor)
+      : fetchQuery<IncidentPage>(scope, baseKey, signal => loadIncidents(token, status, signal), {
+          signal: controller.signal,
+          force: retry > 0,
+          freshMs: 15_000,
+          awaitRevalidate: true,
+        });
+    void loadPromise
       .then(page => {
         if (controller.signal.aborted) return;
         setRows(previous => {
@@ -55,7 +75,7 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
       .catch(() => { if (!controller.signal.aborted) setError(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [token, status, cursor, retry]);
+  }, [token, status, cursor, retry, scope, baseKey]);
   useEffect(() => {
     if (!error) return;
     const wake = () => {
