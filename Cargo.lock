@@ -2694,6 +2694,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-plugin-guardrails-basic"
+version = "0.4.14"
+dependencies = [
+ "niu-guardrails",
+ "niu-plugin-api",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "niu-plugin-hello-echo"
 version = "0.4.14"
 dependencies = [

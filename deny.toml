@@ -71,6 +71,10 @@ name = "niu-plugin-api"
 allow = ["AGPL-3.0-only"]
 
 [[licenses.exceptions]]
+name = "niu-plugin-guardrails-basic"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
 name = "niu-plugin-hello-echo"
 allow = ["AGPL-3.0-only"]
 

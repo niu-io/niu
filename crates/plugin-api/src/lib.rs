@@ -7,6 +7,13 @@
 //! reservations, attempt recording, route eligibility, settlement, and
 //! revocation.
 
+pub mod filters;
+pub use filters::{
+    BoundFilterDecision, FilterDecision, FilterHook, FilterInput, FilterStage, RedactEdit,
+    ShadowEvent, ShadowObserver, ShadowStage, StreamUse, apply_redact_edits,
+    validate_filter_decision,
+};
+
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -1256,6 +1263,8 @@ impl PluginDescriptor {
 pub struct PluginHookRegistry {
     identity_hooks: Vec<Arc<dyn IdentityFederation>>,
     policy_hooks: Vec<Arc<dyn PolicyHook>>,
+    filter_hooks: Vec<Arc<dyn FilterHook>>,
+    shadow_observers: Vec<Arc<dyn ShadowObserver>>,
     provider_adapters: Vec<Arc<dyn ProviderAdapter>>,
     payment_adapters: Vec<Arc<dyn PaymentAdapter>>,
     route_selectors: Vec<Arc<dyn RouteSelector>>,
@@ -1267,6 +1276,8 @@ impl std::fmt::Debug for PluginHookRegistry {
         f.debug_struct("PluginHookRegistry")
             .field("identity_hooks", &self.identity_hooks.len())
             .field("policy_hooks", &self.policy_hooks.len())
+            .field("filter_hooks", &self.filter_hooks.len())
+            .field("shadow_observers", &self.shadow_observers.len())
             .field("provider_adapters", &self.provider_adapters.len())
             .field("payment_adapters", &self.payment_adapters.len())
             .field("route_selectors", &self.route_selectors.len())
@@ -1283,6 +1294,8 @@ impl PluginHookRegistry {
     pub fn is_empty(&self) -> bool {
         self.identity_hooks.is_empty()
             && self.policy_hooks.is_empty()
+            && self.filter_hooks.is_empty()
+            && self.shadow_observers.is_empty()
             && self.provider_adapters.is_empty()
             && self.payment_adapters.is_empty()
             && self.route_selectors.is_empty()
@@ -1295,6 +1308,14 @@ impl PluginHookRegistry {
 
     pub fn register_policy_hook(&mut self, hook: Arc<dyn PolicyHook>) {
         self.policy_hooks.push(hook);
+    }
+
+    pub fn register_filter_hook(&mut self, hook: Arc<dyn FilterHook>) {
+        self.filter_hooks.push(hook);
+    }
+
+    pub fn register_shadow_observer(&mut self, observer: Arc<dyn ShadowObserver>) {
+        self.shadow_observers.push(observer);
     }
 
     pub fn register_provider_adapter(&mut self, adapter: Arc<dyn ProviderAdapter>) {
@@ -1315,6 +1336,23 @@ impl PluginHookRegistry {
 
     pub fn policy_hooks(&self) -> &[Arc<dyn PolicyHook>] {
         &self.policy_hooks
+    }
+
+    pub fn filter_hooks(&self) -> &[Arc<dyn FilterHook>] {
+        &self.filter_hooks
+    }
+
+    pub fn shadow_observers(&self) -> &[Arc<dyn ShadowObserver>] {
+        &self.shadow_observers
+    }
+
+    /// Return the strictest SSE parsing depth required by all active filter hooks.
+    pub fn required_stream_use(&self) -> StreamUse {
+        self.filter_hooks
+            .iter()
+            .map(|h| h.stream_use())
+            .max()
+            .unwrap_or(StreamUse::None)
     }
 
     pub fn route_selectors(&self) -> &[Arc<dyn RouteSelector>] {
