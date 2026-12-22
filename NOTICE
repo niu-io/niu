@@ -21,6 +21,8 @@ original copyright and license:
 - Lucide Icons — Copyright (c) 2026 Lucide Icons and Contributors, ISC.
   See branding/assets/navigation/LICENSE.
 - Lobe Icons provider marks — MIT. See apps/dashboard/app/assets/providers/LICENSE.
+- Secret-detection rules in `crates/guardrails/src/secrets.rs` — adapted from Gitleaks v8.x (MIT) and OpenGuardrails (Apache-2.0). See THIRD-PARTY-NOTICES.md.
+- Stateless redaction/restoration in `crates/guardrails/src/redact.rs` — adapted from OpenGuardrails (Apache-2.0). See THIRD-PARTY-NOTICES.md.
 
 Commercial licensing: hi@niu.io
 https://github.com/niu-io/niu/blob/main/LICENSING.md

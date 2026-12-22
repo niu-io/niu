@@ -16,7 +16,7 @@ pub fn inspect(
     body: &Value,
     rules: &[TextRule],
 ) -> Result<Value, InspectionError> {
-    crate::inference_schema::json_serialized_len_within(body, MAX_OUTPUT_BYTES)
+    crate::json_serialized_len_within(body, MAX_OUTPUT_BYTES)
         .map_err(|_| InspectionError::ResourceLimit)?;
     let object = body
         .as_object()
@@ -398,7 +398,7 @@ pub fn inspect(
     if matches!(protocol, Protocol::Responses) {
         inspect_response_metadata(&transformed, &mut Vec::new())?;
     }
-    crate::inference_schema::json_serialized_len_within(&transformed, MAX_OUTPUT_BYTES)
+    crate::json_serialized_len_within(&transformed, MAX_OUTPUT_BYTES)
         .map_err(|_| InspectionError::ResourceLimit)?;
     Ok(transformed)
 }
@@ -458,7 +458,7 @@ fn require_text(body: &Value, path: &str, paths: &mut Vec<String>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guardrails::input::Action;
+    use crate::input::Action;
     use serde_json::json;
 
     #[test]

@@ -2557,6 +2557,7 @@ dependencies = [
  "litellm-core",
  "md-5",
  "niu-execution",
+ "niu-guardrails",
  "niu-media",
  "niu-metered-cost",
  "niu-payments",
@@ -2584,6 +2585,20 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "niu-guardrails"
+version = "0.4.14"
+dependencies = [
+ "niu-media",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
  "url",
  "uuid",
 ]

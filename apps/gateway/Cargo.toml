@@ -27,6 +27,7 @@ ring = "0.17"
 regex = "=1.13.1"
 jsonschema = { version = "=0.58.5", default-features = false }
 niu-execution = { path = "../../crates/execution" }
+niu-guardrails = { path = "../../crates/guardrails" }
 niu-plugin-api = { path = "../../crates/plugin-api" }
 niu-plugin-sdk = { path = "../../crates/plugin-sdk" }
 niu-plugin-hello-echo = { path = "../../plugins/hello-echo" }

@@ -31,3 +31,7 @@ The components in `apps/dashboard/app/components/ui/` were selected from the off
 ## Dashboard activity charts
 
 The Chart primitive was installed from the official shadcn/ui registry using its CLI on 2026-10-07 and retains the shadcn/ui MIT license above. Charts use Recharts 3.8.0 (https://github.com/recharts/recharts, MIT). Recharts depends on victory-vendor 37.3.6 (https://github.com/FormidableLabs/victory), whose package declares MIT AND ISC and retains the individual vendored D3 license files. These are package dependencies, not copied source modules.
+
+## Gitleaks & OpenGuardrails guardrails patterns
+
+Selected secret-detection patterns (keyword pre-filters, capture groups, and entropy thresholds) in `crates/guardrails/src/secrets.rs` are adapted from [Gitleaks](https://github.com/gitleaks/gitleaks) v8.x (MIT License) and [OpenGuardrails](https://github.com/openguardrails/openguardrails) `guardrails/src/providers/secrets_rules.rs` (Apache License 2.0). Stateless redaction/restoration helpers in `crates/guardrails/src/redact.rs` are adapted from OpenGuardrails `guardrails/src/redact.rs` (Apache License 2.0). No OpenGuardrails runtime, SQLite store, Ngila model client, MCP gateway, Edge agent, or Sandbox code is embedded in Niu.

@@ -47,6 +47,10 @@ name = "niu-gateway"
 allow = ["AGPL-3.0-only"]
 
 [[licenses.exceptions]]
+name = "niu-guardrails"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
 name = "niu-media"
 allow = ["AGPL-3.0-only"]
 

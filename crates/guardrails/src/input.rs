@@ -270,7 +270,7 @@ pub(crate) fn inspect_paths_cow<'a>(
 
 /// Textual message subset only. Returns a transformed clone; failures never mutate input.
 /// Native cache metadata contains no inspectable text and is preserved verbatim.
-pub(crate) fn valid_message_cache_control(value: &serde_json::Value) -> bool {
+pub fn valid_message_cache_control(value: &serde_json::Value) -> bool {
     value.as_object().is_some_and(|object| {
         object
             .keys()
