@@ -594,8 +594,7 @@
 }
 .app-shell .main-panel > .page-content:not(:has(> .gateway-route-content:not([hidden]) > div:not([hidden]) > :is(.generations-layout, .generations-provider))) > .gateway-route-content {
   width: 100%;
-  max-width: 1120px;
-  margin-inline: auto;
+  max-width: none;
 }
 .app-shell .panel,
 .app-shell [data-slot="card"] {

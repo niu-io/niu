@@ -464,6 +464,9 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(surfaces).toContain('.dashboard-page-header:has(.dashboard-page-tabs:not(:empty)) .dashboard-page-tabs { order: 10; flex: 1 0 100%;');
     expect(shell).toContain('.page-content { width: 100%; max-width: none; flex: 1 0 auto; margin: 0; padding-block: 24px 72px; }');
     expect(foundation).not.toMatch(/\.page-content\s*\{[^}]*padding:/);
+    const modelsCss = readFileSync(resolve(process.cwd(), 'app/features/models/models.css'), 'utf8');
+    expect(surfaces).not.toMatch(/>\s*\.gateway-route-content\s*\{[^}]*max-width:\s*\d+/);
+    expect(modelsCss).not.toMatch(/\.public-models-main\s*>\s*\*\s*\{[^}]*max-width:\s*\d+/);
   });
 
   it('reveals the selected header tab after portal selection and strip resize without moving focus', () => {
