@@ -1,3 +1,5 @@
+pub mod cooldown;
+
 use std::{
     collections::HashMap,
     net::IpAddr,

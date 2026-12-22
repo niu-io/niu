@@ -71,6 +71,11 @@ fn trace_path(path: &str) -> &str {
 
 use tracing_subscriber::EnvFilter;
 
+/// Use mimalloc to reduce allocator lock contention across Tokio worker threads
+/// during high-concurrency SSE streaming (many small chunk buffers).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
