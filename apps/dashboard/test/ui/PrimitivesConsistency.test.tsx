@@ -621,10 +621,10 @@ describe('Shared UI primitives layout safeguards', () => {
 
     const accountBilling = readFileSync(join(appDir, 'features/billing/AccountBilling.tsx'), 'utf8');
     expect(accountBilling).toContain('!unlimited && BigInt(account.available_nanos) <= 0n');
-    expect(accountBilling).toContain('border-dashed border-border/70');
+    expect(accountBilling).not.toContain('border-dashed border-border/70');
 
     const topupFunding = readFileSync(join(appDir, 'features/billing/TopupFunding.tsx'), 'utf8');
-    expect(topupFunding).toContain('border-dashed border-border/70');
+    expect(topupFunding).not.toContain('border-dashed border-border/70');
     expect(topupFunding).toContain('data-testid="topup-unavailable-panel"');
 
     const operationsCss = readFileSync(resolve(process.cwd(), 'app/styles/operations.css'), 'utf8');
@@ -1428,7 +1428,7 @@ it('separates paused replacement prices from unrelated models and targets a sing
   expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias');
 });
 
-it('makes entity and primary-action rows clickable through the shared row navigation guard', () => {
+it('makes entity and primary-action rows clickable through the shared row navigation guard without title hover underlines', () => {
   const helper = readFileSync(resolve('app/lib/interactive-row.ts'), 'utf8');
   expect(helper).toContain('export function shouldIgnoreRowNavigation');
   for (const rel of [
@@ -1438,14 +1438,37 @@ it('makes entity and primary-action rows clickable through the shared row naviga
     'app/features/provider-business/ModelCosts.tsx',
     'app/features/provider-business/ModelDirectory.tsx',
     'app/features/provider-business/ProviderProcurementAgreements.tsx',
+    'app/features/activity/global-page.tsx',
+    'app/features/models/components/ModelTable.tsx',
   ]) {
     const src = readFileSync(resolve(rel), 'utf8');
     expect(src).toContain("from '@/lib/interactive-row'");
     expect(src).toContain('shouldIgnoreRowNavigation(event)');
-    expect(src).toContain('cursor-pointer');
+    expect(src).not.toContain('group-hover/row:underline');
+    if (rel !== 'app/features/models/components/ModelTable.tsx') {
+      expect(src).toContain('cursor-pointer');
+    }
   }
   const providerList = readFileSync(resolve('app/features/providers/ProviderList.tsx'), 'utf8');
   expect(providerList).toContain('grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3');
+  expect(providerList).not.toContain('font-medium text-foreground group-hover');
+  expect(providerList).not.toContain('font-medium text-foreground hover:underline');
   const directory = readFileSync(resolve('app/features/provider-business/ModelDirectory.tsx'), 'utf8');
   expect(directory).toContain('grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3');
+  const customers = readFileSync(resolve('app/features/customers/customer-directory.tsx'), 'utf8');
+  expect(customers).not.toContain('font-medium text-foreground hover:underline');
+  const activity = readFileSync(resolve('app/features/activity/global-page.tsx'), 'utf8');
+  expect(activity).not.toContain('className="font-medium hover:underline" aria-label=');
+  const modelTable = readFileSync(resolve('app/features/models/components/ModelTable.tsx'), 'utf8');
+  expect(modelTable).not.toContain('models-card-title text-foreground hover:underline');
+  const modelsCss = readFileSync(resolve('app/features/models/models.css'), 'utf8');
+  expect(modelsCss).not.toContain('.models-card-title:hover');
+  const card = readFileSync(resolve('app/components/ui/card.tsx'), 'utf8');
+  expect(card).toContain('border border-border/80 bg-card');
+  const surfacesCss = readFileSync(resolve('app/styles/surfaces.css'), 'utf8');
+  expect(surfacesCss).not.toContain('.app-shell [data-slot="card"]');
+  const alert = readFileSync(resolve('app/components/ui/alert.tsx'), 'utf8');
+  expect(alert).not.toContain('line-clamp-1');
+  const skeleton = readFileSync(resolve('app/components/ui/skeleton.tsx'), 'utf8');
+  expect(skeleton).toContain('bg-foreground/[0.08] dark:bg-foreground/[0.11]');
 });

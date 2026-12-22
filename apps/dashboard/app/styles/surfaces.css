@@ -596,20 +596,15 @@
   width: 100%;
   max-width: none;
 }
-.app-shell .panel,
-.app-shell [data-slot="card"] {
+.app-shell .panel {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
   border-color: color-mix(in srgb, var(--border) 72%, transparent);
 }
-.app-shell [data-slot="dialog-content"] [data-slot="card"] {
-  border-radius: var(--radius-panel);
-  background: var(--muted);
-}
 @media (max-width: 1080px) {
   .app-shell {
-    --context: 184px;
+    --context: 208px;
     --page-gutter: 24px;
   }
 }

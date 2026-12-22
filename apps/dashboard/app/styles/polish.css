@@ -1,5 +1,5 @@
 /* Developer payment mode must not imply that inference is free. */
-.mock-payment-warning { width: auto; margin: 16px clamp(16px, 3cqw, 32px) 0; border: 0; background: color-mix(in srgb, var(--warning) 9%, var(--card)); color: var(--foreground); }
+.mock-payment-warning { width: auto; margin: 16px var(--page-gutter) 0; padding-block: 0.45rem; border: 0; background: color-mix(in srgb, var(--warning) 9%, var(--card)); color: var(--foreground); }
 [data-slot="card-content"] .mock-payment-warning, [data-slot="dialog-content"] .mock-payment-warning { margin: 0; }
 .mock-payment-warning [data-slot="alert-description"] { color: var(--foreground); }
 
@@ -50,8 +50,6 @@
 
 .operator-activity-empty { padding-block: 12px; }
 
-/* The staging payment notice stays one line. The longer explanation opens on demand. */
-.mock-payment-warning { padding-block: 0.45rem; }
-.mock-payment-warning [data-slot="alert-title"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+/* Keep payment warnings legible and wrapping cleanly on narrow screens. */
+.mock-payment-warning [data-slot="alert-title"] { font-size: 13px; font-weight: 600; line-height: 1.4; }
 .billing-topups .mock-payment-warning { margin-inline: 0; }
-:is(.billing-topups, .billing-topup-dialog) .mock-payment-warning [data-slot="alert-title"] { white-space: normal; }

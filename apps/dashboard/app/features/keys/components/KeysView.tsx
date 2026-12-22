@@ -1,3 +1,4 @@
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { keyReference } from '../key-labels';
 import { formatLocalizedMessage, translateUI, readLocale as readUILocale, useLocale as useUILocale } from '@/shell/ui-locale';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -46,7 +47,7 @@ type KeyRequestNotice =
   | { kind: 'unconfirmed'; pending: PendingKeyMutation; error?: string }
   | { kind: 'committed'; pending: PendingKeyMutation; key: ProjectKey }
   | { kind: 'rejected'; error: string };
-const DEFAULT_KEY_TTL_SECONDS = 30 * 86400;
+const DEFAULT_KEY_TTL_SECONDS: number | null = null;
 const expiryOptions = [{ label: '7 days', seconds: 7 * 86400 }, { label: '30 days', seconds: 30 * 86400 }, { label: '90 days', seconds: 90 * 86400 }, { label: '1 year', seconds: 365 * 86400 }, { label: 'Never', seconds: null }];
 
 function baseUrl() {
@@ -547,10 +548,11 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
             : modelAliases.length > 1
               ? null
               : modelAliases[0] ?? uiT("No models", "无模型");
-          return <li key={key.id} className="key-row" aria-label={key.name}>
+          const detailHref = `${root}/keys/${encodeURIComponent(key.slug || key.id)}`;
+          return <li key={key.id} className="key-row cursor-pointer rounded-lg px-2 -mx-2 transition-colors hover:bg-muted/40" aria-label={key.name} onClick={event => { if (shouldIgnoreRowNavigation(event)) return; void navigate(detailHref); }}>
             <div className="key-row-main">
               <div className="key-row-identity">
-                <Link className="key-name-link" to={`${root}/keys/${encodeURIComponent(key.slug || key.id)}`} aria-label={(keyNameCounts.get(key.name) ?? 0) > 1 ? `${uiF("View key {0}", [key.name])}. ${uiT("Expires")}: ${key.expires_at_ms === null ? uiT("Never") : new Intl.DateTimeFormat(readUILocale(), {dateStyle: 'medium', timeStyle: 'medium'}).format(new Date(key.expires_at_ms))}. ${uiT("Last used")}: ${keyLastUsed(key)}${keyReference(key.slug) ? `. ${uiT("Reference", "引用")}: ${keyReference(key.slug)}` : ''}` : uiF("View key {0}", [key.name])}>
+                <Link className="key-name-link" to={detailHref} aria-label={(keyNameCounts.get(key.name) ?? 0) > 1 ? `${uiF("View key {0}", [key.name])}. ${uiT("Expires")}: ${key.expires_at_ms === null ? uiT("Never") : new Intl.DateTimeFormat(readUILocale(), {dateStyle: 'medium', timeStyle: 'medium'}).format(new Date(key.expires_at_ms))}. ${uiT("Last used")}: ${keyLastUsed(key)}${keyReference(key.slug) ? `. ${uiT("Reference", "引用")}: ${keyReference(key.slug)}` : ''}` : uiF("View key {0}", [key.name])}>
                   <KeyRound size={15} /><span>{key.name}</span>
                 </Link>
                 {(keyNameCounts.get(key.name) ?? 0) > 1 && <p className="key-row-note">{uiT("Expires")}: {key.expires_at_ms === null ? uiT("Never") : new Intl.DateTimeFormat(readUILocale(), {dateStyle: 'medium', timeStyle: 'medium'}).format(new Date(key.expires_at_ms))} · {uiT("Last used")}: {keyLastUsed(key)}{keyReference(key.slug) && <> · {uiT("Reference", "引用")}: {keyReference(key.slug)}</>}</p>}
@@ -561,7 +563,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
                 </div>}
               </div>
               <div className="key-row-status"><Badge variant={key.revoked || key.expired ? 'secondary' : 'outline'} className="lifecycle-badge" data-tone={key.revoked || key.expired ? 'inactive' : 'active'}><span className="status-dot" aria-hidden="true" />{uiT(keyStatus(key))}</Badge></div>
-              {showActions && <div className="key-row-actions">{!key.revoked && !key.expired && <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="ghost" aria-label={uiF("Actions for {0}", [key.name])} ref={element => {if (element) actionButtonRefs.current.set(key.id,element);else actionButtonRefs.current.delete(key.id);}}><EllipsisVertical /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" collisionPadding={12}><DropdownMenuItem onSelect={() => void copyKeySecret(key)}><Clipboard />{uiT("Copy key")}</DropdownMenuItem><DropdownMenuItem onSelect={() => void toggleRevealKey(key)}>{visibleSecretIds[key.id] ? <EyeOff /> : <Eye />}{visibleSecretIds[key.id] ? uiT("Hide API key") : uiT("Reveal API key")}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem asChild><Link to={`${root}/keys/${encodeURIComponent(key.slug || key.id)}`} state={{ editKey: true }}><Pencil />{uiT("Edit")}</Link></DropdownMenuItem><DropdownMenuItem onSelect={() => { dialogReturnFocus.current=actionButtonRefs.current.get(key.id) ?? null;setDialogError(''); setDialog({kind: 'rotate', key}); }}><RotateCw />{uiT("Rotate")}</DropdownMenuItem><DropdownMenuItem variant="destructive" onSelect={() => { dialogReturnFocus.current=actionButtonRefs.current.get(key.id) ?? null;setDialogError(''); setDialog({kind: 'revoke', key}); }}><Trash2 />{uiT("Revoke")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}</div>}
+              {showActions && <div className="key-row-actions">{!key.revoked && !key.expired && <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="ghost" aria-label={uiF("Actions for {0}", [key.name])} ref={element => {if (element) actionButtonRefs.current.set(key.id,element);else actionButtonRefs.current.delete(key.id);}}><EllipsisVertical /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" collisionPadding={12}><DropdownMenuItem asChild><Link to={detailHref} state={{ editKey: true }}><Pencil />{uiT("Edit")}</Link></DropdownMenuItem><DropdownMenuItem onSelect={() => { dialogReturnFocus.current=actionButtonRefs.current.get(key.id) ?? null;setDialogError(''); setDialog({kind: 'rotate', key}); }}><RotateCw />{uiT("Rotate")}</DropdownMenuItem><DropdownMenuItem variant="destructive" onSelect={() => { dialogReturnFocus.current=actionButtonRefs.current.get(key.id) ?? null;setDialogError(''); setDialog({kind: 'revoke', key}); }}><Trash2 />{uiT("Revoke")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}</div>}
             </div>
             <dl className="key-row-facts">
               <div className="key-fact key-fact-models"><dt>{uiT("Model access")}</dt><dd>{modelAccess ?? <Popover><PopoverTrigger asChild><Button type="button" variant="link" size="sm" className="key-access-trigger">{modelAliases.length} {uiT("models")}<ChevronDown size={13} aria-hidden="true" /></Button></PopoverTrigger><PopoverContent align="start" className="w-72 max-w-[calc(100vw-2rem)]"><p className="mb-2 text-xs font-medium text-muted-foreground">{uiT("Model access")}</p><ul className="key-access-list">{modelAliases.map(alias => <li key={alias}>{alias}</li>)}</ul></PopoverContent></Popover>}</dd></div>

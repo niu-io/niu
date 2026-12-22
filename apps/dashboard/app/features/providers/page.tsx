@@ -43,7 +43,7 @@ function providerTaskTitle(section: string | undefined, uiT: (en: string, zh?: s
   if (section === 'settings') return uiT('Settings','设置');
   if (section === 'usage' || section === 'consumption') return uiT('Usage & settlements', '用量与结算');
   if (section === 'settlements') return uiT('Settlements', '结算');
-  if (section === 'models' || section === 'offers') return uiT('Models & discounts', '模型与报价');
+  if (section === 'models' || section === 'offers') return uiT('Models and costs', '模型与成本');
   return uiT('Providers', '供应商');
 }
 

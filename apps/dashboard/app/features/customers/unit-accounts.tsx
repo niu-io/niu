@@ -768,7 +768,7 @@ export function CompanyBrandedUnitsDialog({
     : view === 'grant'
       ? uiF("Add promotional {0} to {1}. This is not a cash receipt.", [unitName, organizationName])
       : view === 'charge'
-        ? uiF("Return unused {0} from a settled request to {1}. This is not a cash refund and does not alter supplier payables.", [unitName, organizationName])
+        ? uiF("Return unused {0} from a settled request to {1}. This is not a cash refund and does not alter Provider payables.", [unitName, organizationName])
         : view === 'receipt'
           ? uiT("Record an external refund voucher for verification. Submitting a voucher does not confirm customer payout.")
           : view === 'unfreeze'

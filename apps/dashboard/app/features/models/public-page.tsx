@@ -172,7 +172,11 @@ export default function PublicModelsRoute() {
     const distinctOrgCount = new Set(workspaces.map(item => item.organization_id)).size;
     return (
       <Dialog open>
-        <DialogContent className="w-[calc(100vw-2rem)] sm:max-w-md">
+        <DialogContent
+          showCloseButton={false}
+          onEscapeKeyDown={event => event.preventDefault()}
+          className="w-[calc(100vw-2rem)] sm:max-w-md"
+        >
           <DialogHeader>
             <DialogTitle>{uiT('Choose paying workspace', '选择扣费工作空间')}</DialogTitle>
             <DialogDescription>
@@ -214,12 +218,17 @@ export default function PublicModelsRoute() {
               );
             })}
           </div>
+          <div className="flex justify-end border-t border-border/60 pt-3">
+            <Button type="button" variant="ghost" size="sm" onClick={() => navigate('/')}>
+              {uiT('Go back', '返回')}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     );
   }
 
-  if (!shouldLoadPublicCatalog || (models === null && error === null)) {
+  if (!shouldLoadPublicCatalog) {
     return <RouterPending />;
   }
 

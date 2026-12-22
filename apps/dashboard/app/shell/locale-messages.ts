@@ -5321,7 +5321,7 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Submit refund voucher": "提交退款凭证",
   "Unfreeze failed refund credits": "解冻失败退款额度",
   "Reverse a purchase": "冲回购买额度",
-  "Return unused {0} from a settled request to {1}. This is not a cash refund and does not alter supplier payables.": "将已结算请求中未使用的 {0} 退回至 {1}。此操作不涉及现金退款，也不改变供应商应付款。",
+  "Return unused {0} from a settled request to {1}. This is not a cash refund and does not alter Provider payables.": "将已结算请求中未使用的 {0} 退回至 {1}。此操作不涉及现金退款，也不改变供应商应付款。",
   "Record an external refund voucher for verification. Submitting a voucher does not confirm customer payout.": "登记外部退款凭证以待渠道核验。提交凭证不代表已确认向客户退款。",
   "Restore original purchase lot credits after a verified external refund failure. Failure evidence remains preserved.": "在外部退款经核实失败后，恢复原购买批次额度，失败证据将保留备查。",
   "Freeze and reverse unused purchased {0} for {1}. External payment channel refunds are tracked and verified separately.": "在平台冻结并冲回 {1} 未使用的购买 {0}。外部支付渠道退款将单独跟踪并核验。",

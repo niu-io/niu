@@ -239,13 +239,14 @@ function Administration({ token }: { token: string }) {
   const [businesses, setBusinesses] = useState<Business[]>(() => initialBusinesses ?? []);
   const [search, setSearch] = useSearchParams();
   const selected = routeProviderId ?? search.get('provider') ?? search.get('supplier') ?? '';
+  const isProviderUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selected);
 
   const period =
     section === 'usage' && ['7', '30'].includes(search.get('days') ?? '') ? Number(search.get('days')) : 90;
   const usageOnly = section === 'usage' || section === 'settlements';
-  const adminPath = `/api/v1/admin/providers/${selected}/administration?days=${period}${usageOnly ? '&usage_only=true' : ''}`;
+  const adminPath = isProviderUuid ? `/api/v1/admin/providers/${selected}/administration?days=${period}${usageOnly ? '&usage_only=true' : ''}` : '';
   const initialAdminData =
-    selected && token
+    isProviderUuid && token
       ? (peekCachedGet<{ data: AdminData }>(
           token,
           adminPath,
@@ -461,7 +462,7 @@ function Administration({ token }: { token: string }) {
     return () => controller.abort();
   }, [token, revision]);
   useEffect(() => {
-    if (!selected) return;
+    if (!isProviderUuid) return;
 
     const controller = new AbortController();
     const force = lastAdminRevision.current !== revision;
@@ -1287,7 +1288,7 @@ function Administration({ token }: { token: string }) {
               </div>
             </div>
           )}
-          {!internal && section === 'settlements' && selected && (
+          {!internal && section === 'settlements' && isProviderUuid && (
             <ProviderPayableBreakdowns
               token={token}
               providerId={selected}

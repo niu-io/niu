@@ -87,7 +87,7 @@ export function MetricStripSkeleton({
     >
       {label && <span className="sr-only">{label}</span>}
       {Array.from({ length: count }, (_, idx) => (
-        <div key={idx} className="panel space-y-2.5 p-4">
+        <div key={idx} className="space-y-2.5 rounded-xl bg-muted/45 p-4">
           <Skeleton className="h-3.5 w-24" />
           <Skeleton className="h-7 w-32" />
           <Skeleton className="h-3 w-40 max-w-full" />
@@ -111,11 +111,11 @@ export function ChartPanelSkeleton({
     <div
       role={label ? 'status' : undefined}
       aria-busy={label ? 'true' : undefined}
-      className={cn('grid w-full gap-4', compact ? 'lg:grid-cols-2' : 'lg:grid-cols-2', className)}
+      className={cn('grid w-full gap-4 lg:grid-cols-2', className)}
     >
       {label && <span className="sr-only">{label}</span>}
       {[0, 1].map(panelIdx => (
-        <div key={panelIdx} className="panel space-y-4 p-5">
+        <div key={panelIdx} className="space-y-4 rounded-xl bg-muted/45 p-5">
           <div className="space-y-1.5">
             <Skeleton className="h-4 w-36" />
             <Skeleton className="h-3 w-52 max-w-full" />
@@ -201,7 +201,7 @@ export function CardGridSkeleton({
       {label && <span className="sr-only">{label}</span>}
       <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,352px),1fr))]">
         {Array.from({ length: count }, (_, idx) => (
-          <div key={idx} className="rounded-[14px] bg-card p-4 space-y-3">
+          <div key={idx} className="space-y-3 rounded-xl border border-border/50 bg-muted/45 p-4">
             <div className="flex items-start gap-3">
               <Skeleton className="size-10 shrink-0 rounded-xl" />
               <div className="min-w-0 flex-1 space-y-2">

@@ -1,7 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams, type LoaderFunctionArgs } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
+import { Link, useNavigate, useParams, useSearchParams, type LoaderFunctionArgs } from 'react-router';
 import {
   NiuAdminClient,
   type EventDelivery,
@@ -117,7 +118,7 @@ export default function EventSubscriptionsPage() {
           />
         ) : (
           <p role="status">
-            {uiT('Choose a workspace to review its model management.')}
+            {uiT('Choose a workspace to view event subscriptions.', '请选择一个工作空间以查看事件订阅。')}
           </p>
         )
       }
@@ -154,6 +155,7 @@ function EventSubscriptionsView({
   routeWorkspace: string;
   slug?: string;
 }) {
+  const navigate = useNavigate();
   const { t } = useLocale();
   const { t: uiT, format: uiF } = useUILocale();
   const client = useMemo(
@@ -325,22 +327,26 @@ function EventSubscriptionsView({
               {rows.map((row) => (
                 <TableRow
                   key={row.slug}
-                  className="block py-3 sm:table-row sm:py-0"
+                  className="block cursor-pointer border-b py-3 sm:table-row sm:border-b-0 sm:py-0"
+                  onClick={event => {
+                    if (shouldIgnoreRowNavigation(event)) return;
+                    void navigate(`${base}/${encodeURIComponent(row.slug)}`);
+                  }}
                 >
-                  <TableCell className="block sm:table-cell">
+                  <TableCell className="block border-t-0 sm:table-cell sm:border-t">
                     <Link
-                      className="font-medium underline-offset-4 hover:underline"
+                      className="font-medium"
                       to={`${base}/${encodeURIComponent(row.slug)}`}
                     >
                       {safeText(row.name)}
                     </Link>
                   </TableCell>
-                  <TableCell className="block whitespace-normal sm:table-cell">
+                  <TableCell className="block border-t-0 whitespace-normal sm:table-cell sm:border-t">
                     <Badge variant={row.enabled ? 'secondary' : 'outline'}>
                       {row.enabled ? uiT('Enabled') : uiT('Disabled')}
                     </Badge>
                   </TableCell>
-                  <TableCell className="block whitespace-normal break-words sm:table-cell">
+                  <TableCell className="block border-t-0 whitespace-normal break-words sm:table-cell sm:border-t">
                     {row.event_types
                       .map((value) => uiT(eventLabel(value)))
                       .join(', ')}

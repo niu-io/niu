@@ -4,6 +4,7 @@ import { IconAlertTriangle, IconKey, IconSparkles, IconTopologyStar as Network }
 import { Link, useNavigate, useParams, type LoaderFunctionArgs } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import PageHeader from '@/components/PageHeader';
 import ConnectPrompt from '@/components/ConnectPrompt';
 import GatewayActivity from '@/features/executions/components/GatewayActivity';
@@ -235,18 +236,20 @@ export default function OverviewRoute() {
                 ? t('Catalog models (funding needed)', '目录模型（待入账后可调用）')
                 : t('Available models', '可用模型')}
             </p>
-            <p className="mt-1 text-lg font-semibold tabular-nums" aria-busy={catalogPending || undefined}>
-              {catalogPending ? '—' : models.length}
-            </p>
+            {catalogPending ? (
+              <Skeleton className="mt-1 h-7 w-10" />
+            ) : (
+              <p className="mt-1 text-lg font-semibold tabular-nums">{models.length}</p>
+            )}
           </div>
-          <span className="text-xs text-muted-foreground">{t('Browse', '查看')} →</span>
+          <span className="text-xs text-muted-foreground">{t('Browse', '查看')}</span>
         </Link>
         <Link to={`${workspaceRoot}/keys`} className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-4 py-3.5 transition-colors hover:bg-muted/80">
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">{t('Active API keys', '有效 API 密钥')}</p>
             <p className="mt-1 text-lg font-semibold tabular-nums">{workspace.active_key_count ?? 0}</p>
           </div>
-          <span className="text-xs text-muted-foreground">{t('Manage', '管理')} →</span>
+          <span className="text-xs text-muted-foreground">{t('Manage', '管理')}</span>
         </Link>
         <Link to={`${workspaceRoot}/billing`} className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-4 py-3.5 transition-colors hover:bg-muted/80" data-testid="overview-balance-tile">
           <div className="min-w-0">
@@ -266,7 +269,7 @@ export default function OverviewRoute() {
             )}
             {balanceMetaLine && (
               <p
-                className={`mt-0.5 truncate text-[11px] tabular-nums ${
+                className={`mt-0.5 truncate text-xs tabular-nums ${
                   creditsSelection.currencyMismatch ? 'text-destructive' : 'text-muted-foreground'
                 }`}
                 title={balanceMetaLine}
@@ -275,7 +278,7 @@ export default function OverviewRoute() {
               </p>
             )}
           </div>
-          <span className="shrink-0 text-xs text-muted-foreground">{t('Open', '查看')} →</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{t('Open', '查看')}</span>
         </Link>
       </section>
     )}

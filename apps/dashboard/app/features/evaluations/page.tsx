@@ -1,8 +1,8 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams, type LoaderFunctionArgs } from 'react-router';
-import {
-  IconChecklist,
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
+import { IconChecklist,
   IconChevronDown,
   IconEdit,
   IconPlus,
@@ -503,10 +503,10 @@ function EvaluationsView({
                 </TableHeader>
                 <TableBody>
                   {rows.map((row) => (
-                    <TableRow key={row.slug}>
+                    <TableRow key={row.slug} className="cursor-pointer" onClick={event => { if (shouldIgnoreRowNavigation(event)) return; void navigate(`${base}/${encodeURIComponent(row.slug)}`); }}>
                       <TableCell>
                         <Link
-                          className="font-medium underline-offset-4 hover:underline"
+                          className="font-medium"
                           to={`${base}/${encodeURIComponent(row.slug)}`}
                         >
                           {safeText(row.name)}
@@ -617,7 +617,7 @@ function EvaluationsView({
               </Table>
             ) : (
               <>
-                <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><IconChevronDown size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT('No evaluation runs yet')}</EmptyTitle><EmptyDescription>
+                <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><IconChecklist size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT('No evaluation runs yet')}</EmptyTitle><EmptyDescription>
                       {uiT(
                         'No evaluation runs yet. Ask your agent to run an evaluation within your intended test budget and server spending limits.',
                       )}

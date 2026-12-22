@@ -4,7 +4,8 @@ import { Link, useSearchParams, useLocation, useNavigate } from 'react-router';
 import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { IconLoader2, IconPlus, IconRefresh } from '@tabler/icons-react';
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
-import { TableSkeleton } from '@/components/PageSkeletons';
+import { Card } from '@/components/ui/card';
+import { CardGridSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { workspaceModelsHref } from '@/shell/workspace-route';
 import PageHeader from '@/components/PageHeader';
@@ -311,21 +312,30 @@ export default function ModelDirectory() {
               ? t(`${configured} configured sources · ${addable} available to add`, `已添加 ${configured} 条渠道 · 可添加 ${addable} 条渠道`)
               : t(`${addable} new models available`, `可添加 ${addable} 个新模型`)
             : t(
-              `${configuredNames.size} models · ${configured} sources`,
+              `${configuredNames.size} ${configuredNames.size === 1 ? 'model' : 'models'} · ${configured} ${configured === 1 ? 'source' : 'sources'}`,
               `${configuredNames.size} 个模型 · ${configured} 条渠道`,
             )}
         </div>
       )}
       {(loading || providerDirectoryLoading) && !data.length && (
-        <TableSkeleton
-          columns={3}
-          rows={5}
-          label={discover
-            ? t('Finding new models…', '正在查询已接入供应商的新模型…')
-            : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')}
-        />
+        compare ? (
+          <TableSkeleton
+            columns={3}
+            rows={5}
+            label={discover
+              ? t('Finding new models…', '正在查询已接入供应商的新模型…')
+              : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')}
+          />
+        ) : (
+          <CardGridSkeleton
+            count={6}
+            label={discover
+              ? t('Finding new models…', '正在查询已接入供应商的新模型…')
+              : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')}
+          />
+        )
       )}
-      {!loading && !discover && configured > 0 && (
+      {!loading && !discover && (configured > 3 || filter !== 'all') && (
         <div className="flex flex-wrap gap-1">
           {(['all', 'ready', 'review', 'paused'] as const)
             .filter((which) => which === 'all' || counts(which) > 0 || filter === which)
@@ -460,27 +470,12 @@ export default function ModelDirectory() {
           const rowState = model ? undefined : {
             comparison: { query: q, id, key, slug: providerDirectory?.find(p => p.id === provider?.id)?.slug },
           };
-          return (
-            <article
-              key={JSON.stringify([c.id, model?.alias, id])}
-              onClick={
-                rowHref
-                  ? (event) => {
-                      if (shouldIgnoreRowNavigation(event)) return;
-                      void navigate(rowHref, { state: rowState });
-                    }
-                  : undefined
-              }
-              className={
-                compare
-                  ? `group/row grid min-w-0 items-center gap-3 rounded-md px-2 -mx-2 py-4 transition-colors md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_13rem]${rowHref ? ' cursor-pointer hover:bg-muted/40' : ''}`
-                  : `group/row flex min-w-0 flex-col gap-3 rounded-xl border border-border/75 bg-card p-4 transition-colors${rowHref ? ' cursor-pointer hover:border-foreground/20 hover:bg-muted/35' : ''}`
-              }
-            >
+          const rowCardContent = (
+            <>
               <div className={compare ? 'min-w-0 flex-1 basis-64 space-y-1' : 'min-w-0 space-y-1'}>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   {/:batch$/i.test(id) && <Badge variant="secondary">{t('Batch processing','批处理')}</Badge>}
-                  <h2 className={`break-words text-sm font-semibold${rowHref ? ' group-hover/row:underline underline-offset-4' : ''}`}>{display || name}</h2>
+                  <h2 className="break-words text-sm font-semibold">{display || name}</h2>
                   {model && <Badge variant="secondary" className="font-normal">
                     {item.imported ? t('Imported · review cost', '已导入，待核价') : paused
                         ? t('Disabled', '已停用')
@@ -519,7 +514,7 @@ export default function ModelDirectory() {
                   <ChannelQuote model={item.candidate} price={item.advertised} />
                 </div>
               )}
-              <div className={compare ? 'flex flex-wrap items-center gap-2 md:justify-end' : 'mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border/50 pt-3'}>
+              <div className={compare ? 'flex flex-wrap items-center gap-2 md:justify-end' : 'mt-auto flex flex-wrap items-center justify-end gap-2 pt-1'}>
               {model && group(item) === 'ready' && (
                 <Button asChild size="sm" variant="ghost">
                   <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(name)}`}>
@@ -545,7 +540,31 @@ export default function ModelDirectory() {
                 </Button>
               )}
               </div>
+            </>
+          );
+          const rowKey = JSON.stringify([c.id, model?.alias, id]);
+          const handleRowClick = rowHref
+            ? (event: React.MouseEvent<HTMLElement>) => {
+                if (shouldIgnoreRowNavigation(event)) return;
+                void navigate(rowHref, { state: rowState });
+              }
+            : undefined;
+          return compare ? (
+            <article
+              key={rowKey}
+              onClick={handleRowClick}
+              className={`grid min-w-0 items-center gap-3 rounded-md px-2 -mx-2 py-4 transition-colors md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_13rem]${rowHref ? ' cursor-pointer hover:bg-muted/40' : ''}`}
+            >
+              {rowCardContent}
             </article>
+          ) : (
+            <Card
+              key={rowKey}
+              onClick={handleRowClick}
+              className={`min-w-0 flex-col gap-3 p-4 transition-[border-color,box-shadow]${rowHref ? ' cursor-pointer hover:border-foreground/25 hover:shadow-sm' : ''}`}
+            >
+              {rowCardContent}
+            </Card>
           );
         })}
       </div>

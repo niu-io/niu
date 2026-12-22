@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { IconActivity, IconChevronDown, IconRefresh } from '@tabler/icons-react';
 import PageHeader from '@/components/PageHeader';
 import { MetricStripSkeleton, TableSkeleton } from '@/components/PageSkeletons';
@@ -655,7 +656,15 @@ export default function AdminRequestsPage({ token }: { token: string }) {
                         ? money(row.provider_cost_nanos, row.provider_cost_currency)
                         : '—';
                       return (
-                        <TableRow key={row.reference}>
+                        <TableRow
+                          key={row.reference}
+                          className="cursor-pointer"
+                          onClick={event => {
+                            if (shouldIgnoreRowNavigation(event)) return;
+                            openerRef.current = event.currentTarget.querySelector('button');
+                            updateFilter({ ref: row.reference });
+                          }}
+                        >
                           <TableCell className="font-mono text-xs">{row.reference}</TableCell>
                           <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                             {formatLocalTimestamp(row.created_at, locale)}
@@ -876,7 +885,7 @@ export default function AdminRequestsPage({ token }: { token: string }) {
                               att.prompt_tokens != null ? att.prompt_tokens.toLocaleString(locale) : '—',
                               att.completion_tokens != null ? att.completion_tokens.toLocaleString(locale) : '—',
                             ])}
-                            {att.cached_prompt_tokens != null
+                            {att.cached_prompt_tokens != null && att.cached_prompt_tokens > 0
                               ? ` (${uiF('{0} cached', [att.cached_prompt_tokens.toLocaleString(locale)])})`
                               : ''}
                           </span>

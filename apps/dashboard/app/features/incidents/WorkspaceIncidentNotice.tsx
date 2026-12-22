@@ -82,8 +82,8 @@ export default function WorkspaceIncidentNotice({ token, workspaceId, workspaceS
           if (!affected.length) return null;
           const visible = expanded ? affected : affected.slice(0, 3);
           return <div key={String(ownerFunded)}>
-            <div className="break-words">{ownerFunded ? t('Affected models:', '受影响的模型：') : t('Platform supply:', '平台供应：')}{' '}
-              <span className={expanded ? "mt-1 grid max-h-48 grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr)) gap-x-3 gap-y-1 overflow-y-auto" : undefined}>{visible.map((item, index) => <span key={item.model}>{!expanded && index > 0 && ', '}
+            <div className="break-words">{ownerFunded ? t('Affected models:', '受影响的模型：') : t('Affected platform models:', '受影响的模型：')}{' '}
+              <span className={expanded ? "mt-1 grid max-h-48 grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-x-3 gap-y-1 overflow-y-auto" : undefined}>{visible.map((item, index) => <span key={item.model}>{!expanded && index > 0 && ', '}
                 <Link className="underline" title={item.model} to={`/workspaces/${encodeURIComponent(workspaceSlug)}/executions?modelAlias=${encodeURIComponent(item.model)}`}>{expanded ? item.model : catalogTitle(item.model)}</Link>
               </span>)}</span>{visible.length < affected.length && '…'}
             </div>

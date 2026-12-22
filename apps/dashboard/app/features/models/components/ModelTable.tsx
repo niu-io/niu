@@ -17,6 +17,7 @@ import remarkGfm from 'remark-gfm';
 import { SidebarProvider, Sidebar, SidebarHeader, SidebarContent, SidebarGroup, SidebarGroupContent, useSidebar } from '@/components/ui/sidebar';
 import ProviderLogo from '@/components/ProviderLogo';
 import { modelIdentity, modelProviderName, catalogTitle, disambiguatedCatalogTitle } from '@/lib/providers';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -173,17 +174,18 @@ function readinessIssues(model: Model): string[] {
   return Array.isArray(model.readiness_issues) ? model.readiness_issues : [];
 }
 
-function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => string): string {
+function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => string, isPlatformAdmin = false): string {
   const issues = readinessIssues(model);
-  if (issues.includes('live_verification_required')) return uiT("Awaiting live verification", "等待实际调用验证");
-  if (issues.includes('upstream_unavailable')) return uiT("Upstream unavailable", "上游不可用");
-  if (issues.includes('pricing_currency_mismatch')) return uiT("Currency mismatch", "币种不一致");
-  if (issues.includes('credential_cooling_down')) return uiT("Credential cooling down", "凭证冷却中");
-  if (issues.includes('upstream_rate_limited')) return uiT("Rate limited (429)", "上游限流 (429)");
-  if (issues.includes('upstream_region_unavailable')) return uiT("Region unavailable (403/451)", "上游区域受限");
-  if (issues.includes('upstream_model_not_found')) return uiT("Upstream not found (404)", "上游模型不存在");
-  if (issues.includes('upstream_refused')) return uiT("Upstream refused (403)", "上游拒绝调用");
-  if (issues.includes('zero_price_on_paid_route')) return uiT("Selling price is $0 on paid route", "付费路由售价为 0");
+  if (issues.includes('live_verification_required')) return isPlatformAdmin ? uiT("Awaiting live verification", "等待实际调用验证") : uiT("Temporarily unavailable", "暂不可用");
+  if (issues.includes('upstream_unavailable')) return isPlatformAdmin ? uiT("Upstream unavailable", "上游不可用") : uiT("Temporarily unavailable", "暂不可用");
+  if (issues.includes('pricing_currency_mismatch')) return isPlatformAdmin ? uiT("Currency mismatch", "币种不一致") : uiT("Temporarily unavailable", "暂不可用");
+  if (issues.includes('credential_cooling_down')) return isPlatformAdmin ? uiT("Credential cooling down", "凭证冷却中") : uiT("Temporarily unavailable", "暂不可用");
+  if (issues.includes('upstream_rate_limited')) return isPlatformAdmin ? uiT("Rate limited (429)", "上游限流 (429)") : uiT("Temporarily rate limited", "暂时限流");
+  if (issues.includes('upstream_region_unavailable')) return isPlatformAdmin ? uiT("Region unavailable (403/451)", "上游区域受限") : uiT("Unavailable in region", "当前区域不可用");
+  if (issues.includes('upstream_model_not_found')) return isPlatformAdmin ? uiT("Upstream not found (404)", "上游模型不存在") : uiT("Temporarily unavailable", "暂不可用");
+  if (issues.includes('upstream_refused')) return isPlatformAdmin ? uiT("Upstream refused (403)", "上游拒绝调用") : uiT("Temporarily unavailable", "暂不可用");
+  if (issues.includes('zero_price_on_paid_route')) return isPlatformAdmin ? uiT("Selling price is $0 on paid route", "付费路由售价为 0") : uiT("Pricing under review", "定价审核中");
+  if (!isPlatformAdmin) return uiT("Temporarily unavailable", "暂不可用");
   const missingProcurement = issues.includes('procurement_pricing_missing');
   const missingSelling = issues.includes('selling_price_missing');
   if (missingProcurement && missingSelling) return uiT("Purchase rate & selling price missing");
@@ -229,17 +231,17 @@ function readinessDetailText(model: Model, isPlatformAdmin: boolean, uiT: (en: s
   if (missingProcurement && missingSelling) {
     return isPlatformAdmin
       ? uiT("This commercial model cannot be invoked yet. Configure the Provider purchase rate and publish a customer selling price before customers can send requests.")
-      : uiT("This commercial model cannot be invoked yet because its purchase rate and customer selling price have not been published. Contact your platform administrator.");
+      : uiT("This model is not currently available for API calls.", "该模型当前暂不可调用。");
   }
   if (missingSelling) {
     return isPlatformAdmin
       ? uiT("This commercial model cannot be invoked yet. Publish a customer selling price in Pricing before customers can send requests.")
-      : uiT("This commercial model cannot be invoked yet because its customer selling price has not been published. Contact your platform administrator.");
+      : uiT("This model is not currently available for API calls.", "该模型当前暂不可调用。");
   }
   if (missingProcurement) {
     return isPlatformAdmin
       ? uiT("This commercial model cannot be invoked yet. Configure an active Provider purchase rate before customers can send requests.")
-      : uiT("This commercial model cannot be invoked yet because its Provider purchase rate is not configured. Contact your platform administrator.");
+      : uiT("This model is not currently available for API calls.", "该模型当前暂不可调用。");
   }
   return isPlatformAdmin
     ? uiT("This commercial model cannot be invoked yet. Complete its Provider and customer pricing setup before sending requests.")
@@ -587,12 +589,12 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             const missingProcurement = issues.includes('procurement_pricing_missing');
             const missingSelling = issues.includes('selling_price_missing');
             const detailHref = `${catalogPath}/${model.id.split('/').map(encodeURIComponent).join('/')}${catalogSearch}`;
-            return <article key={model.id} className="models-card">
+            return <article key={model.id} className="models-card" onClick={event => { if (shouldIgnoreRowNavigation(event)) return; void navigate(detailHref); }}>
               <div className="models-card-header">
                 <ProviderLogo provider={modelIdentity(model)} size="default" />
                 <div className="models-card-identity">
                   <div className="models-card-title-row">
-                    <Link className="models-card-title text-foreground hover:underline" title={cardTitle} to={detailHref}>{cardTitle}</Link>
+                    <Link className="models-card-title text-foreground" title={cardTitle} to={detailHref}>{cardTitle}</Link>
 
                   </div>
                   {tags.length > 0 ? (
@@ -615,8 +617,8 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
 
               <div className="models-card-footer">
                 <div className="models-card-rates">
-                  {uncallable ? <span className="text-muted-foreground">{readinessBadgeText(model, uiT)}</span> : model.billing_source === 'own_api_key' ? <span>{uiT("No Niu charge")}</span> : price?.context_tiers?.length && !free ? <Link className="underline underline-offset-2" to={detailHref}>{uiT('Context tiers')}</Link> : free ? <span>{uiT("Free")}</span> : price?.prompt_rate != null && price.completion_rate != null ? <><span>{'unit_name' in price ? formatExactUnitAtoms(price.prompt_rate, price.unit_name, price.display_precision) : money(price.prompt_rate, price.currency)}{uiT("/M input tokens")}</span><span>{'unit_name' in price ? formatExactUnitAtoms(price.completion_rate, price.unit_name, price.display_precision) : money(price.completion_rate, price.currency)}{uiT("/M output tokens")}</span></> : null}
-                  {!uncallable && model.billing_source !== 'own_api_key' && !!media?.length && <Link className="underline underline-offset-2" to={detailHref}>{media.length === 1 ? <MediaUnitRate tariff={media[0]} /> : uiT("Media rates")}</Link>}
+                  {uncallable ? <span className="text-muted-foreground">{readinessBadgeText(model, uiT, isPlatformAdmin)}</span> : model.billing_source === 'own_api_key' ? <span>{uiT("No Niu charge")}</span> : price?.context_tiers?.length && !free ? <span>{uiT('Context tiers')}</span> : free ? <span>{uiT("Free")}</span> : price?.prompt_rate != null && price.completion_rate != null ? <><span>{'unit_name' in price ? formatExactUnitAtoms(price.prompt_rate, price.unit_name, price.display_precision) : money(price.prompt_rate, price.currency)}{uiT("/M input tokens")}</span><span>{'unit_name' in price ? formatExactUnitAtoms(price.completion_rate, price.unit_name, price.display_precision) : money(price.completion_rate, price.currency)}{uiT("/M output tokens")}</span></> : null}
+                  {!uncallable && model.billing_source !== 'own_api_key' && !!media?.length && <span>{media.length === 1 ? <MediaUnitRate tariff={media[0]} /> : uiT("Media rates")}</span>}
                   {!uncallable && model.billing_source !== 'own_api_key' && requestCharges(price).map(charge => <span key={charge.label}>{uiT(charge.label)} · {charge.amount}</span>)}
                   {contextText && <span>{contextText}</span>}
                   {maxOutputText && <span>{maxOutputText}</span>}

@@ -1299,7 +1299,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           return (
             <li
               key={connection.id}
-              className={`group/row space-y-3 rounded-md px-2 -mx-2 py-4 transition-colors${keyRowInteractive ? ' cursor-pointer hover:bg-muted/40' : ''}`}
+              className={`space-y-3 rounded-md px-2 -mx-2 py-4 transition-colors${keyRowInteractive ? ' cursor-pointer hover:bg-muted/40' : ''}`}
               onClick={
                 keyRowInteractive
                   ? event => {
@@ -1316,7 +1316,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   </span>
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className={`text-sm font-semibold text-foreground break-words${keyRowInteractive ? ' group-hover/row:underline underline-offset-4' : ''}`}>{connection.name}</h2>
+                      <h2 className="text-sm font-semibold text-foreground break-words">{connection.name}</h2>
                       <Badge variant={statusBadgeVariant} className={statusBadgeClass}>
                         {statusBadgeLabel}
                       </Badge>
@@ -2020,7 +2020,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
     {/* Candidate-before-cutover Replace API key modal */}
     <Dialog open={editMode === 'rotate' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
+      <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
         {activeConnection && (() => {
           const lostModels = Array.isArray(rotateJob?.coverage_diff?.lost_models)
             ? (rotateJob.coverage_diff.lost_models as string[])

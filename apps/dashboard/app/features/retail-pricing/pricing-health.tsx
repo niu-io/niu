@@ -275,7 +275,7 @@ function UnifiedTextComparison({
                     {formatSourceLabel(src, t('Pending source', '待核价来源'))}
                   </TableCell>
                 )}
-                <TableCell colSpan={showSourceColumn ? 4 : 4}>
+                <TableCell colSpan={showSourceColumn ? 5 : 4}>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <Badge variant="outline">
                       {src.pricing_wait_status === 'awaiting_official_reference'

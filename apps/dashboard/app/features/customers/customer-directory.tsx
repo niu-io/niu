@@ -694,7 +694,7 @@ export function Customers({
                     >
                       <TableCell className="whitespace-normal sm:min-w-44">
                         <div className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
-                          <Link className="font-medium text-foreground hover:underline underline-offset-4" to={detailHref} state={directoryState}>
+                          <Link className="font-medium text-foreground" to={detailHref} state={directoryState}>
                             {companyLabel(company)}
                           </Link>
                           <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal text-muted-foreground">

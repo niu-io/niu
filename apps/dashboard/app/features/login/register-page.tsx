@@ -308,8 +308,8 @@ export default function RegisterRoute() {
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="ghost" size="sm" aria-label={uiT('Language')}>
                 <IconLanguage size={16} aria-hidden="true" />
-                <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
-                <IconChevronDown size={14} className="max-[380px]:hidden" aria-hidden="true" />
+                <span className="max-sm:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+                <IconChevronDown size={14} className="max-sm:hidden" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -324,7 +324,7 @@ export default function RegisterRoute() {
       </header>
       <div className="dashboard-login-stage">
         <section
-          className="dashboard-login-card sm:w-[400px]"
+          className="dashboard-login-card"
           aria-label={
             !checking && !configFailed && !registrationEnabled
               ? t('Registration closed', '自助注册已关闭')

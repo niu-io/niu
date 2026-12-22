@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -32,6 +32,8 @@ function ConnectionNotice({ token }: { token: string }) {
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(() => cached?.checkedAtMs ?? null);
   const [error, setError] = useState(false);
   const [checked, setChecked] = useState(() => cached !== undefined);
+  const stateRef = useRef({ active, activeModels, lastCheckedAt });
+  stateRef.current = { active, activeModels, lastCheckedAt };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -82,7 +84,12 @@ function ConnectionNotice({ token }: { token: string }) {
           setError(true);
           window.dispatchEvent(
             new CustomEvent('niu:incidents-updated', {
-              detail: { active, activeModels, checkedAtMs: lastCheckedAt, error: true },
+              detail: {
+                active: stateRef.current.active,
+                activeModels: stateRef.current.activeModels,
+                checkedAtMs: stateRef.current.lastCheckedAt,
+                error: true,
+              },
             }),
           );
           // Retry automatically every 5s while monitoring is interrupted; also wake on online/focus/visible.

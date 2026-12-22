@@ -3,7 +3,8 @@ import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { Area, AreaChart, YAxis } from 'recharts';
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart';
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { IconBuildings, IconDotsVertical, IconPlus, IconSettings, IconList, IconKey, IconUsers } from '@tabler/icons-react';
 import type { DashboardContext } from '@/shell/dashboard-context';
 import { organizationDisplayName, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
@@ -17,6 +18,7 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 export default function WorkspaceDirectory({context}: {context: DashboardContext}) {
+  const navigate = useNavigate();
   const { t: uiT, format: uiF } = useUILocale();
   const { locale, isZh, t } = useLocale();
   const [creating, setCreating] = useState(false);
@@ -52,8 +54,8 @@ export default function WorkspaceDirectory({context}: {context: DashboardContext
           const name = workspaceDisplayName(workspace.name);
           const path = `/workspaces/${workspacePathSegment(workspace, context.workspaces)}`;
           const orgMeta = orgById.get(workspace.organization_id);
-          return <TableRow key={workspace.id}>
-            <TableCell className="whitespace-normal min-w-48"><Link to={path} className="font-medium hover:underline break-words">{name}</Link>{workspace.is_default && <Badge variant="secondary" className="ml-2">{t('Default', '默认')}</Badge>}
+          return <TableRow key={workspace.id} className="cursor-pointer" onClick={event => { if (shouldIgnoreRowNavigation(event)) return; void navigate(path); }}>
+            <TableCell className="whitespace-normal min-w-48"><Link to={path} className="font-medium break-words">{name}</Link>{workspace.is_default && <Badge variant="secondary" className="ml-2">{t('Default', '默认')}</Badge>}
               {showOrganization && <p className="mt-1 text-xs text-muted-foreground">{organizationDisplayName(workspace.organization_name, orgMeta?.account_kind)}</p>}
 
               {workspace.created_at_ms != null && <p className="mt-1 text-xs text-muted-foreground">{isZh ? `创建于 ${date(workspace.created_at_ms)}` : uiF("Created {0}", [date(workspace.created_at_ms)])}</p>}

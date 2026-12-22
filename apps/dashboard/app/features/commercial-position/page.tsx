@@ -148,7 +148,7 @@ function ReportRequests({ row, from, until, token, matched = false }: {
             attempt.usage_confidence !== 'provider_reported' && uiT("Provider usage", "上游用量"),
             attempt.charge_missing && uiT("Customer charge", "客户扣费"),
             attempt.revenue_source_missing && uiT("Revenue source", "收入来源"),
-            attempt.payable_missing && uiT("Supplier payable", "采购应付"),
+            attempt.payable_missing && uiT("Provider payable", "采购应付"),
           ].filter(Boolean) : [];
           return <li className="space-y-1 py-3" key={attempt.attempt}>
             {attempt.workspace_id ? <Button variant="link" size="sm" className="h-auto max-w-full justify-start break-all p-0" aria-expanded={expanded === attempt.attempt}

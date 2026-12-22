@@ -1273,7 +1273,7 @@ export default function ProviderProcurementAgreements({
                 return (
                   <TableRow
                     key={row.id}
-                    className={canMutate ? 'group/row cursor-pointer' : undefined}
+                    className={canMutate ? 'cursor-pointer' : undefined}
                     onClick={
                       canMutate
                         ? event => {
@@ -1285,7 +1285,7 @@ export default function ProviderProcurementAgreements({
                     }
                   >
                     <TableCell data-label={t('Account / Scope', '账户与范围')} className="align-top whitespace-normal">
-                      <p className={`font-medium text-foreground${canMutate ? ' group-hover/row:underline underline-offset-4' : ''}`}>{scopeLabel(row, connections, connectionsById, t, format)}</p>
+                      <p className="font-medium text-foreground">{scopeLabel(row, connections, connectionsById, t, format)}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {basisLabel(row.basis_kind, t)} · {row.currency}
                       </p>

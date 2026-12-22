@@ -323,9 +323,9 @@ export default function WorkspaceSpendingLimits({token, organization: _organizat
               <DialogTitle>
                 {uiF("{0} {1} spending limit", [editing.limit_nanos === null ? uiT("Add") : uiT("Edit"), editing.currency])}
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription id="workspace-spending-help">
                 {uiT("No periodic reset. A zero limit blocks new paid requests.")}
-              {" "}{uiT("Saving a spending limit retains audit history and prevents deleting this workspace, even without requests.")}</DialogDescription>
+              </DialogDescription>
             </DialogHeader>
             <form onSubmit={save} className="grid gap-4">
               <div className="space-y-2">

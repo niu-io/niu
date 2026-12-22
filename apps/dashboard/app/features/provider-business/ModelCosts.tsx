@@ -486,7 +486,7 @@ function EditCost({
         if (!v && !busy) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-xl max-h-[90dvh] overflow-y-auto">
+      <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{editing ? t('Adjust cost', '调整成本') : newQuote ? t('Confirm cost', '确认采购成本') : t('Enter cost', '填写成本')}</DialogTitle>
           <DialogDescription className="break-words">
@@ -1190,10 +1190,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready' | 'off'>(params.get('status') === 'review' ? 'review' : 'all');
   useEffect(() => {
-    if (!notice || recentAction) return;
+    if (!notice) return;
     const timer = window.setTimeout(() => setNotice(''), 5500);
     return () => window.clearTimeout(timer);
-  }, [notice, recentAction]);
+  }, [notice]);
   function reload() {
     resumedKey.current = null;
     setRevision((n) => n + 1);
@@ -1201,11 +1201,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   useEffect(() => {
     const controller = new AbortController();
     const cached = token ? peekQuery<{ keys: ProviderConnection[]; entries: { c: ProviderConnection; m: ProviderModel }[]; routes: Row[] }>(token, snapshotKey) : undefined;
-    if (cached && revision === 0 && !scopedKey && !isQueryInvalidated(token, snapshotKey) && isQueryFresh(token, snapshotKey, 20_000)) {
+    if (cached && revision === 0 && !isQueryInvalidated(token, snapshotKey) && isQueryFresh(token, snapshotKey, 20_000)) {
       setKeys(cached.keys);
       setEntries(cached.entries);
       setRows(cached.routes);
-      return () => controller.abort();
+      if (!scopedKey) return () => controller.abort();
     }
     const get = <T,>(suffix: string) =>
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
@@ -1393,7 +1393,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       setEdit(null);
       setVerify(null);
-      setRows(null);
       setNotice(text);
       setRevision((n) => n + 1);
     },
@@ -1679,10 +1678,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }),
   );
   const commonCurrency = visibleCurrencies.size === 1 ? [...visibleCurrencies][0] : '';
-  const showSearch = !exactAlias && ((inventoryRows?.length ?? 0) > 1 || Boolean(query));
-  const showFilters = !exactAlias && (inventoryRows?.length ?? 0) > 1;
+  const showSearch = !exactAlias && ((inventoryRows?.length ?? 0) > 3 || Boolean(query));
+  const showFilters = !exactAlias && ((inventoryRows?.length ?? 0) > 3 || view !== 'all');
   const scopedKeyLabel = focusKey && keys.find(c => c.identity?.short_label === focusKey)?.identity?.short_label;
-  const hasScopeChip = Boolean((focusKey && params.has('scope')) || filterToBatch);
+  const hasScopeChip = Boolean((focusKey && params.has('scope') && keys.length > 1) || filterToBatch || exactAlias);
 
   return (
     <section className="space-y-4">
@@ -1801,7 +1800,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               t('Selling (/ 1M tokens)', '标准售价（/ 百万）'),
               t('Actions', '操作'),
             ]}
-            columnClassNames={['px-0', 'px-0', 'px-0', 'px-0 text-right']}
+            columnClassNames={['pl-0 pr-3', 'px-3', 'px-3', 'pl-3 pr-2 text-right']}
             rows={5}
             label={job ? t('Checking the key and model prices…', '正在核查密钥与模型报价…') : t('Loading models…', '正在读取模型…')}
           />
@@ -2126,13 +2125,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         }
                       : undefined
                   }
-                  className={`group/row grid min-w-0 items-center gap-x-4 gap-y-2.5 rounded-md px-2 -mx-2 py-3.5 transition-colors lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_16rem] ${
+                  className={`grid min-w-0 items-center gap-x-4 gap-y-2.5 rounded-md px-2 -mx-2 py-3.5 transition-colors lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_16rem] ${
                     rowInteractive ? 'cursor-pointer hover:bg-muted/40' : ''
                   } ${isHighlighted ? 'bg-primary/6' : ''}`}
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <h3 className={`break-all text-sm font-semibold text-foreground${rowInteractive ? ' group-hover/row:underline underline-offset-4' : ''}`}>{displayName || m.upstream_model}</h3>
+                      <h3 className="break-all text-sm font-semibold text-foreground">{displayName || m.upstream_model}</h3>
                       <span
                         className={`inline-flex items-center gap-1 text-xs ${
                           m.callable_ready
@@ -2538,7 +2537,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       )}
       {health && (
         <Dialog open onOpenChange={(open) => { if (!open) setHealth(null); }}>
-          <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogContent>
             <DialogHeader>
               <DialogTitle>{t('Check model access', '检查模型访问权限')}</DialogTitle>
               <DialogDescription className="break-all">
@@ -2571,7 +2570,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             }
           }}
         >
-          <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogContent>
             <DialogHeader>
               <DialogTitle>{t('Enable this purchase price?', '启用此采购报价？')}</DialogTitle>
               <DialogDescription className="break-words">
@@ -2680,7 +2679,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             }
           }}
         >
-          <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogContent>
             <DialogHeader>
               <DialogTitle>
                 {verify.unpricedImport

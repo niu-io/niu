@@ -1,6 +1,7 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useParams, useSearchParams, type LoaderFunctionArgs } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
+import { Link, useNavigate, useParams, useSearchParams, type LoaderFunctionArgs } from 'react-router';
 import { pinyin } from 'pinyin-pro';
 import {
   IconChevronDown,
@@ -300,6 +301,7 @@ function RoutingView({
     [token],
   );
   const base = `/workspaces/${encodeURIComponent(routeWorkspace)}/routing`;
+  const navigate = useNavigate();
   const [query, setQuery] = useSearchParams();
   const after = query.get('after') ?? undefined;
   const revisionQuery = query.get('revision');
@@ -597,7 +599,7 @@ function RoutingView({
         deletePoolTarget.revision,
       );
       setDeletePoolTarget(null);
-      window.location.assign(base);
+      void navigate(base, { replace: true });
     } catch (reason) {
       setDeletePoolError(
         reason instanceof Error
@@ -1029,10 +1031,17 @@ function RoutingView({
               </TableHeader>
               <TableBody>
                 {rows.map((row) => (
-                  <TableRow key={row.slug}>
+                  <TableRow
+                    key={row.slug}
+                    className="cursor-pointer"
+                    onClick={event => {
+                      if (shouldIgnoreRowNavigation(event)) return;
+                      void navigate(`${base}/${encodeURIComponent(row.slug)}`);
+                    }}
+                  >
                     <TableCell className="whitespace-normal break-words sm:whitespace-nowrap">
                       <Link
-                        className="font-medium underline-offset-4 hover:underline"
+                        className="font-medium"
                         to={`${base}/${encodeURIComponent(row.slug)}`}
                       >
                         {safeText(row.name)}
@@ -1613,7 +1622,6 @@ function RoutingView({
                           </Label>
                           <Input
                             id={`pool-rule-name-${ruleIndex}`}
-                            required
                             disabled={savingPool}
                             value={rule.name ?? ''}
                             onChange={(event) =>
@@ -1682,9 +1690,9 @@ function RoutingView({
                             ['reasoning', 'Reasoning', '深度推理'],
                           ] as const
                         ).map(([condKey, condEn, condZh]) => (
-                          <label
+                          <Label
                             key={condKey}
-                            className="inline-flex items-center gap-1.5"
+                            className="inline-flex items-center gap-1.5 font-normal"
                           >
                             <Checkbox
                               checked={rule.conditions[condKey] === true}
@@ -1701,7 +1709,7 @@ function RoutingView({
                               }}
                             />
                             <span>{t(condEn, condZh)}</span>
-                          </label>
+                          </Label>
                         ))}
                       </div>
                     </div>

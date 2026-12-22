@@ -23,7 +23,8 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { IconDots as MoreHorizontal, IconPlus as Plus, IconChevronDown, IconServer2 } from '@tabler/icons-react';
 import { providerLogoPresets, providerLogoIsMonochrome } from './provider-logos';
-import { TableSkeleton } from '@/components/PageSkeletons';
+import { Card } from '@/components/ui/card';
+import { CardGridSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
 import { prefetchRouteIntent } from '@/shell/prefetch';
 import { cachedGet, type ProviderConnection, prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, type OnboardProviderCredentialResult, type ProviderAdapter } from './api';
@@ -369,7 +370,7 @@ export default function ProviderList() {
         )}
 
         {loading ? (
-          <TableSkeleton columns={3} rows={5} label={uiT('Loading Providers…')} />
+          <CardGridSkeleton count={6} label={uiT('Loading Providers…')} />
         ) : (
           <>
             {/* Connected providers section (only shown when at least one exists; zero empty box!) */}
@@ -396,14 +397,14 @@ export default function ProviderList() {
                       const blockedCount = provider.isolated_offers ?? 0;
                       const detailHref = '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
                       return (
-                        <li
-                          key={provider.id}
-                          className="group/row flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border border-border/75 bg-card p-4 transition-colors hover:border-foreground/20 hover:bg-muted/35"
-                          onClick={event => {
-                            if (shouldIgnoreRowNavigation(event)) return;
-                            void navigate(detailHref);
-                          }}
-                        >
+                        <li key={provider.id} className="flex min-w-0">
+                          <Card
+                            className="w-full min-w-0 cursor-pointer flex-col gap-3 p-4 transition-[border-color,box-shadow] hover:border-foreground/25 hover:shadow-sm"
+                            onClick={event => {
+                              if (shouldIgnoreRowNavigation(event)) return;
+                              void navigate(detailHref);
+                            }}
+                          >
                           <div className="flex min-w-0 items-start justify-between gap-2">
                             <div className="flex min-w-0 flex-1 items-center gap-3">
                               <ProviderMark
@@ -416,7 +417,7 @@ export default function ProviderList() {
                               />
                               <div className="min-w-0">
                                 <Link
-                                  className="block truncate font-medium text-foreground group-hover/row:underline underline-offset-4 hover:underline"
+                                  className="block truncate font-medium text-foreground"
                                   to={detailHref}
                                   onMouseEnter={warmProvider}
                                   onFocus={warmProvider}
@@ -494,7 +495,7 @@ export default function ProviderList() {
                                 : uiT(`Review ${waiting.length} key replacements`, `查看 ${waiting.length} 项待处理的换钥`)}
                             </Link>
                           )}
-                          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+                          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1">
                             {!availability.usable && (
                               <Badge variant={availability.isolated ? 'destructive' : 'outline'}>
                                 {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : uiT(availability.label)}
@@ -526,6 +527,7 @@ export default function ProviderList() {
                               )}
                             </Button>
                           </div>
+                          </Card>
                         </li>
                       );
                     })}
@@ -546,7 +548,7 @@ export default function ProviderList() {
                 </p>
               )}
               {presetsLoading ? (
-                <TableSkeleton columns={2} rows={5} label={uiT('Loading Providers…')} />
+                <CardGridSkeleton count={6} label={uiT('Loading Providers…')} />
               ) : availablePresets.length === 0 && presetQuery.trim() ? (
                 <Empty className="min-h-20 py-4">
                   <EmptyHeader>
@@ -559,19 +561,19 @@ export default function ProviderList() {
                   aria-label={uiT('Available Providers')}
                 >
                   {availablePresets.map(item => (
-                    <li
-                      key={item.id}
-                      className="group/row flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/75 bg-card p-4 transition-colors hover:border-foreground/20 hover:bg-muted/35"
-                      onClick={event => {
-                        if (shouldIgnoreRowNavigation(event)) return;
-                        dialogTrigger.current = event.currentTarget.querySelector('button');
-                        setPreset(item);
-                      }}
-                    >
+                    <li key={item.id} className="flex min-w-0">
+                      <Card
+                        className="w-full min-w-0 cursor-pointer flex-row items-center justify-between gap-3 p-4 transition-[border-color,box-shadow] hover:border-foreground/25 hover:shadow-sm"
+                        onClick={event => {
+                          if (shouldIgnoreRowNavigation(event)) return;
+                          dialogTrigger.current = event.currentTarget.querySelector('button');
+                          setPreset(item);
+                        }}
+                      >
                       <span className="flex min-w-0 items-center gap-3">
                         <ProviderMark preset={item} />
                         <span className="min-w-0">
-                          <span className="block truncate font-medium text-foreground group-hover/row:underline underline-offset-4">{item.name}</span>
+                          <span className="block truncate font-medium text-foreground">{item.name}</span>
                           {modelFamily(item) && (
                             <span className="block truncate text-xs text-muted-foreground">{modelFamily(item)}</span>
                           )}
@@ -586,6 +588,7 @@ export default function ProviderList() {
                       >
                         {uiT('Connect')}
                       </Button>
+                      </Card>
                     </li>
                   ))}
                 </ul>

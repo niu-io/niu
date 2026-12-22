@@ -302,33 +302,41 @@ export default function ProviderPayableBreakdowns({
 
   const loadBreakdowns = useCallback(
     async (after?: string) => {
-      if (!token || !providerId) return;
+      if (!token || !providerId || !/^[0-9a-f-]{36}$/i.test(providerId)) return;
       activeRequestRef.current?.abort();
       const controller = new AbortController();
       activeRequestRef.current = controller;
-    if (after === undefined && !providerId) return;
-    setNextAfter(null);
+    if (after === undefined) {
+      setNextAfter(null);
       setLoading(true);
-      setError('');
-      try {
-        const res = await request<{ data: ProviderEarningBreakdown[]; next_after?: string | null }>(
-          token,
-          `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50${after ? `&after=${encodeURIComponent(after)}` : ''}`,
-          'GET',
-          undefined,
-          controller.signal,
-        );
-        if (!controller.signal.aborted) {
-          setRows((current) => (after ? [...current, ...res.data] : res.data));
-          setNextAfter(res.next_after ?? null);
+    }
+    setError('');
+    try {
+      const res = await request<{ data: ProviderEarningBreakdown[]; next_after?: string | null }>(
+        token,
+        `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50${after ? `&after=${encodeURIComponent(after)}` : ''}`,
+        'GET',
+        undefined,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        if (!Array.isArray(res?.data)) {
+          throw new Error('Malformed payable breakdowns response.');
         }
-      } catch {
-        if (!controller.signal.aborted) {
-          setError(tRef.current('Could not load payable breakdowns.', '无法加载应付分项明细。'));
-        }
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        setRows((current) => {
+          if (!after) return res.data;
+          const seen = new Set(current.map((item) => item.attempt_id));
+          return [...current, ...res.data.filter((item) => !seen.has(item.attempt_id))];
+        });
+        setNextAfter(res.next_after ?? null);
       }
+    } catch {
+      if (!controller.signal.aborted) {
+        setError(tRef.current('Could not load payable breakdowns.', '无法加载应付分项明细。'));
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
     },
     [token, providerId, onlyPending],
   );

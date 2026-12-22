@@ -303,7 +303,7 @@ export default function ResetPasswordRoute() {
         </nav>
       </header>
       <div className="dashboard-login-stage">
-        <section className="dashboard-login-card sm:w-[400px]" aria-label={title}>
+        <section className="dashboard-login-card" aria-label={title}>
           <div className="dashboard-login-header space-y-2">
             <h1>{title}</h1>
           </div>

@@ -257,7 +257,7 @@ export default function ShellHeader({
             <BreadcrumbItem className="min-w-0 overflow-hidden gap-0">
               <BreadcrumbLink asChild>
                 <ProductRailLink
-                  className="max-w-20 min-w-0 shrink truncate sm:max-w-64"
+                  className="max-w-[42vw] min-w-0 shrink truncate sm:max-w-64"
                   to={activeWorkspacePath}
                 >
                   {workspace ? workspaceDisplayName(workspace.name) : t('Workspace', '工作空间')}

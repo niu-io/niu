@@ -1,5 +1,4 @@
 import { IconAlertTriangle as AlertTriangle } from "@tabler/icons-react";
-import { IconArrowRight as ArrowRight } from "@tabler/icons-react";
 import { IconRefresh as RefreshCw } from "@tabler/icons-react";
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
@@ -18,7 +17,7 @@ export default function WorkspaceRecovery({ problem, onRetry }: {
       <h2 id="workspace-recovery-title">{t('This workspace link can’t be opened', '无法打开此工作空间链接')}</h2>
       <p>{t('This workspace is not available to your account. Choose another workspace to continue.', '您的账户无权访问此工作空间，请选择其他工作空间继续。')}</p>
       <div className="workspace-recovery-actions">
-        <Button asChild><Link to="/workspaces/default/">{t('Open an available workspace', '打开可用工作空间')}<ArrowRight aria-hidden="true" size={16} /></Link></Button>
+        <Button asChild><Link to="/workspaces">{t('Choose a workspace', '选择工作空间')}</Link></Button>
         <Button type="button" variant="ghost" onClick={onRetry}><RefreshCw aria-hidden="true" size={16} />{t('Check again', '重新检查')}</Button>
       </div>
     </div>

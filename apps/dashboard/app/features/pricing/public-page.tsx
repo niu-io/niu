@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import {
   IconChevronDown,
   IconDeviceDesktop,
@@ -203,19 +204,19 @@ function PricingTableSkeleton({ label }: { label: string }) {
   return (
     <div className="space-y-3 pt-2" role="status" aria-label={label}>
       {Array.from({ length: 8 }).map((_, index) => (
-        <div key={index} className="grid grid-cols-[minmax(180px,2fr)_1fr_80px_100px_100px_100px] items-center gap-4 border-b border-border/50 py-3">
-          <div className="flex items-center gap-2.5">
+        <div key={index} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/50 py-3 sm:grid-cols-[minmax(180px,2fr)_1fr_auto_auto] lg:grid-cols-[minmax(180px,2fr)_1fr_80px_100px_100px_100px] sm:gap-4">
+          <div className="flex min-w-0 items-center gap-2.5">
             <Skeleton className="h-7 w-7 rounded-md shrink-0" />
-            <div className="space-y-1.5 flex-1">
-              <Skeleton className="h-3.5 w-36" />
-              <Skeleton className="h-3 w-48" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skeleton className="h-3.5 w-32 max-w-full" />
+              <Skeleton className="h-3 w-44 max-w-full" />
             </div>
           </div>
-          <Skeleton className="h-5 w-24" />
-          <Skeleton className="h-4 w-12 ml-auto" />
+          <Skeleton className="hidden h-5 w-24 sm:block" />
+          <Skeleton className="hidden h-4 w-12 ml-auto lg:block" />
+          <Skeleton className="hidden h-4 w-16 ml-auto lg:block" />
           <Skeleton className="h-4 w-16 ml-auto" />
-          <Skeleton className="h-4 w-16 ml-auto" />
-          <Skeleton className="h-4 w-16 ml-auto" />
+          <Skeleton className="hidden h-4 w-16 ml-auto sm:block" />
         </div>
       ))}
     </div>
@@ -223,6 +224,7 @@ function PricingTableSkeleton({ label }: { label: string }) {
 }
 
 export default function PublicPricingRoute() {
+  const navigate = useNavigate();
   const { t: uiT, format: uiF } = useUILocale();
   const { locale, setLocale, t } = useLocale();
   const { settings: branding, logo } = useBranding();
@@ -523,8 +525,8 @@ export default function PublicPricingRoute() {
             </h2>
             <p className="public-pricing-fact-body">
               {t(
-                'Prepaid balance settled at 10⁻⁹ nanounit precision. Confirmed pre-execution failures release holds automatically.',
-                '预付费余额按 10⁻⁹ 纳单位精度结算，未执行的失败请求自动释放预扣。',
+                'Pay only for actual settled usage. Holds from failed non-executing requests release automatically.',
+                '按实际结算用量扣费，未执行的失败请求自动释放预扣额度。',
               )}
             </p>
           </div>
@@ -733,7 +735,14 @@ export default function PublicPricingRoute() {
                     const caps = pricingCapabilities(model, t);
 
                     return (
-                      <TableRow key={model.id}>
+                      <TableRow
+                        key={model.id}
+                        className="cursor-pointer"
+                        onClick={event => {
+                          if (shouldIgnoreRowNavigation(event)) return;
+                          void navigate(detailHref);
+                        }}
+                      >
                         <TableCell>
                           <div className="public-pricing-model-cell">
                             <ProviderLogo provider={modelIdentity(model)} size="default" />
@@ -799,8 +808,8 @@ export default function PublicPricingRoute() {
 
           <p className="public-pricing-footnote">
             {t(
-              'Rates are loaded live from GET /catalog/v1/models. Select any model to inspect context tiers, supported parameters, and request examples.',
-              '费率实时读取自 GET /catalog/v1/models。点击任意模型可查看上下文阶梯费率、支持参数与调用示例。',
+              'Rates reflect live published pricing. Select any model to inspect context tiers, supported parameters, and request examples.',
+              '以上为当前实时公开费率。点击任意模型可查看上下文阶梯费率、支持参数与调用示例。',
             )}
           </p>
         </section>
