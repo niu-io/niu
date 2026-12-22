@@ -2548,6 +2548,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-cli"
+version = "0.4.14"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "niu-cost"
 version = "0.4.14"
 

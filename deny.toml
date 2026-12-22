@@ -35,6 +35,10 @@ name = "niu-benchmark"
 allow = ["AGPL-3.0-only"]
 
 [[licenses.exceptions]]
+name = "niu-cli"
+allow = ["AGPL-3.0-only"]
+
+[[licenses.exceptions]]
 name = "niu-cost"
 allow = ["AGPL-3.0-only"]
 
