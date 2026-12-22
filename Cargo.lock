@@ -2720,6 +2720,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-plugin-openguardrails-bridge"
+version = "0.4.14"
+dependencies = [
+ "axum",
+ "niu-plugin-api",
+ "niu-upstream",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "niu-plugin-request-tagger"
 version = "0.4.14"
 dependencies = [

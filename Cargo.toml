@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/cli", "apps/gateway", "crates/benchmark", "crates/cost", "crates/guardrails", "crates/metered-cost", "crates/media", "crates/upstream", "crates/execution", "crates/plugin-api", "crates/plugin-sdk", "crates/payments", "crates/storage", "plugins/guardrails-basic", "plugins/hello-echo", "plugins/request-tagger", "plugins/webhook-audit", "tests/extensions/reference-extension"]
+members = ["apps/cli", "apps/gateway", "crates/benchmark", "crates/cost", "crates/guardrails", "crates/metered-cost", "crates/media", "crates/upstream", "crates/execution", "crates/plugin-api", "crates/plugin-sdk", "crates/payments", "crates/storage", "plugins/guardrails-basic", "plugins/hello-echo", "plugins/openguardrails-bridge", "plugins/request-tagger", "plugins/webhook-audit", "tests/extensions/reference-extension"]
 default-members = [
     "apps/cli",
     "apps/gateway",
@@ -14,6 +14,7 @@ default-members = [
     "crates/storage",
     "plugins/guardrails-basic",
     "plugins/hello-echo",
+    "plugins/openguardrails-bridge",
     "plugins/request-tagger",
     "plugins/webhook-audit",
     "tests/extensions/reference-extension",
