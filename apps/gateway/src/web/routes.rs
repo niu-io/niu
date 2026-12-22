@@ -276,6 +276,40 @@ fn guardrail_and_codex_routes(app: Router<AppState>) -> Router<AppState> {
             get(crate::admin::guardrails::workspace_detectors),
         )
         .route(
+            "/api/v1/admin/filters",
+            get(crate::admin::filters::list_admin)
+                .post(crate::admin::filters::upsert_admin)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/filters/basic",
+            axum::routing::put(crate::admin::filters::set_basic_admin)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/filters/observations",
+            get(crate::admin::filters::observations_admin),
+        )
+        .route(
+            "/api/v1/admin/filters/{filter}",
+            axum::routing::delete(crate::admin::filters::delete_admin),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/filters",
+            get(crate::admin::filters::list_workspace),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/filters/basic",
+            axum::routing::put(crate::admin::filters::set_basic_workspace)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/filters/{filter}",
+            axum::routing::put(crate::admin::filters::bind_workspace)
+                .delete(crate::admin::filters::unbind_workspace)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/api/v1/workspaces/{workspace}/guardrails/media-detectors",
             get(crate::admin::media_detectors::list),
         )

@@ -6,6 +6,7 @@ pub mod asset_requests;
 pub mod browser_tokens;
 pub mod chat_sessions;
 pub(crate) mod connection_incidents;
+pub mod filters;
 pub mod guardrails;
 pub(crate) mod key_concurrency;
 pub mod key_ip;

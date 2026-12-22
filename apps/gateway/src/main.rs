@@ -127,6 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     payments::validate_mock_environment()?;
     let payment_polling_enabled = payments::background_polling_enabled()?;
     let state = AppState::load_from_env().await?;
+    admin::filters::reload_runtime(&state).await;
     let address = bind_address(
         env::var("NIU_BIND").ok().as_deref(),
         env::var("PORT").ok().as_deref(),

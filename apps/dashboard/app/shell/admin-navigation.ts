@@ -7,6 +7,7 @@ import {
   IconLayoutDashboard,
   IconServer2,
   IconSettings,
+  IconShieldCheck,
   IconTag,
   IconUsers,
   type TablerIcon,
@@ -60,6 +61,7 @@ const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
   {
     id: 'platform',
     items: [
+      { to: '/admin/filters', labelEn: 'Filters', labelZh: '过滤器', icon: IconShieldCheck },
       { to: '/admin/settings', labelEn: 'Settings', labelZh: '设置', icon: IconSettings },
     ],
   },
