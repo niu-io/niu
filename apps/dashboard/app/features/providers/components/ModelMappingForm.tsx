@@ -293,7 +293,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   }
 
   const outputs = capabilities.catalog?.output_modalities;
-  const showVideoSettings = Boolean(capabilities.video_schema || !outputs?.length || outputs.includes('video'));
+  const showVideoSettings = Boolean(capabilities.video_schema || outputs?.includes('video'));
 
   return <><form hidden={withinModal && videoEditing} className={withinModal && videoEditing ? "hidden" : "flex min-h-0 flex-col gap-4"} onSubmit={event => void submit(event).catch(reason => setSaveError(reason instanceof Error ? reason.message : 'Unable to save this model route.'))}>
     <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">

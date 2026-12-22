@@ -1857,23 +1857,29 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 )}
               </div>
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
-                {!focusKey && keys.length > 1 && (
+                {keys.length > 1 && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button size="sm" variant="outline" className="shrink-0">
-                        <span>{t('All keys', '全部密钥')}</span>
+                        <span>{focusKey ? (scopedKeyLabel ?? focusKey) : t('All keys', '全部密钥')}</span>
                         <ChevronDown className="size-3.5" aria-hidden="true" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuRadioGroup
-                        value=""
+                        value={focusKey ?? ''}
                         onValueChange={label => {
-                          if (!label) return;
                           setExpanded(false);
-                          setParams({ scope: '1', key: label }, { replace: true });
+                          if (!label) {
+                            setQuery('', true);
+                          } else {
+                            setParams({ scope: '1', key: label }, { replace: true });
+                          }
                         }}
                       >
+                        <DropdownMenuRadioItem value="">
+                          {t('All keys', '全部密钥')}
+                        </DropdownMenuRadioItem>
                         {keys.flatMap(c => {
                           const label = c.identity?.short_label;
                           if (!label) return [];
@@ -2169,11 +2175,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                                   </p>
                                 )}
                                 {router && <ExtraMeterNotice price={baseline} />}
-                                {source?.nano_ceiling && (
-                                  <p className="text-muted-foreground">
-                                    {t('Rounded up to 9 decimal places per million tokens.', '每百万 Token 单价向上取整至小数点后 9 位。')}
-                                  </p>
-                                )}
                                 {source?.write_ceiling && (
                                   <p className="text-muted-foreground">
                                     {t('Cache writes use the 1-hour ceiling.', '缓存写入按 1 小时上限估算。')}
@@ -2210,7 +2211,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </p>
                     )}
                     <CostDifference costs={rates} model={m} currency={currency} />
-                    {router && <ExtraMeterNotice price={baseline} />}
                   </div>
                   <div className="min-w-0 space-y-1 text-sm">
                     <span className="block text-xs text-muted-foreground lg:hidden">

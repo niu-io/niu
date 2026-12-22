@@ -471,7 +471,7 @@ export function AddChannelModels({
           </>
         )}
         {changed && catalog && !exact && !error && (
-          <p role="alert">
+          <p role="alert" className="text-sm text-destructive">
             {t(
               'The catalog changed. Remove unavailable selections to continue.',
               '目录有变动，请移除已添加或已下架的选项后继续。',
@@ -488,7 +488,7 @@ export function AddChannelModels({
           </div>
         )}
         {!picking && catalog && selected.length > 0 && (!exact || !changed) && (
-          <div className="divide-y">
+          <div className="max-h-[38dvh] divide-y overflow-y-auto">
             {selected.map((id) => (
               <div key={id} className="py-1.5">
                 {!exact && (

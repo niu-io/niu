@@ -76,7 +76,7 @@ export default function ProviderConnectDialog({
   const choices = {
     discover_only: t('Connect & check prices', '连接并查价'),
     verify_only: t('Connect & verify', '连接并试通'),
-    verify_and_publish: t('Verify & publish', '试通并发布售价'),
+    verify_and_publish: t('Verify & publish at cost', '试通并按成本发布'),
   };
   const [modelQuery, setModelQuery] = useState('');
   const [progressLost, setProgressLost] = useState(false);
@@ -313,7 +313,7 @@ export default function ProviderConnectDialog({
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button type="button" variant="outline" size="sm" disabled={busy}>
-                            {action === 'discover_only' ? t('Free lookup', '免费查价') : action === 'verify_only' ? t('Auto verify', '自动试通') : t('Verify & publish', '试通并发布')} <ChevronDown className="size-4" />
+                            {choices[action]} <ChevronDown className="size-4" />
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
@@ -474,6 +474,11 @@ export default function ProviderConnectDialog({
                     </Button>
                   </div>
                 ))}
+                {matches.length > 5 && (
+                  <p className="pt-2 text-xs text-muted-foreground">
+                    {t(`Showing 5 of ${matches.length} models.`, `显示前 5 个，共 ${matches.length} 个模型。`)}
+                  </p>
+                )}
                 {!matches.length && <p className="py-2 text-xs text-muted-foreground">{t('No match.', '没有匹配项。')}</p>}
               </div>
             </div>
@@ -494,9 +499,7 @@ export default function ProviderConnectDialog({
             ) : (
               <Button asChild>
                 <Link to={keyProblem ? keyHref : nextHref} onClick={onClose}>
-                  {keyProblem ? t('Check API keys', '检查密钥') : chooseModel
-                    ? t('All models and costs', '查看全部模型与成本')
-                    : jobDone ? t('Review models and costs', '查看模型与成本') : t('View progress', '查看进度')}
+                  {keyProblem ? t('Check API keys', '检查密钥') : jobDone ? t('View models & costs', '查看模型与成本') : t('View progress', '查看进度')}
                 </Link>
               </Button>
             )}

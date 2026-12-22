@@ -86,7 +86,6 @@ export default function ProviderList() {
   const [presetError, setPresetError] = useState('');
   const [presetsLoading, setPresetsLoading] = useState(true);
   const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
-  const [showDisconnected,setShowDisconnected]=useState(false);
   const [preset, setPreset] = useState<ProviderPreset | null>(null);
   const [presetQuery, setPresetQuery] = useState('');
   const [dialog, setDialog] = useState<'add' | 'delete' | ''>('');
@@ -262,12 +261,11 @@ export default function ProviderList() {
   }
 
   const visible = providers ?? [];
-  const disconnected = visible.filter(p=>p.configured_api_keys===0 && (p.api_keys??0)>0);
   const filteredConfigured = useMemo(() => {
     const q = presetQuery.trim().toLowerCase();
-    if (!q) return showDisconnected ? visible : visible.filter(p=>!disconnected.includes(p));
+    if (!q) return visible;
     return visible.filter(p => p.name.toLowerCase().includes(q) || (p.slug ?? '').toLowerCase().includes(q));
-  }, [visible, presetQuery,showDisconnected,disconnected]);
+  }, [visible, presetQuery]);
 
   const availablePresets = useMemo(
     () =>
@@ -343,7 +341,7 @@ export default function ProviderList() {
           </Button>
         </div>
 
-        {!replacements && !error && (
+        {!replacements && !error && visible.length > 0 && (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-sm">
             {uiT('Could not check pending key replacements.', '暂时无法核对换钥进度。')}
             <Button variant="outline" size="sm" onClick={() => setRevision(value=>value+1)}>{uiT('Retry')}</Button>
@@ -366,12 +364,6 @@ export default function ProviderList() {
                 <h2 id="configured-providers-title" className="text-sm font-medium text-muted-foreground">
                   {uiT('My providers', '我的供应商')}
                 </h2>
-                {disconnected.length > 0 && !presetQuery.trim() && (
-                  <Label className="flex cursor-pointer items-center gap-2 py-1 text-xs font-normal text-muted-foreground">
-                    <Checkbox checked={showDisconnected} onCheckedChange={v => setShowDisconnected(v === true)} />
-                    <span>{uiT('Show disconnected providers', '显示已断开的供应商')} ({disconnected.length})</span>
-                  </Label>
-                )}
                 {filteredConfigured.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{uiT('No provider by that name. Use Search models to look up a model ID.', '没有同名供应商。若输入的是型号，请点“用此名称查模型”。')}</p>
                 ) : (
@@ -642,7 +634,7 @@ export default function ProviderList() {
                     required={profileOnly}
                     value={name}
                     onChange={event => setName(event.target.value)}
-                    placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
+                    placeholder={profileOnly ? uiT('e.g. Custom Gateway', '例如：自建网关') : uiT('Defaults to domain', '留空则使用域名')}
                   />
                 </div>
                 <details className="text-sm">

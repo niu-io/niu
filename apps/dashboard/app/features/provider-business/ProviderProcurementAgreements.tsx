@@ -1152,9 +1152,7 @@ export default function ProviderProcurementAgreements({
             aria-pressed={includeInactive}
             onClick={() => setIncludeInactive(v => !v)}
           >
-            {includeInactive
-              ? t('Showing history & cancelled', '已含历史与取消')
-              : t('Show history & cancelled', '查看历史与取消')}
+            {t('History', '历史记录')}
           </Button>
 
           <Button
@@ -1237,13 +1235,13 @@ export default function ProviderProcurementAgreements({
                 const canMutate = row.status === 'active' || row.status === 'scheduled' || row.status === 'draft';
                 return (
                   <TableRow key={row.id}>
-                    <TableCell className="align-top whitespace-normal">
+                    <TableCell data-label={t('Account / Scope', '账户与范围')} className="align-top whitespace-normal">
                       <p className="font-medium text-foreground">{scopeLabel(row, connections, connectionsById, t, format)}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        {basisLabel(row.basis_kind, t)} · {row.currency} · v{row.revision}
+                        {basisLabel(row.basis_kind, t)} · {row.currency}
                       </p>
                     </TableCell>
-                    <TableCell className="align-top whitespace-normal">
+                    <TableCell data-label={t('Terms & basis', '约定条款与基准')} className="align-top whitespace-normal">
                       {termsList.length > 0 ? (
                         <ul className="space-y-0.5 text-sm">
                           {(() => {
@@ -1272,15 +1270,15 @@ export default function ProviderProcurementAgreements({
                         </p>
                       )}
                     </TableCell>
-                    <TableCell className="align-top whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                    <TableCell data-label={t('Effective window', '生效区间')} className="align-top whitespace-normal text-xs text-muted-foreground tabular-nums">
                       {formatDateWindow(row.effective_from, row.effective_until, row.timezone, format)}
                     </TableCell>
-                    <TableCell className="align-top whitespace-nowrap">
+                    <TableCell data-label={t('Status', '状态')} className="align-top whitespace-nowrap">
                       <Badge variant={badge.variant} className="font-normal">
                         {badge.label}
                       </Badge>
                     </TableCell>
-                    <TableCell className="align-top whitespace-nowrap text-right">
+                    <TableCell data-label={t('Actions', '操作')} className="align-top whitespace-nowrap text-right">
                       {canMutate ? (
                         <div className="flex justify-end gap-1.5">
                           <Button
@@ -1520,78 +1518,104 @@ export default function ProviderProcurementAgreements({
               <div className="mt-3 space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
-                <Label>{t('Target credential / account', '适用密钥与账户')}</Label>
+                <Label>{t('Applies to', '适用范围')}</Label>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={saving}>
-                      <span className="truncate">
-                        {editorVendorId
-                          ? (() => {
-                              const c = connectionsById.get(editorVendorId);
-                              return c
-                                ? formatConnectionTag(c)
-                                : t('Selected credential', '当前密钥');
-                            })()
-                          : t('Provider account scope', '供应商账户范围')}
+                      <span>
+                        {scopeKind === 'credential'
+                          ? t('Single key', '单把密钥')
+                          : scopeKind === 'model'
+                            ? t('Specific models', '指定模型')
+                            : t('All keys in account', '全采购账户')}
                       </span>
                       <IconChevronDown size={14} aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start">
-                    <DropdownMenuRadioGroup
-                      value={editorVendorId}
-                      onValueChange={val => {
-                        setEditorVendorId(val);
-                        const nextConn = val ? connectionsById.get(val) : undefined;
-                        const nextAccount = nextConn?.identity?.account_scope_key ?? null;
-                        setEditorAccountScopeKey(nextAccount);
-                        if (!val && nextAccount && scopeKind === 'credential') {
-                          setScopeKind('account');
-                        } else if (val && !nextAccount && scopeKind === 'account') {
-                          setScopeKind('credential');
-                        }
-                      }}
-                    >
-                      <DropdownMenuRadioItem value="">
-                        {t('Provider account scope', '供应商账户范围')}
+                    <DropdownMenuRadioGroup value={scopeKind} onValueChange={v => {
+                      const next = v as ScopeKind;
+                      setScopeKind(next);
+                      if (next === 'account') {
+                        setEditorVendorId('');
+                      } else if (!editorVendorId && connections[0]) {
+                        setEditorVendorId(connections[0].id);
+                        setEditorAccountScopeKey(connections[0].identity?.account_scope_key ?? null);
+                      }
+                    }}>
+                      <DropdownMenuRadioItem value="credential">{t('Single key', '单把密钥')}</DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="account" disabled={!activeEditorAccountScopeKey}>
+                        {t('All keys in account', '全采购账户')}
                       </DropdownMenuRadioItem>
-                      {connections.map(conn => (
-                        <DropdownMenuRadioItem key={conn.id} value={conn.id}>
-                          {formatConnectionTag(conn)}
-                        </DropdownMenuRadioItem>
-                      ))}
+                      <DropdownMenuRadioItem value="model">{t('Specific models', '指定模型')}</DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
 
-              <div className="grid gap-1.5">
-                <Label>{t('Pricing basis', '价格基准')}</Label>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={saving}>
-                      <span>{basisLabel(basisKind, t)}</span>
-                      <IconChevronDown size={14} aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuRadioGroup value={basisKind} onValueChange={v => setBasisKind(v as BasisKind)}>
-                      <DropdownMenuRadioItem value="official_list">{t('Official list price', '原厂公开价')}</DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="channel_advertised">{t('Channel published price', '渠道公开价')}</DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="custom_net">{t('Custom net contract', '净价合同')}</DropdownMenuRadioItem>
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
+              {scopeKind !== 'account' ? (
+                <div className="grid gap-1.5">
+                  <Label>{t('API key', '适用密钥')}</Label>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={saving}>
+                        <span className="truncate">
+                          {editorVendorId
+                            ? (() => {
+                                const c = connectionsById.get(editorVendorId);
+                                return c ? formatConnectionTag(c) : t('Selected key', '当前密钥');
+                              })()
+                            : t('Choose a key', '选择密钥')}
+                        </span>
+                        <IconChevronDown size={14} aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuRadioGroup
+                        value={editorVendorId}
+                        onValueChange={val => {
+                          setEditorVendorId(val);
+                          const nextConn = val ? connectionsById.get(val) : undefined;
+                          setEditorAccountScopeKey(nextConn?.identity?.account_scope_key ?? null);
+                        }}
+                      >
+                        {connections.map(conn => (
+                          <DropdownMenuRadioItem key={conn.id} value={conn.id}>
+                            {formatConnectionTag(conn)}
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              ) : (
+                <div className="grid gap-1.5">
+                  <Label>{t('Pricing basis', '价格基准')}</Label>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={saving}>
+                        <span>{basisLabel(basisKind, t)}</span>
+                        <IconChevronDown size={14} aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuRadioGroup value={basisKind} onValueChange={v => setBasisKind(v as BasisKind)}>
+                        <DropdownMenuRadioItem value="official_list">{t('Official list price', '原厂公开价')}</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem value="channel_advertised">{t('Channel published price', '渠道公开价')}</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem value="custom_net">{t('Custom net contract', '净价合同')}</DropdownMenuRadioItem>
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="grid gap-1.5">
-                <Label htmlFor="agreement-effective-from">{t('Effective from', '生效开始时间')}</Label>
+                <Label htmlFor="agreement-effective-from">{t('Start date', '生效日期')}</Label>
                 <Input
                   id="agreement-effective-from"
-                  type="text"
-                  inputMode="numeric"
+                  type={/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom.trim()) || !effectiveFrom.trim() ? 'date' : 'text'}
                   value={effectiveFrom}
                   disabled={saving}
                   onKeyDown={preventInputEnter}
@@ -1600,11 +1624,10 @@ export default function ProviderProcurementAgreements({
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label htmlFor="agreement-effective-until">{t('Effective until (exclusive, optional)', '结束时间（不含，选填）')}</Label>
+                <Label htmlFor="agreement-effective-until">{t('End date (stops before)', '结束日期（不含当天）')}</Label>
                 <Input
                   id="agreement-effective-until"
-                  type="text"
-                  inputMode="numeric"
+                  type={/^\d{4}-\d{2}-\d{2}$/.test(effectiveUntil.trim()) || !effectiveUntil.trim() ? 'date' : 'text'}
                   value={effectiveUntil}
                   disabled={saving}
                   onKeyDown={preventInputEnter}
@@ -1635,35 +1658,29 @@ export default function ProviderProcurementAgreements({
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="grid gap-1.5">
-                <Label>{t('Agreement scope', '适用层级')}</Label>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={saving}>
-                      <span>
-                        {scopeKind === 'credential'
-                          ? t('Single credential', '单把密钥')
-                          : scopeKind === 'model'
-                            ? t('Specific models', '指定模型')
-                            : t('Account-wide', '全采购账户')}
-                      </span>
-                      <IconChevronDown size={14} aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuRadioGroup value={scopeKind} onValueChange={v => setScopeKind(v as ScopeKind)}>
-                      <DropdownMenuRadioItem value="credential">{t('Single credential', '单把密钥')}</DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="account" disabled={!activeEditorAccountScopeKey}>
-                        {t('Account-wide', '全采购账户')}
-                      </DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="model">{t('Specific models', '指定模型')}</DropdownMenuRadioItem>
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
+              {scopeKind !== 'account' && (
+                <div className="grid gap-1.5">
+                  <Label>{t('Pricing basis', '价格基准')}</Label>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={saving}>
+                        <span>{basisLabel(basisKind, t)}</span>
+                        <IconChevronDown size={14} aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuRadioGroup value={basisKind} onValueChange={v => setBasisKind(v as BasisKind)}>
+                        <DropdownMenuRadioItem value="official_list">{t('Official list price', '原厂公开价')}</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem value="channel_advertised">{t('Channel published price', '渠道公开价')}</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem value="custom_net">{t('Custom net contract', '净价合同')}</DropdownMenuRadioItem>
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
 
               <div className="grid gap-1.5">
-                <Label htmlFor="agreement-timezone">{t('Business timezone (IANA)', '业务时区（IANA）')}</Label>
+                <Label htmlFor="agreement-timezone">{t('Billing timezone', '账期时区')}</Label>
                 <div className="flex gap-1.5">
                   <Input
                     id="agreement-timezone"

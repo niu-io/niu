@@ -1267,13 +1267,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <Badge variant={statusBadgeVariant}>
                         {statusBadgeLabel}
                       </Badge>
-                      {isReady && !isUpstreamIsolated && !(isReady && (effectiveIsolatedCount > 0 || isUpstreamIsolated)) && (isCoolingDown || effectiveIsolatedCount > 0) && (
+                      {isReady && !isUpstreamIsolated && !effectiveIsolatedCount && isCoolingDown && (
                         <Badge variant="destructive">
-                          {isCoolingDown
-                            ? isCooldownAwaitingVerification
-                              ? uiT('Awaiting verification', '待验证恢复')
-                              : uiT('Cooling down', '冷却中')
-                            : uiF('{0} upstream isolated', [effectiveIsolatedCount])}
+                          {isCooldownAwaitingVerification
+                            ? uiT('Awaiting verification', '待验证恢复')
+                            : uiT('Cooling down', '冷却中')}
                         </Badge>
                       )}
                     </div>
@@ -1383,13 +1381,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         {!legacyAdapter && !needsKey && (providerSlug || providerId) && (
                           <DropdownMenuItem asChild>
                             <Link to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}>
-                              {uiT("Procurement terms", "采购约定")}
+                              {uiT("Pricing rules", "采购约定")}
                             </Link>
                           </DropdownMenuItem>
                         )}
-                        {isReady && !legacyAdapter && (
+                        {isReady && !legacyAdapter && !needsVerifyBtn && (
                           <DropdownMenuItem onSelect={() => openVerifyDialog(connection, rateLimitTriggerRef.current)}>
-                            {uiT("Verify models", "核验可用模型")}
+                            {uiT("Verify models", "验证模型")}
                           </DropdownMenuItem>
                         )}
                         {!needsKey && (
@@ -1405,12 +1403,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         {(isReady || connection.has_credential) && <DropdownMenuSeparator />}
                         {isReady && (
                           <DropdownMenuItem onSelect={() => { setError(''); setDisableTarget(connection); }}>
-                            {uiT("Disable", "停用")}
+                            {uiT("Pause", "停用")}
                           </DropdownMenuItem>
                         )}
                         {connection.has_credential && (
                           <DropdownMenuItem variant="destructive" onSelect={() => { setError(''); setDisconnectTarget(connection); }}>
-                            {uiT("Disconnect", "断开连接")}
+                            {uiT("Remove key", "移除密钥")}
                           </DropdownMenuItem>
                         )}
                       </DropdownMenuContent>
@@ -1756,7 +1754,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       {uiT(`Auto-verify eligible models (up to ${capLabel})`, `自动试通已核价模型（上限 ${capLabel}）`)}
                     </Label>
                   )}
-                  {connectionBudget(busy, verifyNewKey)}
+                  {verifyNewKey && connectionBudget(busy, true)}
                   <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" disabled={busy} onClick={() => { setQuickAddSecret(''); setQuickAddCustomMode(true); }}>
                     {uiT("Use custom endpoint", "自定义接口地址")}
                   </Button>
@@ -1923,11 +1921,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
                 <DialogFooter className="flex-wrap gap-2">
                   <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
-                  <Button type="button" variant="outline" disabled={busy} onClick={() => void startCredentialVerification(activeConnection, false)}>
-                    {busy ? uiT("Starting…", "启动中…") : uiT("Verify only", "仅验证")}
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => void startCredentialVerification(activeConnection, true)}>
+                    {busy ? uiT("Starting…", "启动中…") : uiT("Verify & publish at cost", "验证并按成本发布")}
                   </Button>
-                  <Button type="button" disabled={busy} onClick={() => void startCredentialVerification(activeConnection, true)}>
-                    {busy ? uiT("Starting…", "启动中…") : uiT("Verify & publish", "验证并发布")}
+                  <Button type="button" disabled={busy} onClick={() => void startCredentialVerification(activeConnection, false)}>
+                    {busy ? uiT("Starting…", "启动中…") : uiT("Verify models", "验证模型")}
                   </Button>
                 </DialogFooter>
               </div>
@@ -2004,13 +2002,15 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     {pauseImpactLoading ? (
                       <ListRowsSkeleton rows={1} label={uiT('Checking backup sources…', '正在检查备用来源…')} />
                     ) : currentImpact ? (
-                      <div className="space-y-1 text-sm">
-                        <p>{uiT(
-                          `${currentImpact.affected_model_count} active models use this key. ${currentImpact.models_losing_all_coverage} have no backup.`,
-                          `当前有 ${currentImpact.affected_model_count} 个启用中的模型使用此密钥，其中 ${currentImpact.models_losing_all_coverage} 个没有备用来源。`,
-                        )}</p>
-                        {currentImpact.affected_models.length > 0 && (
-                          <ul className="max-h-36 divide-y overflow-y-auto">
+                      currentImpact.affected_models.length > 0 ? (
+                        <details className="text-sm">
+                          <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+                            {uiT(
+                              `${currentImpact.affected_model_count} active models use this key${currentImpact.models_losing_all_coverage > 0 ? ` · ${currentImpact.models_losing_all_coverage} without backup` : ''}`,
+                              `${currentImpact.affected_model_count} 个启用模型使用此密钥${currentImpact.models_losing_all_coverage > 0 ? ` · ${currentImpact.models_losing_all_coverage} 个无备用` : ''}`,
+                            )}
+                          </summary>
+                          <ul className="mt-2 max-h-36 divide-y overflow-y-auto border-y border-border/60 text-xs">
                             {currentImpact.affected_models.map(item => (
                               <li key={item.alias} className="flex flex-wrap items-center justify-between gap-2 py-1">
                                 <span className="break-all">{item.alias}</span>
@@ -2020,9 +2020,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                               </li>
                             ))}
                           </ul>
-                        )}
-                      </div>
-                    ) : <p className="text-sm">{uiT('Backup availability is unknown.', '暂时无法确认备用来源。')}</p>}
+                        </details>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          {uiT('No active models use this key yet.', '暂无启用中模型使用此密钥。')}
+                        </p>
+                      )
+                    ) : <p className="text-xs text-muted-foreground">{uiT('Backup availability is unknown.', '暂时无法确认备用来源。')}</p>}
                     <Label htmlFor="rotate-candidate-secret">{uiT("New provider API key", "新供应商 API 密钥")}</Label>
                     <Input
                       id="rotate-candidate-secret"
@@ -2036,12 +2040,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onChange={event => setEditKeySecret(event.target.value)}
                       placeholder={uiT("Paste the replacement API key", "粘贴替换用的新 API 密钥")}
                     />
-                    {budgetFields(busy)}
                     <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
+                    <details className="text-sm">
+                      <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+                        {uiT(`Verification limit · ${capLabel}`, `验证上限 · ${capLabel}`)}
+                      </summary>
+                      <div className="mt-2 border-t border-border/60 pt-2">
+                        {budgetFields(busy)}
+                      </div>
+                    </details>
                     <p className="text-xs text-muted-foreground">
                       {uiT(
-                        `Budget cap ${capLabel}. Keeps the old key if verification fails.`,
-                        `验证上限 ${capLabel}，失败时保留原密钥。`,
+                        'Your current key keeps working until the new one passes.',
+                        '新密钥验证通过前，原密钥持续提供服务。',
                       )}
                     </p>
                   </div>
@@ -2060,7 +2071,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <p>{uiT("Verifying candidate API key in the background… Your active key remains in service.", "正在后台核验候选密钥… 当前密钥持续提供服务。")}</p>
                     )}
                     {rotateJob.status === 'succeeded' && (
-                      <p>{uiT("Candidate verified and switched into service. Active commercial offers were preserved.", "候选密钥已核验并切换生效，有效商业报价已自动保留。")}</p>
+                      <p>{uiT("New key is live. Your pricing didn’t change.", "新密钥已生效，已有报价不变。")}</p>
                     )}
                     {rotateJob.status === 'failed' && (
                       <div className="space-y-2" role="alert">

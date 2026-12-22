@@ -89,7 +89,6 @@ export default function ModelDirectory() {
       .catch(() => { if (!controller.signal.aborted) setRetail(null); });
     return () => controller.abort();
   }, [discover, refresh, token]);
-  const [showAllPublic, setShowAllPublic] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     setPublicIds(undefined);
@@ -281,39 +280,10 @@ export default function ModelDirectory() {
           <IconRefresh size={16} />
         </Button>
       </div>
-      {!discover && (!query || callable.length > 0) && publicIds !== undefined && (
-        <section className="space-y-2">
-          <h2 className="text-sm font-semibold">
-            {publicIds === null
-              ? t('Catalog unavailable. Refresh to retry.', '未能读取公开目录，请刷新重试。')
-              : t(`Callable models (${callable.length})`, `可调用模型（${callable.length}）`)}
-          </h2>
-          {callable.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {callable.slice(0, showAllPublic ? undefined : 6).map((id) => (
-                <Button
-                  key={id}
-                  asChild
-                  size="sm"
-                  variant="outline"
-                  className="h-auto max-w-full whitespace-normal py-1.5 font-normal"
-                >
-                  <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(id)}`}>
-                    <span className="break-all font-medium">{id}</span>
-                    <span className="text-muted-foreground">· {t('Try', '试用')}</span>
-                  </Link>
-                </Button>
-              ))}
-              {callable.length > 6 && (
-                <Button variant="link" size="sm" onClick={() => setShowAllPublic(!showAllPublic)}>
-                  {showAllPublic
-                    ? t('Collapse', '收起')
-                    : t('View all callable models', '查看全部可调用模型')}
-                </Button>
-              )}
-            </div>
-          )}
-        </section>
+      {!discover && publicIds === null && (
+        <p role="alert" className="text-sm text-destructive">
+          {t('Catalog unavailable. Refresh to retry.', '未能读取公开目录，请刷新重试。')}
+        </p>
       )}
       {!loading && !providerDirectoryLoading && (
         <div role="status" className="text-sm text-muted-foreground">
@@ -364,14 +334,18 @@ export default function ModelDirectory() {
         </div>
       )}
       {!loading && !discover && filter !== 'all' && !visible.length && configured > 0 && (
-        <p className="text-sm">
-          {filter === 'ready'
-            ? t(
-                'No callable routes here. Check a connection under Needs attention.',
-                '暂无可调用渠道。可在「待处理」中检查连接。',
-              )
-            : t('No sources in this group.', '此分类下暂无渠道。')}
-        </p>
+        <Empty className="min-h-32 bg-transparent py-8">
+          <EmptyHeader>
+            <EmptyDescription>
+              {filter === 'ready'
+                ? t('No ready models here yet. Check Needs attention.', '暂无可调用模型，可在「待处理」中查看。')
+                : t('No models in this group.', '此分类下暂无模型。')}
+            </EmptyDescription>
+          </EmptyHeader>
+          <Button size="sm" variant="outline" onClick={() => setFilter('all')}>
+            {t('Clear filter', '清除筛选')}
+          </Button>
+        </Empty>
       )}
       {discover && data.filter(row => row.catalogFailed).map(({connection}) =>
         <div key={connection.id} role="alert" className="flex flex-wrap items-center gap-2 text-sm">
@@ -509,6 +483,13 @@ export default function ModelDirectory() {
                               ? t('Checking status…', '正在核对状态…')
                               : t('Configured', '已添加')}
               </Badge>}
+              {model && group(item) === 'ready' && (
+                <Button asChild size="sm" variant="ghost">
+                  <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(name)}`}>
+                    {t('Try', '试用')}
+                  </Link>
+                </Button>
+              )}
               {path && (
                 <Button asChild size="sm" variant="outline">
                   <Link to={`${path}?${search}`} state={model ? undefined : {
@@ -519,10 +500,10 @@ export default function ModelDirectory() {
                       : paused
                         ? t('Manage model', '管理模型')
                         : group(item) === 'ready'
-                          ? t('Cost and trial', '查看成本与试用')
+                          ? t('Manage cost', '查看成本')
                           : model.upstream_isolated || record?.health_isolated
-                            ? t('Review connection', '查看连接')
-                            : t('Review cost and verify', '核价与验证')}
+                            ? t('Check connection', '查看连接')
+                            : t('Review & verify', '核价与验证')}
                   </Link>
                 </Button>
               )}
@@ -533,7 +514,7 @@ export default function ModelDirectory() {
       </div>
       {visible.length > limit && (
         <Button variant="outline" onClick={() => setLimit((n) => n + 40)}>
-          {t('Show more', '显示更多')}
+          {t(`Show more (${visible.length - limit} left)`, `显示更多（剩余 ${visible.length - limit} 个）`)}
         </Button>
       )}
     </div>
