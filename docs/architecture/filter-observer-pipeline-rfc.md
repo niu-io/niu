@@ -1,6 +1,6 @@
 # RFC: Unified Filter & Observer Pipeline and External Guardrail Sidecars
 
-Status: **proposed architecture review / RFC** (2026-12-22). This document does not change runtime behavior or constitute a live implementation backlog. After approval, decompose and track execution in Beads (`bd`).
+Status: **accepted design direction** (2026-12-22). All five Section 9 decisions are resolved below; this document defines the contract before implementation and is not a live task backlog. Track execution in Beads (`bd`).
 
 ## 1. Context & Product Alignment
 
@@ -63,7 +63,7 @@ flowchart LR
 
 ### Five Non-Negotiable Core Invariants
 
-1. **Zero interference by default:** Workspaces without enabled rules or plugins incur no external calls, no payload extraction, and no extra serialization.
+1. **Built-in baseline is non-destructive (`observe` by default); mutation/blocking is opt-in:** The built-in lightweight guardrail provider (`niu-guardrails-basic`) ships wired through the unified `FilterHook` slot and enabled by default in **non-mutating `observe` mode** (high-confidence credential/secret-leak metadata alerts only—zero prompt rewriting, zero blocking, zero external calls, zero TTFT overhead). Switching to `redact` (+ streaming `restore`) or `deny`, or routing text to an external sidecar, requires explicit workspace opt-in so faithful pass-through (Iron Law 1) and coding-agent workflows (`niu-e8z1.27`) are never broken unexpectedly.
 2. **Cryptographic binding preserved:** Every inline evaluation echoes Niu's core-owned `PolicyBinding` (`policy_id`, `revision`, `stage`, `required`, `input_sha256`, `issued_at_unix_ms`, `expires_at_unix_ms`). Stale, replayed, or mismatched responses fail validation.
 3. **Pass-through of unknown/multimodal/tool structures:** Extraction visits supported textual fields only and leaves `tools`, `tool_calls`, extended thinking blocks, citations, and media/PDF parts intact (`niu-e8z1.27`). Never reject unknown modern fields with `UnsupportedContent` unless the operator explicitly selects a strict fail-closed content policy.
 4. **Honest billing & cancellation:**
@@ -145,16 +145,18 @@ pub trait ShadowObserver: NiuExtension {
 2. **Async `shadow` tap (post-auth / post-settlement):**
    - Reuse the bounded-slot + `TaskTracker` discipline already proved in `apps/gateway/src/streaming/output_policy.rs` (`StreamOutputObservation`).
    - Enqueue a cloned, header-stripped snapshot via `try_acquire()` / bounded channel. When full, drop immediately, increment a counter metric, and carry `dropped_prior_count` on the next delivered event. Never await a shadow observer on the inference path.
-3. **`post_response` & streaming (`StreamUse` negotiation):**
+3. **`post_response` & streaming (`StreamUse` negotiation + sliding-window restorer):**
    - Negotiate demand level (`None` / `TextOnly` / `Full`) before consuming upstream SSE—mirroring OpenGuardrails' `StreamUse` concept.
    - Default streaming mode is inline pass-through with zero extra per-request tasks or per-chunk channel hops.
-   - If a request carries a `restore_map` or an opted-in synchronous `post_response` filter:
-     - **Phase 1 baseline:** Support synchronous `post_response` inspection on non-streaming responses and bounded-buffer streaming (`BufferedOutputPolicy`), explicitly documenting latency/memory bounds (`16 MiB` text / `32 MiB` event caps).
-     - **Future enhancement:** Add sliding-window placeholder restoration for SSE streams (hold back only trailing `[` prefixes or configured substitute prefixes up to max placeholder length) so `redact + restore` does not break streaming TTFT.
-4. **Retiring `detector.rs` divergence:**
+   - **Zero-TTFT-penalty sliding-window streaming restorer (Phase 1 baseline, not deferred):** When a request carries a `restore_map`, emit ordinary SSE text immediately with zero buffering; hold back only the shortest possible trailing prefix (bounded by `max_placeholder_len`, typically 32–64 bytes, safe across UTF-8 and arbitrary chunk splits) when a potential `[` placeholder or configured substitute prefix is seen, then flush immediately once resolved or disproved. O(1) memory overhead, no full-response buffering required for reversible redaction.
+   - Reserve bounded full-response buffering (`BufferedOutputPolicy`, `16 MiB` text / `32 MiB` event caps) strictly for workspaces that opt into synchronous semantic/regex `post_response` blocking/redaction.
+4. **Unified pluggable guardrails (no special-cased built-in path):**
+   - Move Niu's built-in guardrails (`apps/gateway/src/guardrails/`) into a pure crate (`crates/guardrails`) and package the default implementation as a built-in `FilterHook` provider (`niu-guardrails-basic`).
    - Re-express the existing external detector protocol (`schema_version: 1`, `detector_revision`, `verdict: clear|matched`) as an internal adapter implementing `FilterHook`, preserving its consent, `configuration_fingerprint`, `CostMode`, and `verdict` validation guarantees.
-5. **Disconnect / cancellation accounting:**
-   - Evaluate OpenGuardrails' `run_to_end` / `PassThrough::drain()` pattern selectively: for already-dispatched **non-streaming** requests, completing the upstream read in a bounded background task allows exact usage settlement instead of leaving an indefinite `may_have_executed` hold; for **long SSE streams**, continue honoring upstream cancellation when the Provider stops billing on disconnect (per `docs/reference/current-chat-messages-cancellation.md`).
+   - Operators and distributions can cleanly substitute or chain a professional implementation (`plugins/openguardrails-bridge`, or commercial `compliance` plugins in `niu-io/plugins`) in the exact same slot.
+5. **Disconnect / cancellation accounting (decided):**
+   - Adopt bounded background completion for **already-dispatched non-streaming** upstream calls when the client disconnects before reading the response: finish reading upstream up to the remaining request deadline, record canonical `usage`, and settle honestly instead of leaving an indefinite `may_have_executed` hold.
+   - For **long SSE streams**, continue honoring upstream cancellation when the Provider stops billing on disconnect (per `docs/reference/current-chat-messages-cancellation.md`).
 
 ## 5. External Sidecar Security Boundary
 
@@ -162,11 +164,19 @@ Clearly separate two plugin trust tiers so community/self-hosted deployments can
 
 | Attribute | Build-Time Platform Plugins (`EnterpriseRuntime`) | Operator-Configured External Sidecars (New) |
 | --- | --- | --- |
-| Registration | Immutable `NIU_PLUGIN_MANIFEST_PATH`, pinned to `NIU_CORE_GIT_COMMIT` | Explicit operator config (TOML / env), disabled by default |
+| Registration | Immutable `NIU_PLUGIN_MANIFEST_PATH`, pinned to `NIU_CORE_GIT_COMMIT` | Durable PostgreSQL config managed via Admin API/UI (plus TOML/env bootstrap defaults), disabled by default |
 | Transport | Private Unix socket only | Private Unix socket, loopback HTTP, or allowlisted HTTPS (`redirect: none`) |
 | Auth | Gateway-signed Ed25519 JWS (`aud`, method, path, body digest, `<= 60s` expiry) | Server-env bearer token (never client key, never raw user session) |
-| Database / Routes | Own PostgreSQL role & `/api/plugins/v1/{id}/…` routes | Zero database access; zero public routes exposed through Niu |
+| Database / Routes | Own PostgreSQL role & `/api/plugins/v1/{id}/…` routes | Zero direct plugin DB access; config persisted by Niu core, zero public plugin routes exposed |
 | Failure scope | Manifest declares `required` vs. optional | Always isolated behind per-sidecar semaphore, timeout, and half-open circuit breaker; never takes down `/readyz` |
+
+### Admin API & Dashboard Surface (Phase 1 Requirement)
+
+Ship management endpoints and UI in Phase 1 alongside deployment bootstrap defaults:
+
+- **Admin API:** Single-word-per-segment routes under `/api/v1/admin/filters` (list/create/update/toggle/health-test external sidecar entries and view active `configuration_fingerprint`, circuit-breaker state, and dropped/error counters; bearer env var name is referenced, never raw secret material returned).
+- **Workspace Opt-in:** Compact toggle and explicit consent review under the workspace Guardrails page (preserving `niu-imj` consent + SHA-256 fingerprint re-approval whenever processing semantics or sidecar endpoints change).
+- **UI invariants:** Shared shadcn primitives only, `DropdownMenu` for choice controls, single-level `Dialog` for mutations, zero internal UUIDs displayed, durable PostgreSQL source of truth.
 
 ### Mandatory Sidecar Controls
 
@@ -219,9 +229,9 @@ This roadmap sequences high-value, low-risk improvements before bridge integrati
 
 | Phase | Scope | Key Deliverables |
 | --- | --- | --- |
-| **Phase 0: High-ROI Core Absorption** | Zero plugin-API breakage; immediate Tier 1 wins | 1. Extract `apps/gateway/src/guardrails/` into a pure, dependency-light crate (`crates/guardrails`). Add keyword pre-filter + Shannon entropy threshold secret rules (porting selected Gitleaks MIT / OpenGuardrails Apache-2.0 patterns with `NOTICE` / `THIRD-PARTY-NOTICES.md` attribution) and stateless `redact` / `restore` (numbered placeholders + overlap resolution + digit-layout reshaping).<br>2. Add `ArcSwap` + `AtomicU64` single-flight recovery probe slot and failure-class tiered backoff (respecting `Retry-After` + ±10% jitter) for Provider/key cooldowns (modeling `holds.rs`).<br>3. Add a reproducible concurrent & SSE streaming TTFT benchmark harness (preflight request-count check, steady-state TTFT P99, cgroup CPU/req; separate "with PG ledger" vs. "proxy-only" profiles) and measure `mimalloc` + inline zero-hop streaming gains.<br>4. Converge `niu-login` / `niu-profile` conventions toward a unified non-interactive `niu` CLI spec (`-o json`, stable exit codes `0/1/2/3/4`, `doctor`, `launch <agent> --print`, concise `/v1/decisions` debug flag, and SOP guidance in coding-agent skills). |
-| **Phase 1: Unified Filter / Observer Pipeline** | Minimal `plugin-api` extension + coordinator wiring | 1. Extend `crates/plugin-api` additively with `ShadowObserver`, `FilterDecision::{Observe, Redact(edits + restore_map), Deny}`, and `StreamUse` negotiation while preserving `niu.plugin.v1` compatibility.<br>2. Wire local guardrails, adapted `detector.rs`, `StreamOutputObservation`, and `EnterpriseRuntime::hooks` into one `RequestCoordinator` across `pre_dispatch`, `post_response`, and async `shadow`.<br>3. Implement the operator-configured external sidecar boundary (consent, SHA-256 fingerprint, SSRF checks, semaphore, timeout, single-flight circuit breaker, drop-on-full shadow queue).<br>4. Evaluate bounded background completion for already-dispatched non-streaming client disconnects to settle exact usage instead of holding open reservations indefinitely. |
-| **Phase 2: `plugins/openguardrails-bridge`** | Thin external adapter | 1. Build standalone `openguardrails-bridge` mapping `POST /api/guardrails/evaluate` per Section 6.<br>2. Validate end-to-end against a real containerized OpenGuardrails instance in `shadow` mode, then opt-in `pre_dispatch` secret `redact` + `restore`, then `deny`.<br>3. Keep all Tier 1 regressions (tool calling, extended thinking, `>= 20 MiB` multimodal, honest accounting) covered by automated tests. |
+| **Phase 0: Pure Guardrails Extraction, Perf & CLI Foundations** | Zero plugin-API breakage; immediate Tier 1 wins | 1. Extract `apps/gateway/src/guardrails/` into a pure crate (`crates/guardrails`) behind a clean `FilterHook`-ready engine. Ship the built-in open-source `niu-guardrails-basic` rule pack with keyword pre-filter + Shannon entropy threshold secret rules (porting high-confidence Gitleaks MIT / OpenGuardrails Apache-2.0 patterns with `NOTICE` / `THIRD-PARTY-NOTICES.md` attribution) and stateless `redact` / `restore` (numbered placeholders, overlap resolution, digit-layout reshaping). Default active mode: non-mutating `observe` (metadata alerts only).<br>2. Add `ArcSwap` + `AtomicU64` single-flight recovery probe slot and failure-class tiered backoff (respecting `Retry-After` + ±10% jitter) for Provider/key cooldowns (modeling `holds.rs`).<br>3. Add a reproducible concurrent & SSE streaming TTFT benchmark harness (preflight request-count check, steady-state TTFT P99, cgroup CPU/req; separate "with PG ledger" vs. "proxy-only" profiles) and measure `mimalloc` + inline zero-hop streaming gains.<br>4. Build the unified non-interactive Rust CLI (`niu`, shipped via static release archives + thin npm launcher reusing `~/.config/niu/profiles/<name>.json` and `.niu-profile` from `@niu-io/agent-connect`): `-o json`, stable exit codes `0/1/2/3/4`, `doctor`, `launch <agent> --print`, concise `/v1/decisions` debug flag, and SOP updates in coding-agent skills. |
+| **Phase 1: Unified Filter / Observer Pipeline + Admin UI** | Additive `plugin-api` evolution + coordinator wiring + management plane | 1. Extend `crates/plugin-api` additively with `ShadowObserver`, `FilterDecision::{Observe, Redact(edits + restore_map), Deny}`, and `StreamUse` negotiation while preserving `niu.plugin.v1` compatibility.<br>2. Wire `niu-guardrails-basic` (swappable default provider), adapted `detector.rs`, `StreamOutputObservation`, and `EnterpriseRuntime::hooks` into one `RequestCoordinator` across `pre_dispatch`, `post_response`, and async `shadow`.<br>3. Implement the **sliding-window streaming placeholder restorer** (O(1) memory, zero TTFT stall when no prefix matches, UTF-8 & chunk-boundary safe).<br>4. Implement bounded background completion for already-dispatched **non-streaming** client disconnects so exact usage settles instead of holding open reservations.<br>5. Ship durable sidecar config storage, `/api/v1/admin/filters` API, and Dashboard Admin + workspace opt-in/consent UI (preserving `niu-imj` SHA-256 fingerprint, SSRF checks, semaphore, timeout, single-flight circuit breaker, drop-on-full shadow queue). |
+| **Phase 2: `plugins/openguardrails-bridge`** | Thin external adapter (replaceable Pro slot) | 1. Build standalone `openguardrails-bridge` mapping `POST /api/guardrails/evaluate` per Section 6.<br>2. Validate end-to-end against a real containerized OpenGuardrails instance in `shadow` mode, then opt-in `pre_dispatch` secret `redact` + streaming `restore`, then `deny`.<br>3. Keep all Tier 1 regressions (tool calling, extended thinking, `>= 20 MiB` multimodal, honest accounting) covered by automated tests. |
 
 ### What We Deliberately Do Not Adopt
 
@@ -235,17 +245,18 @@ This roadmap sequences high-value, low-risk improvements before bridge integrati
 
 Before closing Phase 1 / Phase 2 implementation beads:
 
-1. **Zero-overhead default:** Workspaces with no active rules/sidecars make zero external requests and pass the SSE streaming TTFT benchmark without measurable regression.
-2. **Protocol & multimodal fidelity (`niu-e8z1.27`):** Tool-calling, extended thinking, and vision/PDF requests across all 4 protocols succeed with local rules, shadow observers, and `openguardrails-bridge` enabled.
-3. **Consent & privacy (`niu-imj`):** Absent consent, unauthorized workspace, or stale `configuration_fingerprint` prevents live dispatch to external sidecars; outbound payloads contain zero Provider keys, client tokens, or commercial margin fields.
-4. **Shadow isolation:** Hanging, 500ing, or unreachable shadow sidecars cause zero added error rate and zero tail-latency blowup; full queues drop and increment counters cleanly.
-5. **Accounting truth:** Pre-dispatch `Deny` releases holds immediately; post-dispatch `Deny`/timeout/error still records usage and settles the attempt; circuit-breaker recovery admits exactly one probe flight after `Retry-After` expires.
-6. **4-Client Live Gate:** Decken, Supen, unmodified Claude Code, and unmodified Codex CLI pass live end-to-end checks before promoting any `release/*` change containing these phases to `main`.
+1. **Non-destructive, zero-overhead default:** Default `niu-guardrails-basic` runs in non-mutating `observe` mode with zero external calls and zero measurable TTFT regression on the SSE streaming benchmark; unconfigured workspaces send zero traffic to external sidecars.
+2. **Protocol & multimodal fidelity (`niu-e8z1.27`):** Tool-calling, extended thinking, and vision/PDF requests across all 4 protocols succeed with `niu-guardrails-basic`, shadow observers, and `openguardrails-bridge` enabled.
+3. **Sliding-window streaming `redact + restore`:** Arbitrary chunk splits and UTF-8 boundaries across placeholders restore accurately with O(1) memory and zero buffering stall on ordinary text.
+4. **Consent & privacy (`niu-imj`):** Absent consent, unauthorized workspace, or stale `configuration_fingerprint` prevents live dispatch to external sidecars; outbound payloads contain zero Provider keys, client tokens, or commercial margin fields.
+5. **Shadow isolation & Admin UI hygiene:** Hanging, 500ing, or unreachable shadow sidecars cause zero added error rate and zero tail-latency blowup; full queues drop and increment counters cleanly; Admin/workspace filter UI passes desktop (light/dark) and narrow (`390x844`) browser verification.
+6. **Accounting truth:** Pre-dispatch `Deny` releases holds immediately; post-dispatch `Deny`/timeout/error still records usage and settles the attempt; already-dispatched non-streaming client disconnects settle usage via bounded background completion; circuit-breaker recovery admits exactly one probe flight after `Retry-After` expires.
+7. **4-Client Live Gate:** Decken, Supen, unmodified Claude Code, and unmodified Codex CLI pass live end-to-end checks before promoting any `release/*` change containing these phases to `main`.
 
-## 9. Open Questions for Review
+## 9. Resolved Design Decisions (2026-12-22)
 
-1. **Sidecar configuration plane:** Should operator-configured external sidecars live strictly in deployment config (TOML/env, restart to change) for Phase 1, or also expose an Admin API/UI page with workspace opt-in toggles and consent tracking?
-2. **Streaming `redact + restore`:** Is non-streaming + bounded-buffer SSE sufficient for Phase 1/2, or is low-TTFT sliding-window SSE placeholder restoration required from day one?
-3. **Non-streaming disconnect settlement:** Should Niu drain already-dispatched non-streaming upstream calls in a bounded background task (e.g., up to remaining request deadline) so exact usage settles instead of leaving open holds?
-4. **License & attribution packaging:** Confirm which exact Gitleaks / OpenGuardrails rule definitions should be ported into `crates/guardrails` vs. invoked strictly over the external `openguardrails-bridge` HTTP boundary.
-5. **Scope split for `niu` CLI:** Should unified `niu` CLI live as an evolution of `sdks/agent-connect` (Node) or as a dedicated Rust binary sharing workspace crates?
+1. **Sidecar configuration plane — Admin API & UI included in Phase 1:** Ship durable PostgreSQL-backed Admin API (`/api/v1/admin/filters`) and Dashboard management/workspace opt-in views in Phase 1 alongside TOML/env bootstrap defaults, preserving `niu-imj` consent + SHA-256 `configuration_fingerprint` verification.
+2. **Streaming `redact + restore` — sliding-window restorer from day one:** Build the O(1)-memory, zero-TTFT-stall sliding-window streaming placeholder restorer directly in Phase 1 (emitting non-matching text immediately and holding back only potential placeholder/substitute prefixes across chunk and UTF-8 boundaries).
+3. **Non-streaming disconnect settlement — enabled (bounded):** Complete already-dispatched non-streaming upstream reads in a bounded background task (capped by remaining request deadline) so exact usage settles instead of leaving open `may_have_executed` holds. Long SSE streams continue honoring upstream cancellation when the Provider stops billing on disconnect.
+4. **Built-in guardrails unified & swappable — `niu-guardrails-basic` on in `observe` mode by default:** Extract built-in guardrails into `crates/guardrails` and wire `niu-guardrails-basic` through the exact same `FilterHook` slot as professional plugins (`plugins/openguardrails-bridge` or commercial `compliance` plugins). Enable `niu-guardrails-basic` by default strictly in **non-mutating `observe` mode** (high-confidence secret-leak metadata alerts using Gitleaks MIT / OpenGuardrails Apache-2.0 keyword pre-filter + Shannon entropy rules, with proper `NOTICE` / `THIRD-PARTY-NOTICES.md` attribution)—preserving Iron Law 1 and avoiding unexpected prompt mutation (`niu-e8z1.27`). Workspaces opt into `redact` (+ streaming `restore`), `deny`, or Pro replacement cleanly via the same interface.
+5. **`niu` CLI runtime — Rust binary (`apps/cli`) with optional thin npm launcher:** Choose Rust over Node for the unified `niu` CLI so it shares Cargo workspace types/contracts directly (zero TS/Rust drift), ships as a zero-dependency single static binary with ~5 ms startup, integrates cleanly with CI/containers/sandboxes, and guarantees strict JSON/exit-code contracts (`0/1/2/3/4`). Keep `@niu-io/mcp` in Node/TS (MCP ecosystem standard) and preserve full profile compatibility (`~/.config/niu/profiles/<name>.json` and `.niu-profile`) with `@niu-io/agent-connect` (`niu-login` / `niu-profile`), optionally shipping a thin npm wrapper around the prebuilt Rust binary.
