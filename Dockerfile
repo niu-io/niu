@@ -35,6 +35,10 @@ ARG NIU_CORE_GIT_COMMIT
 ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
 COPY apps/gateway apps/gateway
+# Cargo resolves all workspace manifests. The historical upgrade build also
+# uses this recipe with releases that predate the CLI workspace member.
+RUN --mount=type=bind,source=apps,target=/source-apps,readonly \
+    if [ -f /source-apps/cli/Cargo.toml ]; then cp -R /source-apps/cli apps/cli; fi
 COPY crates crates
 COPY plugins plugins
 COPY tests/extensions/reference-extension tests/extensions/reference-extension
