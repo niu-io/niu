@@ -11,6 +11,7 @@ pub(crate) mod asset_updates;
 mod bootstrap;
 mod catalog_compiler;
 pub(crate) mod catalog_sync;
+pub(crate) mod price_sources;
 pub(crate) mod crypto;
 mod models;
 pub(crate) mod onboarding;

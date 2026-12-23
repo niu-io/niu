@@ -57,6 +57,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1pricing~1{revision}'
   /api/v1/admin/providers/{provider}/estimate:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1estimate'
+  /api/v1/admin/providers/{provider}/prices:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1prices'
   /api/v1/admin/providers/{provider}/pricing:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1pricing'
   /api/v1/admin/providers/connections/{id}/import:

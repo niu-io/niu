@@ -794,6 +794,10 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
         get(crate::providers::adapter_metadata),
     )
     .route(
+        "/api/v1/admin/providers/{provider}/prices",
+        get(crate::vendors::price_sources::get).post(crate::vendors::price_sources::save),
+    )
+    .route(
         "/api/v1/admin/providers/{provider}/pricing",
         get(crate::providers::adapter_pricing).post(crate::providers::capture_adapter_pricing),
     )

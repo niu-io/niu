@@ -246,6 +246,25 @@ export type ProviderServiceDescriptor = {
   price_source: string;
   adapter_version: string; capabilities: string[]; price_currency: string | null;
 };
+export type ReferenceRate = { tier: string; meter: string; unit: string; amount: string; condition: string; paragraph: number };
+export type ProviderPriceSource = {
+  configured: boolean;
+  data: null | {
+    url: string; revision: number; daily: boolean; bps: number; checked: string | null;
+    status: 'idle' | 'queued' | 'running' | 'failed' | 'partial' | 'ready';
+    failures: string[];
+    adjustments: Record<string,{bps:number | null; fixed: Omit<ReferenceRate,'paragraph'>[]}>;
+    quotes: Record<string, {
+      source: string; digest: string; extractor: string; paragraphs: string[];
+      attempts: {model:string; ms:number; cost:number|null; tokens:number|null}[];
+      quote: {model:string; rates:ReferenceRate[]; images:{resolution:string; tokens:number; paragraph:number}[]};
+    }>;
+  };
+};
+export type ProviderPriceChange =
+  | {url:string; revision:number; daily:boolean; sync:boolean; bps:number}
+  | {model:string; revision:number; digest:string; bps:number|null; amounts:(string|null)[]};
+
 export type ProviderPriceEvidence = {
   normalization_version: number; source_digest: string | null; source_version: string | null; conditions: Array<{id:string;description:string}>;
   observed_at_ms: number | null;
@@ -2605,6 +2624,12 @@ export class NiuAdminClient {
   /** Supported service implementations, separate from wire formats and saved connections. */
   listProviderPresets(options?: RequestOptions): Promise<{data: ProviderServiceDescriptor[]}> {
     return this.request('/admin/providers/presets', undefined, options);
+  }
+  getProviderPriceSource(providerId:string, options?:RequestOptions):Promise<ProviderPriceSource> {
+    return this.request(`/admin/providers/${uuid(providerId)}/prices`, undefined, options);
+  }
+  updateProviderPriceSource(providerId:string, change:ProviderPriceChange, options?:RequestOptions):Promise<ProviderPriceSource> {
+    return this.request(`/admin/providers/${uuid(providerId)}/prices`, change, options, 'POST');
   }
   /** Advertised evidence only. Partial ratios are not a monetary quote or customer tariff. */
   discoverProviderPricing(providerId: string, options?: RequestOptions): Promise<{data: ProviderPriceEvidence; integration: ProviderIntegration}> {

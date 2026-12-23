@@ -1,3 +1,4 @@
+import { PriceReference } from './PriceSource';
 import { fetchAllStandardTextPrices } from '@/features/retail-pricing/api';
 import { Check, ChevronDown, Info, X } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -156,6 +157,7 @@ function CostDifference({ costs, model, currency }: { costs: Rates[]; model: Can
 }
 
 function EditCost({
+  path,
   row,
   token,
   providerId,
@@ -164,6 +166,7 @@ function EditCost({
   endpoint,
 }: {
   endpoint?: string;
+  path:string;
   row: Row;
   token: string;
   providerId: string;
@@ -479,6 +482,18 @@ function EditCost({
       setBusy(false);
     }
   }
+  if (!editing && !fixedSource && /^(?:models\/)?gemini-(?:nano-banana-|.*-image(?:-|$))/.test(m.upstream_model)) {
+    return <Dialog open onOpenChange={v=>{if(!v)onClose()}}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader><DialogTitle>{t('Image cost reference','图片成本参考')}</DialogTitle>
+          <DialogDescription>{m.upstream_model} · {t('Text rates alone cannot cover image output.','仅填写文本单价无法覆盖图片输出。')}</DialogDescription></DialogHeader>
+        <PriceReference showMissing token={token} providerId={providerId} model={m.upstream_model}/>
+        <DialogFooter><Button variant="outline" onClick={onClose}>{t('Close','关闭')}</Button>
+          <Button asChild><Link to={path+'/settings?price='+encodeURIComponent(m.upstream_model.replace(/^models\//,''))}>{t('Review price source','核对价格来源')}</Link></Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>;
+  }
   return (
     <Dialog
       open
@@ -496,6 +511,11 @@ function EditCost({
               : m.short_label ? ` · ${m.short_label}` : ''}
           </DialogDescription>
         </DialogHeader>
+        <PriceReference token={token} providerId={providerId} model={m.upstream_model}
+          apply={!editing && !fixedSource && !agreed && !missing.length && !draft.some(r=>fields.some(k=>r[k])) && draft.length===1 && !busy ? (input,output,cache)=>{
+            setSource('USD'); setMode('detail'); setConfirmed(false); setFactor('');
+            setDraft([{...draft[0],prompt_rate:input,completion_rate:output,cached_prompt_rate:cache}]);
+          } : undefined}/>
         {row.referenceOnly && <PublicQuote model={row.referenceOnly} imported />}
         {offer && !offer.active && (
           <p className="text-sm text-muted-foreground">
@@ -2646,7 +2666,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         </Dialog>
       )}
       {edit && (
-        <EditCost
+        <EditCost path={path}
           row={edit}
           endpoint={keys.find((key) => key.id === edit.model.vendor_id)?.api_base}
           token={token}
