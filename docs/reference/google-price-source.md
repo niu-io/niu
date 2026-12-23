@@ -22,3 +22,9 @@ After sync, search for an exact model and expand the evidence. Review tier, unit
 Enter 80 to estimate 80% of list price. A model percentage overrides the Provider percentage. A fixed amount in the source currency overrides both for the same tier, meter, unit and condition. Clear overrides to resume inheritance. An eligible empty Standard text draft can be filled explicitly in **Models and costs**. Confirm through the existing procurement flow. Image, conditional and unsupported meters remain review-only. Per-image examples cover output only. Never substitute them for text or total request costs.
 
 The JavaScript administrator client exposes `getProviderPriceSource` and `updateProviderPriceSource`. Send `kind` as `api` or `doc` for source changes. Use the returned revision (zero on creation). Pass ordered fixed amounts as decimal strings or null, together with the current model digest. After a conflict, reread before editing. Poll while queued or running and inspect failures on partial results.
+
+## Apply reviewed costs
+
+Open **Models and costs → More pricing options → Review cost changes**. The current filters determine the scope. The preview compares existing purchase amounts with the discounted Standard rates for the exact upstream ID. Fixed amounts and model percentages take priority. Incomplete prices, incompatible schedules, currency changes and shared non-owner routes are excluded.
+
+Select changes explicitly. Confirming replaces the selected purchase amounts, including previous edits to those amounts. Existing request fees, activation state and selling prices are preserved. The dashboard checks the source revision before submitting. Each offer is saved separately with its expected revision. If a write fails, earlier saves remain committed. Refresh and review remaining changes before retrying.

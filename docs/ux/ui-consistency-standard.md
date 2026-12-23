@@ -469,3 +469,4 @@ Model editing must preserve the selected key and model through save and review. 
 - Match exact model IDs. Show image output separately from text. Never offer a text-only verification flow for an unpriced Google image model. Estimate resolution costs only from a compatible image token rate and an explicit token count.
 - Apply fixed meter amounts before model percentages and Provider percentages. Source refreshes preserve manual choices. Show mismatched overrides and stale prices for review. Only an explicit action may fill a compatible empty cost draft.
 - Use one Provider settings dialog with a DropdownMenu for API or Document and a public HTTPS URL. Warn before a source change clears estimates and overrides. Never reuse fixed amounts across currencies.
+- Batch cost reviews start with no selection. Show current and proposed amounts in the same currency and unit, preserve paused offers, and distinguish saved rows from unconfirmed rows if the batch stops.

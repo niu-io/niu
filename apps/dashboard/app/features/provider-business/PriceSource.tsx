@@ -40,7 +40,7 @@ function publicUrl(link: string, kind: 'api' | 'doc') {
       !/\s/.test(link) &&
       link.length <= 2048 &&
       (!u.hash ||
-        (kind === 'doc' && link.startsWith(google + '#') && /^#[a-zA-Z0-9_.-]{1,128}$/.test(u.hash)))
+        (kind === 'doc' && link.startsWith(`${google}#`) && /^#[a-zA-Z0-9_.-]{1,128}$/.test(u.hash)))
     );
   } catch {
     return false;
@@ -65,7 +65,7 @@ function currentRule(source: Source, id: string) {
   const rule = source.adjustments?.[id];
   return (rule?.currency ?? 'USD') === (source.quotes[id]?.currency ?? 'USD') ? rule : undefined;
 }
-function cost(rate: Rate, source: Source, id: string) {
+export function cost(rate: Rate, source: Source, id: string) {
   const rule = currentRule(source, id);
   return fixedRate(rate, rule) ?? discounted(rate.amount, rule?.bps ?? source.bps);
 }
@@ -88,8 +88,8 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
         <span className="text-muted-foreground">{snapshot.currency ?? 'USD'}</span>
         <span>{t('List', '公开价')}</span>
         <span>{bps / 100}%</span>
-        {rates.map((r, i) => (
-          <div className="contents" key={i}>
+        {rates.map((r) => (
+          <div className="contents" key={JSON.stringify(r)}>
             <div className="min-w-0 break-words">
               {r.tier} · {names[r.meter] ?? r.meter}
               <p className="text-xs text-muted-foreground">
@@ -106,7 +106,7 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
           </div>
         ))}
       </div>
-      {rule && rule.fixed.some((f) => !rates.some((r) => fixedRate(r, { bps: null, fixed: [f] }))) && (
+      {rule?.fixed.some((f) => !rates.some((r) => fixedRate(r, { bps: null, fixed: [f] }))) && (
         <p role="alert">
           {t(
             'Some fixed prices no longer match the current units. Review before use.',
@@ -117,7 +117,7 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
       {images.length > 0 && (
         <p className="text-xs text-muted-foreground">
           {t('Tokens per image', '每张图片 Token 数')} ·{' '}
-          {images.map((i) => i.resolution + ' × ' + i.tokens).join(' / ')}
+          {images.map((i) => `${i.resolution} × ${i.tokens}`).join(' / ')}
           {imageRates.length === 1 && (snapshot.currency ?? 'USD') === 'USD' && (
             <span className="mt-1 block">
               {t('Estimated Standard image output only', '仅预估标准图片输出费用')} ·{' '}
@@ -126,7 +126,7 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
                   const [whole, fraction = ''] = cost(imageRates[0], source, model).split('.');
                   const nanos =
                     (BigInt(whole + fraction.padEnd(9, '0')) * BigInt(i.tokens) + 999999n) / 1000000n;
-                  return i.resolution + ' $' + decimal(nanos.toString());
+                  return `${i.resolution} $${decimal(nanos.toString())}`;
                 })
                 .join(' / ')}
             </span>
@@ -144,7 +144,7 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
                 snapshot.currency || p.includes('$') || p.includes('SVG_LAYERING') || p.includes('requests'),
             )
             .map((p, i) => (
-              <p key={i}>{p}</p>
+              <p key={JSON.stringify([p,i])}>{p}</p>
             ))}
           <a className="underline" target="_blank" rel="noreferrer" href={snapshot.source}>
             {t('View source', '查看报价来源')}
@@ -175,7 +175,7 @@ export function PriceReference({
       .then((r) => {
         if (!c.signal.aborted) setSource(r.data);
       })
-      .catch(() => {});
+      .catch(() => { if (!c.signal.aborted) setSource(null); });
     return () => c.abort();
   }, [providerId, token]);
   const id = model.replace(/^models\//, '');
@@ -269,6 +269,7 @@ export default function PriceSource({ token, providerId }: Props) {
   const pending = data?.status === 'queued' || data?.status === 'running';
   useEffect(() => {
     const c = new AbortController();
+    if (reload) setError(false);
     let timer: number | undefined;
     async function read() {
       try {
@@ -410,7 +411,7 @@ export default function PriceSource({ token, providerId }: Props) {
           <p className="text-sm">
             {data.daily ? t('Daily', '每日同步') : t('Manual', '手动同步')} ·{' '}
             {t('Purchase percentage', '采购比例')} {data.bps / 100}% · {t('Models', '模型数')} {quotes.length}{' '}
-            {data.checked && ' · ' + new Date(data.checked).toLocaleString()}
+            {data.checked && ` · ${new Date(data.checked).toLocaleString()}`}
           </p>
           {data.status === 'idle' && (
             <p role="status">
@@ -526,15 +527,15 @@ export default function PriceSource({ token, providerId }: Props) {
             onChange={(e) => setPercent(e.target.value)}
           />
           {selected?.quote.rates.map((r, i) => (
-            <div key={i} className="grid grid-cols-[1fr_7rem] items-center gap-3">
-              <Label className="block min-w-0 break-words" htmlFor={'fixed-' + i}>
+            <div key={JSON.stringify(r)} className="grid grid-cols-[1fr_7rem] items-center gap-3">
+              <Label className="block min-w-0 break-words" htmlFor={`fixed-${i}`}>
                 {r.tier} · {r.meter.replaceAll('_', ' ')}
                 <span className="block text-xs font-normal text-muted-foreground">
                   {r.unit} · {r.condition}
                 </span>
               </Label>
               <Input
-                id={'fixed-' + i}
+                id={`fixed-${i}`}
                 inputMode="decimal"
                 value={amounts[i]}
                 placeholder={discounted(

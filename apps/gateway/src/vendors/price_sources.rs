@@ -625,11 +625,11 @@ async fn sync(
             failures.push(id.to_owned());
             continue;
         }
-        if let Some(saved) = state.store.price_evidence(&source, &digest).await.ok()? {
-            if reusable(&saved) {
-                quotes[id] = saved;
-                continue;
-            }
+        if let Some(saved) = state.store.price_evidence(&source, &digest).await.ok()?
+            && reusable(&saved)
+        {
+            quotes[id] = saved;
+            continue;
         }
         let Some(mut snapshot) = extract(client, key, id, &parts).await else {
             failures.push(id.to_owned());

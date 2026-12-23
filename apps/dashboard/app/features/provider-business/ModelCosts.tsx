@@ -1,3 +1,4 @@
+import { BatchCosts } from './BatchCosts';
 import { PriceReference } from './PriceSource';
 import { fetchAllStandardTextPrices } from '@/features/retail-pricing/api';
 import { Check, ChevronDown, Info, X } from 'lucide-react';
@@ -102,7 +103,7 @@ type Agreement = {
   effective_until?: string;
   terms_json: { term_kind: string }[];
 };
-type Row = {
+export type Row = {
   callableId?: string;
   referenceOnly?: ProviderCatalogModel;
   model: Candidate;
@@ -489,7 +490,7 @@ function EditCost({
           <DialogDescription>{m.upstream_model} · {t('Text rates alone cannot cover image output.','仅填写文本单价无法覆盖图片输出。')}</DialogDescription></DialogHeader>
         <PriceReference showMissing token={token} providerId={providerId} model={m.upstream_model}/>
         <DialogFooter><Button variant="outline" onClick={onClose}>{t('Close','关闭')}</Button>
-          <Button asChild><Link to={path+'/settings?price='+encodeURIComponent(m.upstream_model.replace(/^models\//,''))}>{t('Review price source','核对价格来源')}</Link></Button>
+          <Button asChild><Link to={`${path}/settings?price=${encodeURIComponent(m.upstream_model.replace(/^models\//,''))}`}>{t('Review price source','核对价格来源')}</Link></Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>;
@@ -1065,6 +1066,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const initialSnapshot = token ? peekQuery<{ keys: ProviderConnection[]; entries: { c: ProviderConnection; m: ProviderModel }[]; routes: Row[] }>(token, snapshotKey) : undefined;
   const [keys, setKeys] = useState<ProviderConnection[]>(() => initialSnapshot?.keys ?? []);
   const [entries, setEntries] = useState<{ c: ProviderConnection; m: ProviderModel }[]>(() => initialSnapshot?.entries ?? []);
+  const [batchCosts,setBatchCosts]=useState(false);
   const [adding, setAdding] = useState(false);
   const [editor, setEditor] = useState<ModelEditorTarget | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -1731,6 +1733,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuItem disabled={!filtered.length || checking || busy} onSelect={()=>setBatchCosts(true)}>
+                  {t('Review cost changes','批量更新成本')}
+                </DropdownMenuItem>
                 <DropdownMenuItem asChild>
                   <Link to={`${path}/models?view=text`}>{t('Procurement agreements', '采购约定')}</Link>
                 </DropdownMenuItem>
@@ -1790,6 +1795,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           </div>
         </div>
       )}
+      {batchCosts && <BatchCosts key={providerId} token={token} providerId={providerId} rows={filtered} close={()=>setBatchCosts(false)} refresh={reload}/>}
       {rows !== null && !platform && !edit && !adding && !autoAdd && !verify && <PricingCurrencyNotice />}
       {job && rows !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3.5 py-2.5 text-sm">

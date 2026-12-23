@@ -1481,6 +1481,14 @@ describe('Provider price sources', () => {
     expect(review).toBeLessThan(source.indexOf('<PriceReference token='));
     expect(source.slice(review, source.indexOf('</Dialog>', review))).not.toContain('save(');
   });
+  it('requires explicit selection and versioned procurement writes for price changes', () => {
+    const batch = readFileSync(resolve('app/features/provider-business/BatchCosts.tsx'), 'utf8');
+    expect(batch).toContain('data.revision !== revision');
+    expect(batch).toContain('expected_revision: o.revision');
+    expect(batch).toContain('activate: o.active');
+    expect(batch).toContain('!selected.has(o.id)');
+    expect(batch).not.toContain('/retail-pricing');
+  });
   it('keeps price estimates out of offer and retail writes', () => {
     const source = readFileSync(resolve('app/features/provider-business/PriceSource.tsx'), 'utf8');
     expect(source).toContain('<DropdownMenuItem');

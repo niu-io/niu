@@ -77,7 +77,7 @@ impl Store {
         status: &str,
         issue: Option<&str>,
     ) -> Result<(), StoreError> {
-        sqlx::query("UPDATE provider_price_sources SET quotes=$2, failures=$3,status=$4,issue=$5,checked=now(),lease=NULL,expires=NULL,due=CASE WHEN daily THEN now()+interval '1 day' END WHERE lease=$1 AND expires>now()")
+        sqlx::query("UPDATE provider_price_sources SET revision=revision+1, quotes=$2, failures=$3,status=$4,issue=$5,checked=now(),lease=NULL,expires=NULL,due=CASE WHEN daily THEN now()+interval '1 day' END WHERE lease=$1 AND expires>now()")
             .bind(lease).bind(quotes).bind(failures).bind(status).bind(issue).execute(&self.pool).await?;
         Ok(())
     }
