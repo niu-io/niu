@@ -21,15 +21,20 @@ def admin(path="", payload=None):
         return json.load(res)["data"]
 
 
-def check():
+def synchronize(url):
     provider = admin(payload={"name": "Price review " + secrets.token_hex(5)})
     path = "/" + provider["id"] + "/prices"
-    admin(path, dict(url=feed, kind="api", bps=8000, daily=False, sync=True, revision=0))
+    admin(path, dict(url=url, kind="api", bps=8000, daily=False, sync=True, revision=0))
     for _ in range(60):
         time.sleep(2)
         row = admin(path)
         if row["status"] not in ("queued", "running"):
             break
+    return row
+
+
+def check():
+    row = synchronize(feed)
     if row["status"] not in ("ready", "partial"):
         raise RuntimeError(row.get("issue") or row["status"])
     with urllib.request.urlopen(feed, timeout=20) as res:
@@ -54,3 +59,8 @@ def check():
 
 if __name__ == "__main__":
     check()
+    for url in ("https://fastrouter.wecitytech.com/api/pricing", "https://api.babelark.ai/api/pricing"):
+        result = synchronize(url)
+        if result["issue"] != "ratios" or result["quotes"] or result["status"] != "failed":
+            raise ValueError(f"Check current ratio feed {url} ({result['issue']})")
+        print(f"Verified {url} has no inferred monetary quotes for relative prices.")

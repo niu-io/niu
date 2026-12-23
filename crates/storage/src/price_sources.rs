@@ -43,7 +43,7 @@ impl Store {
         let result = sqlx::query(
             "INSERT INTO provider_price_sources AS p(provider_id,url,daily,bps,due,status,kind)
              SELECT $1,$2,$3,$4,CASE WHEN $6 OR $3 THEN now() END,CASE WHEN $6 OR $3 THEN 'queued' ELSE 'idle' END,$7
-             WHERE ($5=0 OR EXISTS(SELECT 1 FROM provider_price_sources WHERE provider_id=$1 AND revision=$5)) AND EXISTS(SELECT 1 FROM provider_businesses WHERE id=$1)
+             WHERE ($5=0 OR EXISTS(SELECT 1 FROM provider_price_sources WHERE provider_id=$1 AND revision=$5)) AND EXISTS(SELECT 1 FROM provider_businesses WHERE id=$1 AND deleted_at IS NULL FOR SHARE)
              ON CONFLICT(provider_id) DO UPDATE SET url=$2,kind=$7,daily=$3,bps=$4,revision=p.revision+1,
              issue=NULL,
              adjustments=CASE WHEN (p.kind,p.url)=($7,$2) THEN p.adjustments ELSE '{}' END,
