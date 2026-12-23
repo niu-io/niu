@@ -12,6 +12,8 @@ use std::{collections::HashSet, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
+mod feeds;
+
 const SOURCE: &str = "https://aistudio.google.com/docs/pricing";
 const ROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
 const MODELS: [&str; 2] = ["qwen/qwen3.8-flash", "deepseek/deepseek-v4.1-flash"];
@@ -24,6 +26,8 @@ fn key() -> Option<String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default = "document_kind")]
+    kind: String,
     url: String,
     daily: bool,
     bps: i32,
@@ -72,7 +76,7 @@ async fn adjust(state: &AppState, id: Uuid, input: Adjustment) -> Result<Json<Va
         }
     }
     let rule =
-        (input.bps.is_some() || !fixed.is_empty()).then(|| json!({"bps":input.bps,"fixed":fixed}));
+        (input.bps.is_some() || !fixed.is_empty()).then(|| json!({"currency":source["quotes"][&input.model]["currency"].as_str().unwrap_or("USD"),"bps":input.bps,"fixed":fixed}));
     if !state
         .store
         .adjust_price(id, input.revision, &input.model, &input.digest, rule)
@@ -97,6 +101,23 @@ fn valid_amount(amount: &str) -> bool {
         && amount.bytes().any(|b| b.is_ascii_digit() && b != b'0')
 }
 
+fn document_kind() -> String {
+    "doc".into()
+}
+
+fn url_allowed(kind: &str, url: &str) -> bool {
+    let (base, fragment) = url
+        .split_once('#')
+        .map_or((url, None), |(a, b)| (a, Some(b)));
+    matches!(kind, "api" | "doc")
+        && url.len() <= 2048
+        && !url.chars().any(char::is_whitespace)
+        && fragment.is_none_or(|f| kind == "doc" && base == SOURCE && identifier(f))
+        && base.starts_with("https://")
+        && niu_upstream::validate_public_endpoint_url(base).is_ok()
+        && reqwest::Url::parse(base).is_ok_and(|u| u.port_or_known_default() == Some(443))
+}
+
 fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -110,7 +131,16 @@ async fn view(state: &AppState, id: Uuid) -> Result<Json<Value>, ApiError> {
         .price_source(id)
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({"configured":key().is_some(),"data":data})))
+    let integration = state
+        .store
+        .provider_integration(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    let (docs, suggested) = feeds::options(&integration.effective_type);
+    Ok(Json(
+        json!({"native_documents":docs,"suggested":suggested,"configured":key().is_some(),"data":data}),
+    ))
 }
 
 /// ```openapi
@@ -120,7 +150,7 @@ async fn view(state: &AppState, id: Uuid) -> Result<Json<Value>, ApiError> {
 ///   "operation": {
 ///     "operationId": "getProviderPriceSource",
 ///     "summary": "Read public reference prices and purchase estimates",
-///     "description": "Platform administrators only. Google AI Studio public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.",
+///     "description": "Platform administrators only. API and document public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -149,6 +179,8 @@ async fn view(state: &AppState, id: Uuid) -> Result<Json<Value>, ApiError> {
 ///                 "data"
 ///               ],
 ///               "properties": {
+///                 "native_documents": {"type":"array","items":{"type":"string"}},
+///                 "suggested": {"type":["object","null"],"properties":{"kind":{"type":"string","enum":["api","doc"]},"url":{"type":"string"}}},
 ///                 "configured": {
 ///                   "type": "boolean"
 ///                 },
@@ -189,8 +221,8 @@ pub async fn get(
 ///   "method": "post",
 ///   "operation": {
 ///     "operationId": "updateProviderPriceSource",
-///     "summary": "Configure Google price sync or edit a model estimate",
-///     "description": "Platform administrators only. Google AI Studio public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.",
+///     "summary": "Configure public price sync or edit a model estimate",
+///     "description": "Platform administrators only. API and document public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -219,6 +251,8 @@ pub async fn get(
 ///                 "data"
 ///               ],
 ///               "properties": {
+///                 "native_documents": {"type":"array","items":{"type":"string"}},
+///                 "suggested": {"type":["object","null"],"properties":{"kind":{"type":"string","enum":["api","doc"]},"url":{"type":"string"}}},
 ///                 "configured": {
 ///                   "type": "boolean"
 ///                 },
@@ -256,6 +290,7 @@ pub async fn get(
 ///               {
 ///                 "type": "object",
 ///                 "properties": {
+///                   "kind": { "type":"string", "enum":["api","doc"], "default":"doc" },
 ///                   "url": {
 ///                     "type": "string",
 ///                     "format": "uri"
@@ -340,19 +375,12 @@ pub async fn save(
         Change::Source(s) => s,
         Change::Model(m) => return adjust(&state, id, m).await,
     };
-    if !(1..=10000).contains(&input.bps)
-        || (input.url != SOURCE
-            && !input
-                .url
-                .strip_prefix(SOURCE)
-                .and_then(|s| s.strip_prefix('#'))
-                .is_some_and(identifier))
-    {
+    if !(1..=10000).contains(&input.bps) || !url_allowed(&input.kind, &input.url) {
         return Err(ApiError::invalid_request(
-            "Use a Google AI Studio pricing URL and a valid percentage.",
+            "Use a public HTTPS price source without credentials or query parameters.",
         ));
     }
-    if (input.daily || input.sync) && key().is_none() {
+    if (input.daily || input.sync) && feeds::needs_key(&input.kind, &input.url) && key().is_none() {
         return Err(ApiError::invalid_request(
             "Platform price extraction is not configured.",
         ));
@@ -361,7 +389,7 @@ pub async fn save(
         .store
         .configure_prices(
             id,
-            &input.url,
+            (&input.kind, &input.url),
             input.daily,
             input.bps,
             input.revision,
@@ -498,6 +526,9 @@ fn valid(q: &Quote, id: &str, parts: &[String]) -> bool {
 
 async fn bounded(req: reqwest::RequestBuilder) -> Option<String> {
     let mut res = req.send().await.ok()?.error_for_status().ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
     let mut buf = Vec::new();
     while let Some(chunk) = res.chunk().await.ok()? {
         if buf.len() + chunk.len() > 2_000_000 {
@@ -543,7 +574,7 @@ async fn sync(
     url: &str,
     quotes: &mut Value,
 ) -> Option<Vec<String>> {
-    let doc = bounded(client.get(SOURCE)).await?;
+    let doc = feeds::read(SOURCE).await.ok()?;
     let anchor = url.split_once('#').map(|(_, s)| s);
     let mut failures = vec![];
     let mut found = HashSet::new();
@@ -639,7 +670,7 @@ async fn sync(
 }
 
 async fn run_one(state: &AppState, key: &str, client: &reqwest::Client, lease: Uuid) {
-    let (_, url, previous) = match state.store.claim_prices(lease).await {
+    let (kind, url, previous) = match state.store.claim_prices(lease).await {
         Ok(Some(job)) => job,
         Ok(None) => return,
         Err(_) => {
@@ -648,8 +679,17 @@ async fn run_one(state: &AppState, key: &str, client: &reqwest::Client, lease: U
         }
     };
     let mut next = previous.clone();
-    let (status, failures) = match sync(state, key, client, &url, &mut next).await {
-        Some(f) if f.is_empty() => ("ready", f),
+    let result = feeds::refresh(state, key, client, &kind, &url, &mut next).await;
+    let issue = result.as_ref().err().copied();
+    let (status, failures) = match result.ok() {
+        Some(f)
+            if f.is_empty()
+                && !next
+                    .as_object()
+                    .is_some_and(|q| q.values().any(|v| v["incomplete"] == true)) =>
+        {
+            ("ready", f)
+        }
         Some(f) => ("partial", f),
         None => {
             next = previous;
@@ -658,7 +698,7 @@ async fn run_one(state: &AppState, key: &str, client: &reqwest::Client, lease: U
     };
     if state
         .store
-        .finish_prices(lease, next, json!(failures), status)
+        .finish_prices(lease, next, json!(failures), status, issue)
         .await
         .is_err()
     {
@@ -667,7 +707,7 @@ async fn run_one(state: &AppState, key: &str, client: &reqwest::Client, lease: U
 }
 
 pub(crate) fn spawn(state: &AppState, mut stop: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
-    let key = key()?;
+    let key = key().unwrap_or_default();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(35))

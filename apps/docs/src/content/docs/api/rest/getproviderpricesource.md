@@ -7,7 +7,7 @@ description: "GET /api/v1/admin/providers/{provider}/prices"
 
 `GET /api/v1/admin/providers/{provider}/prices`
 
-Platform administrators only. Google AI Studio public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
+Platform administrators only. API and document public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
 
 Operation: `getProviderPriceSource`.
 
@@ -65,6 +65,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "native_documents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "suggested": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "api",
+            "doc"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
     "configured": {
       "type": "boolean"
     },
@@ -88,6 +112,6 @@ Platform administration required
 
 ## Behavior and supported scope
 
-Platform administrators only. Google AI Studio public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
+Platform administrators only. API and document public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
 
 **Supported scope:** implemented

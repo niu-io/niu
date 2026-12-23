@@ -247,22 +247,26 @@ export type ProviderServiceDescriptor = {
   adapter_version: string; capabilities: string[]; price_currency: string | null;
 };
 export type ReferenceRate = { tier: string; meter: string; unit: string; amount: string; condition: string; paragraph: number };
+export type PriceSourceKind = 'api' | 'doc';
 export type ProviderPriceSource = {
+  native_documents: string[];
+  suggested: {kind:PriceSourceKind;url:string} | null;
   configured: boolean;
   data: null | {
-    url: string; revision: number; daily: boolean; bps: number; checked: string | null;
+    kind:PriceSourceKind; issue:string|null; url: string; revision: number; daily: boolean; bps: number; checked: string | null;
     status: 'idle' | 'queued' | 'running' | 'failed' | 'partial' | 'ready';
     failures: string[];
-    adjustments: Record<string,{bps:number | null; fixed: Omit<ReferenceRate,'paragraph'>[]}>;
+    adjustments: Record<string,{currency?:'USD'|'CNY'; bps:number | null; fixed: Omit<ReferenceRate,'paragraph'>[]}>;
     quotes: Record<string, {
       source: string; digest: string; extractor: string; paragraphs: string[];
+      currency?:'USD'|'CNY'; incomplete?:boolean; omitted?:number;
       attempts: {model:string; ms:number; cost:number|null; tokens:number|null}[];
       quote: {model:string; rates:ReferenceRate[]; images:{resolution:string; tokens:number; paragraph:number}[]};
     }>;
   };
 };
 export type ProviderPriceChange =
-  | {url:string; revision:number; daily:boolean; sync:boolean; bps:number}
+  | {kind?:PriceSourceKind; url:string; revision:number; daily:boolean; sync:boolean; bps:number}
   | {model:string; revision:number; digest:string; bps:number|null; amounts:(string|null)[]};
 
 export type ProviderPriceEvidence = {

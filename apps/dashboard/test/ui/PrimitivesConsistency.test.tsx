@@ -1483,6 +1483,9 @@ describe('Provider price sources', () => {
   });
   it('keeps price estimates out of offer and retail writes', () => {
     const source = readFileSync(resolve('app/features/provider-business/PriceSource.tsx'), 'utf8');
+    expect(source).toContain('<DropdownMenuItem');
+    expect(source).toContain("['api', 'doc']");
+    expect(source).toContain('rule?.currency');
     expect(source).toContain('fixedRate(rate, rule) ?? discounted(');
     expect(source).not.toMatch(/\/(offers|agreements|retail-pricing)\b|localStorage/);
   });

@@ -1850,5 +1850,5 @@ impl Store {
     }
 }
 
-mod provider_prices;
 mod price_sources;
+mod provider_prices;

@@ -36601,7 +36601,7 @@ HTTP 409: Stale expected_revision or retired credential
 
 `GET /api/v1/admin/providers/{provider}/prices`
 
-Platform administrators only. Google AI Studio public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
+Platform administrators only. API and document public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
 
 Implementation: `implemented`. Operation: `getProviderPriceSource`.
 
@@ -36642,6 +36642,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "native_documents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "suggested": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "api",
+            "doc"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
     "configured": {
       "type": "boolean"
     },
@@ -36659,11 +36683,11 @@ HTTP 401: Authentication required
 
 HTTP 403: Platform administration required
 
-## Configure Google price sync or edit a model estimate
+## Configure public price sync or edit a model estimate
 
 `POST /api/v1/admin/providers/{provider}/prices`
 
-Platform administrators only. Google AI Studio public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
+Platform administrators only. API and document public prices and estimates are separate from active offers and selling prices. Revision zero creates a source. Set sync to queue extraction. Model overrides use the current snapshot digest and ordered amounts, with null entries inheriting the percentage. 10000 basis points represents the full price.
 
 Implementation: `implemented`. Operation: `updateProviderPriceSource`.
 
@@ -36702,6 +36726,14 @@ Content type: `application/json`.
     {
       "type": "object",
       "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "api",
+            "doc"
+          ],
+          "default": "doc"
+        },
         "url": {
           "type": "string",
           "format": "uri"
@@ -36785,6 +36817,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "native_documents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "suggested": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "api",
+            "doc"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
     "configured": {
       "type": "boolean"
     },

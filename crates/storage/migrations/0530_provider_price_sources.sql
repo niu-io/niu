@@ -1,6 +1,8 @@
 CREATE TABLE provider_price_sources (
  provider_id uuid PRIMARY KEY REFERENCES provider_businesses(id) ON DELETE CASCADE,
  url text NOT NULL,
+ kind text NOT NULL CHECK (kind IN ('api','doc')),
+ issue text,
  daily boolean NOT NULL,
  bps int NOT NULL CHECK (bps BETWEEN 1 AND 10000),
  revision bigint NOT NULL DEFAULT 1,

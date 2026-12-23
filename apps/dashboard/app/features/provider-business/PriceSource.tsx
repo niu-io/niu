@@ -1,4 +1,11 @@
 import { useEffect, useState } from 'react';
+import { Check, ChevronDown } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -20,7 +27,25 @@ type Source = NonNullable<Result['data']>;
 type Snapshot = Source['quotes'][string];
 type Rule = Source['adjustments'][string];
 type Props = { token: string; providerId: string };
-const url = 'https://aistudio.google.com/docs/pricing';
+const google = 'https://aistudio.google.com/docs/pricing';
+function publicUrl(link: string, kind: 'api' | 'doc') {
+  try {
+    const u = new URL(link);
+    return (
+      u.protocol === 'https:' &&
+      !u.username &&
+      !u.password &&
+      !u.port &&
+      !u.search &&
+      !/\s/.test(link) &&
+      link.length <= 2048 &&
+      (!u.hash ||
+        (kind === 'doc' && link.startsWith(google + '#') && /^#[a-zA-Z0-9_.-]{1,128}$/.test(u.hash)))
+    );
+  } catch {
+    return false;
+  }
+}
 const endpoint = (id: string) => `/api/v1/admin/providers/${encodeURIComponent(id)}/prices`;
 function discounted(amount: string, bps: number) {
   const [whole, fraction = ''] = amount.split('.');
@@ -36,14 +61,18 @@ function fixedRate(rate: Omit<Rate, 'paragraph'>, rule?: Rule) {
       r.condition === rate.condition,
   )?.amount;
 }
-function cost(rate: Rate, source: Source, id: string) {
+function currentRule(source: Source, id: string) {
   const rule = source.adjustments?.[id];
+  return (rule?.currency ?? 'USD') === (source.quotes[id]?.currency ?? 'USD') ? rule : undefined;
+}
+function cost(rate: Rate, source: Source, id: string) {
+  const rule = currentRule(source, id);
   return fixedRate(rate, rule) ?? discounted(rate.amount, rule?.bps ?? source.bps);
 }
 function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
   const { t } = useLocale();
   const { rates, images, model } = snapshot.quote;
-  const rule = source.adjustments?.[model];
+  const rule = currentRule(source, model);
   const bps = rule?.bps ?? source.bps;
   const imageRates = rates.filter(
     (r) => r.meter === 'image_output' && r.unit === '1M tokens' && r.tier === 'Standard',
@@ -56,7 +85,7 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
   return (
     <div className="min-w-0 space-y-3 text-sm">
       <div className="grid grid-cols-[1fr_auto_auto] items-baseline gap-x-3 gap-y-2 tabular-nums">
-        <span className="text-muted-foreground">USD</span>
+        <span className="text-muted-foreground">{snapshot.currency ?? 'USD'}</span>
         <span>{t('List', '公开价')}</span>
         <span>{bps / 100}%</span>
         {rates.map((r, i) => (
@@ -89,7 +118,7 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
         <p className="text-xs text-muted-foreground">
           {t('Tokens per image', '每张图片 Token 数')} ·{' '}
           {images.map((i) => i.resolution + ' × ' + i.tokens).join(' / ')}
-          {imageRates.length === 1 && (
+          {imageRates.length === 1 && (snapshot.currency ?? 'USD') === 'USD' && (
             <span className="mt-1 block">
               {t('Estimated Standard image output only', '仅预估标准图片输出费用')} ·{' '}
               {images
@@ -110,12 +139,15 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
         </summary>
         <div className="mt-2 space-y-2 break-words text-xs text-muted-foreground">
           {snapshot.paragraphs
-            .filter((p) => p.includes('$') || p.includes('SVG_LAYERING') || p.includes('requests'))
+            .filter(
+              (p) =>
+                snapshot.currency || p.includes('$') || p.includes('SVG_LAYERING') || p.includes('requests'),
+            )
             .map((p, i) => (
               <p key={i}>{p}</p>
             ))}
           <a className="underline" target="_blank" rel="noreferrer" href={snapshot.source}>
-            {t('View Google AI Studio prices', '查看 Google AI Studio 报价')}
+            {t('View source', '查看报价来源')}
           </a>{' '}
           · {snapshot.extractor}
         </div>
@@ -152,8 +184,8 @@ export function PriceReference({
     return showMissing ? (
       <p className="text-sm text-muted-foreground">
         {t(
-          'Check the Google price source in Provider settings for this exact model.',
-          '请在渠道设置中核对此型号的 Google 价格来源。',
+          'Check the price source in Provider settings for this exact model.',
+          '请在渠道设置中核对此型号的价格来源。',
         )}
       </p>
     ) : null;
@@ -161,17 +193,20 @@ export function PriceReference({
   const input = rates.find((r) => r.meter === 'input');
   const output = rates.find((r) => r.meter === 'text_output');
   const cache = rates.find((r) => ['cache', 'context_caching', 'cached_input'].includes(r.meter));
-  const compatible = rates.every(
-    (r) =>
-      r.unit === '1M tokens' &&
-      ((r === input && !r.condition) ||
-        (r === output && /^(including thinking tokens)?$/i.test(r.condition)) ||
-        (r === cache && (!r.condition || r.condition.startsWith('Implicit caching only')))),
-  );
+  const compatible =
+    !snapshot.incomplete &&
+    (snapshot.currency ?? 'USD') === 'USD' &&
+    rates.every(
+      (r) =>
+        r.unit === '1M tokens' &&
+        ((r === input && !r.condition) ||
+          (r === output && /^(including thinking tokens)?$/i.test(r.condition)) ||
+          (r === cache && (!r.condition || r.condition.startsWith('Implicit caching only')))),
+    );
   const stale = source.failures.includes(id) || !['ready', 'partial'].includes(source.status);
   return (
     <div className="min-w-0 space-y-2 rounded-lg border p-3">
-      <p className="text-sm font-medium">{t('Google AI Studio reference', 'Google AI Studio 参考价')}</p>
+      <p className="text-sm font-medium">{t('Public reference price', '公开参考价')}</p>
       <Review snapshot={snapshot} source={source} />
       {stale ? (
         <p className="text-sm">{t('Previous quote. Sync before using.', '上次报价，请同步后再使用。')}</p>
@@ -214,13 +249,14 @@ export default function PriceSource({ token, providerId }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
-  const [link, setLink] = useState(url);
+  const [kind, setKind] = useState<'api' | 'doc'>('api');
+  const [link, setLink] = useState('');
   const [daily, setDaily] = useState(false);
   const [percent, setPercent] = useState('100');
   const [selected, setSelected] = useState<Snapshot | null>(null);
   const [amounts, setAmounts] = useState<string[]>([]);
   function editModel(snapshot: Snapshot) {
-    const rule = result?.data?.adjustments?.[snapshot.quote.model];
+    const rule = result?.data ? currentRule(result.data, snapshot.quote.model) : undefined;
     setAmounts(snapshot.quote.rates.map((r) => fixedRate(r, rule) ?? ''));
     setPercent(rule?.bps ? String(rule.bps / 100) : '');
     setError(false);
@@ -251,11 +287,10 @@ export default function PriceSource({ token, providerId }: Props) {
     };
   }, [providerId, token, reload]);
   const bps = Math.round(Number(percent) * 100);
-  const valid =
-    /^\d{1,3}(\.\d{1,2})?$/.test(percent) &&
-    bps > 0 &&
-    bps <= 10000 &&
-    (link === url || (link.startsWith(url + '#') && /^[\w.-]{1,128}$/.test(link.slice(url.length + 1))));
+  const valid = /^\d{1,3}(\.\d{1,2})?$/.test(percent) && bps > 0 && bps <= 10000 && publicUrl(link, kind);
+  const needsKey = (type: string, location: string) =>
+    type === 'doc' && !result?.native_documents?.includes(location) && !result?.configured;
+  const noKey = needsKey(kind, link);
   async function saveModel() {
     if (!selected || !data) return;
     setBusy(true);
@@ -281,6 +316,7 @@ export default function PriceSource({ token, providerId }: Props) {
     setError(false);
     try {
       const next = await request<Result>(token, endpoint(providerId), 'POST', {
+        kind: open ? kind : data?.kind,
         url: open ? link : data?.url,
         daily: open ? daily : data?.daily,
         bps: open ? bps : data?.bps,
@@ -299,7 +335,7 @@ export default function PriceSource({ token, providerId }: Props) {
   }
   const quotes = Object.values(data?.quotes ?? {});
   const matches = quotes.filter(
-    (q) => quotes.length === 1 || q.quote.model.includes(query.trim().toLowerCase()),
+    (q) => quotes.length === 1 || q.quote.model.toLowerCase().includes(query.trim().toLowerCase()),
   );
   const message = (
     <p role="alert" className="text-sm text-destructive">
@@ -315,7 +351,7 @@ export default function PriceSource({ token, providerId }: Props) {
             <Button
               variant="outline"
               size="sm"
-              disabled={pending || busy || !result?.configured}
+              disabled={pending || busy || needsKey(data.kind, data.url)}
               onClick={() => void save(true)}
             >
               {pending ? t('Syncing…', '同步中…') : t('Sync now', '立即同步')}
@@ -327,7 +363,8 @@ export default function PriceSource({ token, providerId }: Props) {
             disabled={pending || busy || !result}
             onClick={() => {
               setError(false);
-              setLink(data?.url ?? url);
+              setKind(data?.kind ?? result?.suggested?.kind ?? 'api');
+              setLink(data?.url ?? result?.suggested?.url ?? '');
               setPercent(String((data?.bps ?? 10000) / 100));
               setDaily(data?.daily ?? false);
               setOpen(true);
@@ -351,20 +388,21 @@ export default function PriceSource({ token, providerId }: Props) {
           </Button>
         </div>
       )}
-      {result && !result.configured && (
+      {data && needsKey(data.kind, data.url) && (
         <p className="text-sm">
           {t('Configure the platform extraction key to sync prices.', '请配置平台提取密钥后再同步。')}
         </p>
       )}
       <p className="text-sm text-muted-foreground">
         {t(
-          'Google AI Studio prices are for review. Syncing preserves purchase costs and selling prices.',
-          'Google AI Studio 公开报价仅供核对，同步保留已有采购成本和售价。',
+          'Reference prices are for review. Syncing preserves purchase costs and selling prices.',
+          '公开报价仅供核对，同步保留已有采购成本和售价。',
         )}
       </p>
       {data && (
         <>
           <p className="break-all text-sm">
+            {data.kind === 'api' ? 'API' : t('Document', '文档')} ·{' '}
             <a href={data.url} className="underline" target="_blank" rel="noreferrer">
               {data.url}
             </a>
@@ -383,7 +421,41 @@ export default function PriceSource({ token, providerId }: Props) {
             </p>
           )}
           {data.status === 'failed' && (
-            <p role="alert">{t('Sync failed. Previous quotes retained.', '同步失败，已保留上次报价。')}</p>
+            <p role="alert" className="text-sm text-destructive">
+              {(
+                {
+                  ratios: t(
+                    'The feed only supplies multipliers. Provide a monetary price list.',
+                    '来源仅提供倍率，请改用有明确金额的价目表。',
+                  ),
+                  currency: t('The currency is missing or ambiguous.', '报价缺少明确的币种。'),
+                  destination: t(
+                    'Cannot connect to this public address. Check the host and DNS.',
+                    '无法连接此公开地址，请检查域名和 DNS。',
+                  ),
+                  unreadable: t(
+                    'Use a direct public link without login or redirects.',
+                    '请使用无需登录、不跳转的公开直链。',
+                  ),
+                  key: t('Document extraction needs a platform key.', '文档提取需要平台密钥。'),
+                  storage: t('Could not save the price snapshot.', '未能保存报价快照。'),
+                  size: t('The price list exceeds the sync limit.', '价目表超出同步大小限制。'),
+                } as Record<string, string>
+              )[data.issue ?? ''] ??
+                t(
+                  'No reliable rates found. Check the format and units.',
+                  '未读到可靠报价，请检查格式和单位。',
+                )}{' '}
+              {quotes.length > 0 && t('Previous quotes are for review only.', '旧报价仅供核对。')}
+            </p>
+          )}
+          {quotes.some((q) => q.incomplete) && (
+            <p className="text-sm text-muted-foreground">
+              {t(
+                'Some rates or conditions need review. Check the original source before using estimates.',
+                '部分计费项或条件需要核对，请对照原文确认后使用预估成本。',
+              )}
+            </p>
           )}
           {data.failures.length > 0 && (
             <p className="break-words text-sm text-destructive">
@@ -440,8 +512,8 @@ export default function PriceSource({ token, providerId }: Props) {
             <DialogDescription>
               {selected?.quote.model} ·{' '}
               {t(
-                'Leave blank to follow the Provider. Fixed USD amounts take priority. Live costs stay unchanged.',
-                '留空跟随渠道比例。固定美元金额优先，不改变生效中的成本。',
+                'Leave blank to follow the Provider. Fixed amounts in the source currency take priority. Live costs stay unchanged.',
+                '留空跟随渠道比例。原币固定金额优先，不改变生效中的成本。',
               )}
             </DialogDescription>
           </DialogHeader>
@@ -508,14 +580,54 @@ export default function PriceSource({ token, providerId }: Props) {
           <DialogHeader>
             <DialogTitle>{t('Price source', '价格来源')}</DialogTitle>
             <DialogDescription>
-              {t(
-                'Use the Google AI Studio pricing page for all models or a section link for one model. Extraction uses the platform account.',
-                '填写 Google AI Studio 价格页可同步全部模型，填写章节链接可只同步一个模型。提取费用由平台承担。',
-              )}
+              {kind === 'api'
+                ? t(
+                    'Enter a public JSON price feed. No Provider credentials are sent.',
+                    '填写公开 JSON 报价接口。系统不会发送渠道密钥。',
+                  )
+                : t(
+                    'Use a public pricing page or Markdown table. The platform pays for any model extraction.',
+                    '填写公开价格页或 Markdown 表格链接，模型提取费用由平台承担。',
+                  )}
             </DialogDescription>
           </DialogHeader>
+          <Label htmlFor="price-kind">{t('Source type', '来源类型')}</Label>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button id="price-kind" variant="outline" className="w-full justify-between">
+                {kind === 'api' ? 'API' : t('Document', '文档')}
+                <ChevronDown />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
+              {(['api', 'doc'] as const).map((type) => (
+                <DropdownMenuItem
+                  key={type}
+                  onSelect={() => {
+                    if (type === kind) return;
+                    setKind(type);
+                    setLink(
+                      data?.kind === type
+                        ? data.url
+                        : result?.suggested?.kind === type
+                          ? result.suggested.url
+                          : '',
+                    );
+                  }}
+                >
+                  {type === 'api' ? 'API' : t('Document', '文档')}
+                  {kind === type && <Check className="ml-auto" />}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Label htmlFor="price-url">{t('Pricing URL', '价格链接')}</Label>
-          <Input id="price-url" value={link} onChange={(e) => setLink(e.target.value.trim())} />
+          <Input
+            id="price-url"
+            placeholder="https://…"
+            value={link}
+            onChange={(e) => setLink(e.target.value.trim())}
+          />
           <Label htmlFor="price-percent">
             {t('Purchase percentage of list price (%)', '采购价占公开价的比例（%）')}
           </Label>
@@ -527,26 +639,46 @@ export default function PriceSource({ token, providerId }: Props) {
           />
           <Label>
             <Checkbox
-              disabled={!result?.configured && !daily}
+              disabled={noKey && !daily}
               checked={daily}
               onCheckedChange={(v) => setDaily(v === true)}
             />
-            {t('Check daily and extract changed sections', '每日检查，仅提取有变化的章节')}
+            {t('Check daily for price changes', '每日检查报价变化')}
           </Label>
-          {!valid && (
+          {noKey && (
+            <p className="text-sm">
+              {t(
+                'Configure the platform extraction key before syncing this document.',
+                '请先配置平台提取密钥，再同步这份文档。',
+              )}
+            </p>
+          )}
+          {data && (link !== data.url || kind !== data.kind) && (
+            <p className="text-sm">
+              {t(
+                'Changing the source clears previous estimates and overrides. Active offers stay unchanged.',
+                '更换来源会清空旧预估和单项覆盖，生效报价保持不变。',
+              )}
+            </p>
+          )}
+          {!valid && link && (
             <p role="alert">
               {t(
-                'Use a Google pricing link and a percentage from 0.01 to 100.',
-                '请填写 Google 价格链接和 0.01 至 100 的比例。',
+                'Use public HTTPS without credentials or query parameters and a percentage from 0.01 to 100.',
+                '请使用不含凭据和查询参数的公开 HTTPS 链接，比例为 0.01 至 100。',
               )}
             </p>
           )}
           {error && message}
           <DialogFooter>
-            <Button variant="outline" disabled={!valid || busy} onClick={() => void save(false)}>
+            <Button
+              variant="outline"
+              disabled={!valid || busy || (noKey && daily)}
+              onClick={() => void save(false)}
+            >
               {t('Save', '保存')}
             </Button>
-            <Button disabled={!result?.configured || !valid || busy} onClick={() => void save(true)}>
+            <Button disabled={noKey || !valid || busy} onClick={() => void save(true)}>
               {t('Save and sync', '保存并同步')}
             </Button>
           </DialogFooter>
