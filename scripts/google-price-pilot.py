@@ -5,11 +5,11 @@ import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import tempfile
 import urllib.request
 from decimal import Decimal
+from pathlib import Path
 
 SOURCE = "https://aistudio.google.com/docs/pricing"
 MODEL = "gemini-3.1-flash-lite"
@@ -160,16 +160,16 @@ def main():
     paragraphs = [" ".join(p.split()) for p in sections[0].split("\n\n") if p.strip()]
     quote, usage = extract(paragraphs, model)
     validate(quote, section, model)
-    snapshot = dict(
-        status="review_only",
-        source=SOURCE + "#" + model,
-        sha256=digest,
-        captured_at=datetime.datetime.now(datetime.UTC).isoformat(),
-        extractor=MODEL,
-        usage=usage,
-        quote=quote,
-        section=section,
-    )
+    snapshot = {
+        "status": "review_only",
+        "source": SOURCE + "#" + model,
+        "sha256": digest,
+        "captured_at": datetime.datetime.now(datetime.UTC).isoformat(),
+        "extractor": MODEL,
+        "usage": usage,
+        "quote": quote,
+        "section": section,
+    }
     with tempfile.NamedTemporaryFile("w", dir=args.directory, delete=False) as out:
         json.dump(snapshot, out, indent=2, ensure_ascii=False)
     os.replace(out.name, path)
