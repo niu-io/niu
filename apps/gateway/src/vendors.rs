@@ -14,6 +14,7 @@ pub(crate) mod catalog_sync;
 pub(crate) mod crypto;
 mod models;
 pub(crate) mod onboarding;
+pub(crate) mod price_sources;
 pub(crate) mod publication;
 pub(crate) mod route_pools;
 mod settlement_quote;

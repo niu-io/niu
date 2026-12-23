@@ -561,6 +561,12 @@ impl Store {
         if dependent {
             return Err(StoreError::Conflict);
         }
+        // Provider deletion is soft, so the foreign key cascade cannot stop
+        // scheduled price reads. Retire the source in the same transaction.
+        sqlx::query("DELETE FROM provider_price_sources WHERE provider_id=$1")
+            .bind(provider)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE provider_businesses SET deleted_at=now() WHERE id=$1")
             .bind(provider)
             .execute(&mut *tx)

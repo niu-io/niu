@@ -144,6 +144,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`DELETE /api/v1/admin/providers/{provider}/offers/{offer}/authorization/{authorization}` — Revoke a Provider offer authorization](/docs/api/rest/revokeproviderofferauthorization/)
 - [`GET /api/v1/admin/providers/{provider}/offers/{offer}/revisions` — List immutable Provider quote history](/docs/api/rest/listproviderofferhistory/)
 - [`GET /api/v1/admin/providers/{provider}/offers/{offer}/revisions/{revision}` — Read an immutable Provider procurement quote](/docs/api/rest/getproviderofferrevision/)
+- [`GET /api/v1/admin/providers/{provider}/prices` — Read public reference prices and purchase estimates](/docs/api/rest/getproviderpricesource/)
+- [`POST /api/v1/admin/providers/{provider}/prices` — Configure public price sync or edit a model estimate](/docs/api/rest/updateproviderpricesource/)
 - [`GET /api/v1/admin/providers/{provider}/pricing` — Read Provider-adapter advertised price evidence](/docs/api/rest/discoverproviderpricing/)
 - [`POST /api/v1/admin/providers/{provider}/pricing` — Capture an immutable Provider quote version](/docs/api/rest/captureproviderpriceevidence/)
 - [`GET /api/v1/admin/providers/{provider}/pricing/{revision}` — Read an immutable Provider quote version](/docs/api/rest/getproviderpriceevidence/)

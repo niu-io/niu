@@ -1,0 +1,46 @@
+name: Live Provider price read
+on:
+  pull_request:
+    paths:
+      - 'apps/gateway/src/vendors/price_sources/**'
+      - 'scripts/live-provider-prices.py'
+      - '.github/workflows/provider-prices.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.0 --profile minimal
+      - run: cargo +1.98.0 build --locked -p niu-gateway
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+      - name: Compare stored prices with the live API
+        env:
+          NIU_DATABASE_URL: postgres://postgres:disposable@127.0.0.1:5432/postgres
+          NIU_BIND: 127.0.0.1:5688
+          NIU_OPERATING_MODE: resale
+        run: |
+          export NIU_ADMIN_TOKENS="niu_admin_$(openssl rand -hex 32)"
+          export NIU_VENDOR_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export NIU_CONFIG_FILE="$RUNNER_TEMP/niu.toml"
+          echo '[models]' > "$NIU_CONFIG_FILE"
+          target/debug/niu-gateway > "$RUNNER_TEMP/gateway.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl -sS --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:5688/
+          python3 scripts/live-provider-prices.py

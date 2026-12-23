@@ -1,3 +1,4 @@
+import PriceSource from './PriceSource';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import IntegrationSettings from '@/features/providers/components/IntegrationSettings';
 import { resolveProvider, useProviderParams } from '@/shell/provider-route';
@@ -270,6 +271,7 @@ export default function ProviderSettings() {
           </dl>
         </div>
         {saved && <p role="status" className="text-sm text-muted-foreground">{uiT(savedNotice || "Provider details saved.")}</p>}
+        {canManageIntegration && token && <PriceSource key={activeProviderId} token={token} providerId={activeProviderId} />}
         {canManageIntegration && (
           <IntegrationSettings
             compact

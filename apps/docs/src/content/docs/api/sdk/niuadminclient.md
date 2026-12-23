@@ -401,6 +401,18 @@ listProviderPresets(options?: RequestOptions): Promise<{
 }>;
 ```
 
+### getProviderPriceSource
+
+```typescript
+getProviderPriceSource(providerId: string, options?: RequestOptions): Promise<ProviderPriceSource>;
+```
+
+### updateProviderPriceSource
+
+```typescript
+updateProviderPriceSource(providerId: string, change: ProviderPriceChange, options?: RequestOptions): Promise<ProviderPriceSource>;
+```
+
 ### discoverProviderPricing
 
 ```typescript

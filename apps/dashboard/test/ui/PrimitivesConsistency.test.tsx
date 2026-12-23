@@ -1472,3 +1472,29 @@ it('makes entity and primary-action rows clickable through the shared row naviga
   const skeleton = readFileSync(resolve('app/components/ui/skeleton.tsx'), 'utf8');
   expect(skeleton).toContain('bg-foreground/[0.08] dark:bg-foreground/[0.11]');
 });
+
+describe('Provider price sources', () => {
+  it('keeps Google image references out of the text verification form', () => {
+    const source = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+    const review = source.indexOf('<PriceReference showMissing');
+    expect(review).toBeGreaterThan(0);
+    expect(review).toBeLessThan(source.indexOf('<PriceReference token='));
+    expect(source.slice(review, source.indexOf('</Dialog>', review))).not.toContain('save(');
+  });
+  it('requires explicit selection and versioned procurement writes for price changes', () => {
+    const batch = readFileSync(resolve('app/features/provider-business/BatchCosts.tsx'), 'utf8');
+    expect(batch).toContain('data.revision !== revision');
+    expect(batch).toContain('expected_revision: o.revision');
+    expect(batch).toContain('activate: o.active');
+    expect(batch).toContain('!selected.has(o.id)');
+    expect(batch).not.toContain('/retail-pricing');
+  });
+  it('keeps price estimates out of offer and retail writes', () => {
+    const source = readFileSync(resolve('app/features/provider-business/PriceSource.tsx'), 'utf8');
+    expect(source).toContain('<DropdownMenuItem');
+    expect(source).toContain("['api', 'doc']");
+    expect(source).toContain('rule?.currency');
+    expect(source).toContain('fixedRate(rate, rule) ?? discounted(');
+    expect(source).not.toMatch(/\/(offers|agreements|retail-pricing)\b|localStorage/);
+  });
+});
