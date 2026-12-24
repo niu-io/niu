@@ -21,10 +21,10 @@ def admin(path="", payload=None):
         return json.load(res)["data"]
 
 
-def synchronize(url):
+def synchronize(url, kind="api"):
     provider = admin(payload={"name": "Price review " + secrets.token_hex(5)})
     path = "/" + provider["id"] + "/prices"
-    admin(path, dict(url=url, kind="api", bps=8000, daily=False, sync=True, revision=0))
+    admin(path, dict(url=url, kind=kind, bps=8000, daily=False, sync=True, revision=0))
     for _ in range(60):
         time.sleep(2)
         row = admin(path)
@@ -58,6 +58,19 @@ def check():
 
 
 if __name__ == "__main__":
+    url = "https://typesafe.ai/pricing"
+    result = synchronize(url, "doc")
+    if result["status"] not in ("ready", "partial") or not result["quotes"]:
+        raise ValueError(f"TypeSafe source unavailable ({result['issue']})")
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "text/markdown"}), timeout=20) as res:
+        page = res.read().decode().lower()
+    for model, item in result["quotes"].items():
+        if model.lower() not in page or not item["quote"]["rates"]:
+            raise ValueError("Check TypeSafe source model")
+        for rate in item["quote"]["rates"]:
+            if rate["amount"] != "0" and rate["amount"] not in page:
+                raise ValueError("Check TypeSafe source amount")
+    print(f"Verified {len(result['quotes'])} TypeSafe models against the current Markdown document.")
     check()
     for url in ("https://fastrouter.wecitytech.com/api/pricing", "https://api.babelark.ai/api/pricing"):
         result = synchronize(url)

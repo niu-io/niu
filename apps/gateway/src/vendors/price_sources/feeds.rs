@@ -52,7 +52,12 @@ pub(super) async fn read(url: &str) -> Outcome<String> {
     let client = niu_upstream::client_for_public_endpoint(url, Duration::from_secs(18))
         .await
         .map_err(|_| "destination")?;
-    super::bounded(client.get(url)).await.ok_or("unreadable")
+    let request = client.get(url);
+    let request = match native("doc", url) {
+        Some("typesafe" | "deepseek") => request.header(reqwest::header::ACCEPT, "text/markdown"),
+        _ => request,
+    };
+    super::bounded(request).await.ok_or("unreadable")
 }
 
 fn safe_label(s: &str) -> bool {
