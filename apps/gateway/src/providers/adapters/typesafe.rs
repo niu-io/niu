@@ -239,11 +239,12 @@ fn is_explicit_free_or_zero(text: &str) -> bool {
 fn extract_jev_model_ids(text: &str) -> Vec<String> {
     let mut ids = BTreeSet::new();
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
+    for (i, _) in text.char_indices() {
         let rest = &text[i..];
-        let lower_prefix = rest.get(..4).map(str::to_ascii_lowercase);
-        if lower_prefix.as_deref() == Some("jev-") {
+        if rest
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("jev-"))
+        {
             let valid_boundary = i == 0
                 || !matches!(
                     bytes[i - 1],
@@ -262,11 +263,8 @@ fn extract_jev_model_ids(text: &str) -> Vec<String> {
                 {
                     ids.insert(candidate);
                 }
-                i += 4;
-                continue;
             }
         }
-        i += 1;
     }
     ids.into_iter().collect()
 }
@@ -503,6 +501,14 @@ impl TypeSafe {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_ids_respect_utf8_boundaries() {
+        assert_eq!(
+            super::extract_jev_model_ids("价格 · JEV-1.14 🧾 jev-1.13.0"),
+            ["jev-1.13.0", "jev-1.14"]
+        );
+    }
+
     use super::*;
 
     #[test]

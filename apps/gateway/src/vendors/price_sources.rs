@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -679,7 +680,16 @@ async fn run_one(state: &AppState, key: &str, client: &reqwest::Client, lease: U
         }
     };
     let mut next = previous.clone();
-    let result = feeds::refresh(state, key, client, &kind, &url, &mut next).await;
+    // Malformed provider content must not terminate the shared worker.
+    // Discard any partially parsed values through the normal failure path.
+    let result =
+        std::panic::AssertUnwindSafe(feeds::refresh(state, key, client, &kind, &url, &mut next))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                tracing::error!("Provider price parser panicked");
+                Err("schema")
+            });
     let issue = result.as_ref().err().copied();
     let (status, failures) = match result.ok() {
         Some(f)
