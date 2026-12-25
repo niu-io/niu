@@ -658,19 +658,15 @@ async fn sync(
             .ok()?;
         quotes[id] = snapshot;
     }
-    if found.is_empty() || (anchor.is_some() && !failures.is_empty()) {
+    // A wholly unreadable update cannot supersede the last useful snapshot.
+    if found.len() == failures.len() {
         return None;
     }
-    if anchor.is_some() {
-        quotes
-            .as_object_mut()?
-            .retain(|id, _| found.contains(id.as_str()));
-    }
-    for prior in quotes.as_object()?.keys() {
-        if !found.contains(prior.as_str()) {
-            failures.push(prior.clone())
-        }
-    }
+    // Keep previous evidence for failed current models, but retire delisted
+    // entries from the reference view without touching offers or overrides.
+    quotes
+        .as_object_mut()?
+        .retain(|id, _| found.contains(id.as_str()));
     Some(failures)
 }
 
@@ -686,14 +682,31 @@ async fn run_one(state: &AppState, key: &str, client: &reqwest::Client, lease: U
     let mut next = previous.clone();
     // Malformed provider content must not terminate the shared worker.
     // Discard any partially parsed values through the normal failure path.
-    let result =
-        std::panic::AssertUnwindSafe(feeds::refresh(state, key, client, &kind, &url, &mut next))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| {
-                tracing::error!("Provider price parser panicked");
-                Err("schema")
-            });
+    let result = {
+        let refresh = std::panic::AssertUnwindSafe(feeds::refresh(
+            state, key, client, &kind, &url, &mut next,
+        ))
+        .catch_unwind();
+        tokio::pin!(refresh);
+        loop {
+            tokio::select! {
+                outcome = &mut refresh => break outcome.unwrap_or_else(|_| {
+                    tracing::error!("Provider price parser panicked");
+                    Err("schema")
+                }),
+                _ = tokio::time::sleep(Duration::from_secs(25)) => {
+                    match state.store.renew_price_lease(lease).await {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(_) => {
+                            tracing::warn!("Price sync lease could not be renewed");
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    };
     let issue = result.as_ref().err().copied();
     let (status, failures) = match result.ok() {
         Some(f)

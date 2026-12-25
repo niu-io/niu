@@ -512,7 +512,7 @@ function EditCost({
               : m.short_label ? ` · ${m.short_label}` : ''}
           </DialogDescription>
         </DialogHeader>
-        <PriceReference token={token} providerId={providerId} model={m.upstream_model}
+        <PriceReference token={token} providerId={providerId} model={m.upstream_model} modelAlias={m.model_alias}
           apply={!editing && !fixedSource && !agreed && !missing.length && !draft.some(r=>fields.some(k=>r[k])) && draft.length===1 && !busy ? (input,output,cache)=>{
             setSource('USD'); setMode('detail'); setConfirmed(false); setFactor('');
             setDraft([{...draft[0],prompt_rate:input,completion_rate:output,cached_prompt_rate:cache}]);

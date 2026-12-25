@@ -60,10 +60,21 @@ impl Store {
         &self,
         lease: Uuid,
     ) -> Result<Option<(String, String, Value)>, StoreError> {
-        Ok(sqlx::query_as("UPDATE provider_price_sources SET lease=$1,expires=now()+interval '2 hours',status='running'
+        Ok(sqlx::query_as("UPDATE provider_price_sources SET lease=$1,expires=now()+interval '90 seconds',status='running'
  WHERE provider_id=(SELECT provider_id FROM provider_price_sources WHERE due<=now() AND (expires IS NULL OR expires<now()) ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING kind,url,quotes")
             .bind(lease).fetch_optional(&self.pool).await?)
     }
+    pub async fn renew_price_lease(&self, lease: Uuid) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE provider_price_sources SET expires=now()+interval '90 seconds'
+             WHERE lease=$1 AND expires>now() AND status='running'",
+        )
+        .bind(lease)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn release_prices(&self, lease: Uuid) -> Result<(), StoreError> {
         sqlx::query("UPDATE provider_price_sources SET lease=NULL,expires=NULL,status='queued' WHERE lease=$1").bind(lease).execute(&self.pool).await?;
         Ok(())

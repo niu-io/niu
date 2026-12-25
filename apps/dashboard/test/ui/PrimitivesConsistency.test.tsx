@@ -1487,6 +1487,16 @@ describe('Provider price sources', () => {
     expect(batch).toContain('expected_revision: o.revision');
     expect(batch).toContain('activate: o.active');
     expect(batch).toContain('!selected.has(o.id)');
+    expect(batch).toContain('hasStaleOverride(');
+    expect(batch).toContain('hasRequestFeeRate(');
+    expect(batch).toContain('isMultimodalQuote(');
+    expect(batch).toContain('fetchAllStandardPrices(');
+    expect(batch).toContain('fetchActivePromotions(');
+    expect(batch).toContain('writeMayHaveCommitted(');
+    expect(batch).toContain('<ListRowsSkeleton');
+    expect(batch).toContain("state: 'saved'");
+    expect(batch).toContain("state: 'unconfirmed'");
+    expect(batch).toContain("state: 'not_run'");
     expect(batch).not.toContain('/retail-pricing');
   });
   it('keeps price estimates out of offer and retail writes', () => {
@@ -1495,6 +1505,11 @@ describe('Provider price sources', () => {
     expect(source).toContain("['api', 'doc']");
     expect(source).toContain('rule?.currency');
     expect(source).toContain('fixedRate(rate, rule) ?? discounted(');
+    expect(source).toContain('export function hasStaleOverride(');
+    expect(source).toContain('export function hasRequestFeeRate(');
+    expect(source).toContain('export function isMultimodalQuote(');
+    expect(source).toContain('POLL_RETRY_DELAYS_MS');
+    expect(source).toContain("t('Resume checking', '恢复检查')");
     expect(source).not.toMatch(/\/(offers|agreements|retail-pricing)\b|localStorage/);
   });
 });
