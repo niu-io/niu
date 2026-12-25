@@ -111,7 +111,7 @@ fn group(rows: Vec<String>) -> (BTreeMap<Schema, Vec<Entry>>, usize) {
     let mut groups: BTreeMap<Schema, Vec<Entry>> = BTreeMap::new();
     let mut header = Vec::<String>::new();
     let mut context = String::new();
-    let mut tier = "Standard".to_owned();
+    let mut tier = "Unspecified".to_owned();
     let mut section = String::new();
     let mut skipped = 0;
     for line in rows {
@@ -127,19 +127,31 @@ fn group(rows: Vec<String>) -> (BTreeMap<Schema, Vec<Entry>>, usize) {
                     .to_lowercase()
                     .as_str()
                 {
+                    "table" if title.ends_with("批量推理 计费单价") => "Batch",
+                    "table" if title.ends_with("在线推理（低优） 计费单价") => {
+                        "Low priority"
+                    }
+                    "table" if title.ends_with("在线推理（低延迟） 计费单价") => {
+                        "Low latency"
+                    }
+                    "table" if title.ends_with("在线推理（常规） 计费单价") => {
+                        "Standard"
+                    }
+                    "standard" => "Standard",
                     "batch" => "Batch",
                     "flex" => "Flex",
                     "priority" => "Priority",
                     "fast" => "Fast",
                     "ultrafast" => "Ultrafast",
-                    _ => "Standard",
+                    _ => "Unspecified",
                 }
                 .into();
-                if title.starts_with("Table ") {
+                // Only explicit pricing tiers can inherit the common token basis.
+                if title.starts_with("Table ") || tier == "Unspecified" {
                     context.clear()
                 }
             }
-            if line.len() < 540 && million(&line) {
+            if line.len() < 540 && !line.contains('|') && !line.starts_with('>') && million(&line) {
                 context = line;
             }
             continue;
@@ -167,7 +179,18 @@ fn group(rows: Vec<String>) -> (BTreeMap<Schema, Vec<Entry>>, usize) {
                 | "模型 id（model id）"
                 | "模型id"
         ) {
-            header = cells;
+            if header.len() == cells.len() {
+                for (parent, child) in header.iter_mut().zip(cells) {
+                    if !child.is_empty() && child != *parent {
+                        if !parent.is_empty() {
+                            parent.push(' ');
+                        }
+                        parent.push_str(&child);
+                    }
+                }
+            } else {
+                header = cells;
+            }
             continue;
         }
         if id.starts_with("---") || id.starts_with(":--") {

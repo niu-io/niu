@@ -36,6 +36,7 @@ pub(super) fn rows(text: &str) -> Outcome<Vec<String>> {
     let span = re(r#"(?i)\b(row|col)span\s*=\s*["']?(\d+)"#)?;
     let notes = re(r"(?is)<blockquote\b[^>]*>.*?</blockquote>")?;
     let heading = re(r"(?is)<(?:h[1-6]|strong|p)\b[^>]*>(.*?)</(?:h[1-6]|strong|p)>")?;
+    let mut title = String::new();
     let mut end = 0;
     let mut output = Vec::new();
     let mut size = 0usize;
@@ -43,12 +44,26 @@ pub(super) fn rows(text: &str) -> Outcome<Vec<String>> {
         let m = t.get(0).ok_or("schema")?;
         let before = &hidden[end..m.start()];
         end = m.end();
-        let title = heading
-            .captures_iter(before)
-            .map(|h| clean(&h[1], &tags))
-            .filter(|s| !s.is_empty() && s.len() < 120)
-            .last()
-            .unwrap_or_default();
+        // Sticky headers may be a separate table with no intervening text.
+        let visible = clean(before, &tags);
+        if !visible.is_empty() {
+            title = heading
+                .captures_iter(before)
+                .map(|h| clean(&h[1], &tags))
+                .filter(|s| !s.is_empty() && s.len() < 120)
+                .last()
+                .unwrap_or_default();
+            if title.is_empty() || visible.ends_with("计费单价") {
+                title = visible
+                    .chars()
+                    .rev()
+                    .take(72)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+            }
+        }
         output.push(format!("# Table {} {title}", index + 1));
         let mut pending = vec![(0usize, String::new()); 24];
         for row in tr.captures_iter(&t[1]) {
@@ -89,7 +104,10 @@ pub(super) fn rows(text: &str) -> Outcome<Vec<String>> {
                         break;
                     }
                     // Never assign a merged monetary amount to several meters.
-                    let v = if width == 1 {
+                    let v = if width == 1
+                        || (value.chars().any(char::is_alphabetic)
+                            && !value.chars().any(char::is_numeric))
+                    {
                         value.clone()
                     } else {
                         String::new()
