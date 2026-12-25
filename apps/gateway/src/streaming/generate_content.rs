@@ -23,6 +23,7 @@ pub struct GenerateContentOutputValidator {
     pub require_tool_call: bool,
     pub forbid_tool_call: bool,
     pub json_mode: bool,
+    pub(crate) google_proto_usage: bool,
 }
 
 pub(crate) struct UsageSnapshot {
@@ -45,7 +46,7 @@ fn optional_token_u64(usage: &Value, key: &str) -> Option<u64> {
     }
 }
 
-pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> UsageSnapshot {
+pub(crate) fn parse_usage_metadata(usage_meta: &Value, google_proto_usage: bool) -> UsageSnapshot {
     let usage = (|| {
         let prompt = token_u64(usage_meta, "promptTokenCount")?;
         let tool_use = optional_token_u64(usage_meta, "toolUsePromptTokenCount")?;
@@ -57,7 +58,18 @@ pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> Usag
     })();
 
     let token_categories = usage.and_then(|(input, output)| {
+        // Google's native UsageMetadata declares cached_content_token_count
+        // as a proto3 int32 without presence. Its default is omitted on the wire.
+        // Proxies, malformed counters and contradictory details stay unknown.
+        let omitted_zero = google_proto_usage
+            && usage_meta.get("cachedContentTokenCount").is_none()
+            && usage_meta.get("cached_content_token_count").is_none()
+            && usage_meta.get("cache_tokens_details").is_none()
+            && usage_meta
+                .get("cacheTokensDetails")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
         let cached = token_u64(usage_meta, "cachedContentTokenCount")
+            .or_else(|| omitted_zero.then_some(0))
             .filter(|n| *n <= input)
             .map(|n| n as i64);
         let reasoning = token_u64(usage_meta, "thoughtsTokenCount")
@@ -191,9 +203,10 @@ pub(crate) struct BufferedProjection {
 pub(crate) fn sanitize_buffered_response(
     value: &Value,
     public_model: &str,
-    _validator: &GenerateContentOutputValidator,
+    validator: &GenerateContentOutputValidator,
 ) -> BufferedProjection {
-    let usage_snapshot = parse_usage_metadata(&value["usageMetadata"], false);
+    let usage_snapshot =
+        parse_usage_metadata(&value["usageMetadata"], validator.google_proto_usage);
     let provider_model = value["modelVersion"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
@@ -494,6 +507,7 @@ impl SseScanner {
 }
 
 struct GenerateContentStreamState {
+    google_proto_usage: bool,
     public_model: String,
     sse: bool,
     sse_scanner: SseScanner,
@@ -518,6 +532,7 @@ impl GenerateContentStreamState {
         Self {
             public_model,
             sse,
+            google_proto_usage: false,
             sse_scanner: SseScanner::default(),
             json_scanner: JsonArrayScanner::default(),
             opened_json_array: false,
@@ -577,7 +592,14 @@ impl GenerateContentStreamState {
         }
 
         if let Some(usage_meta) = value.get("usageMetadata").filter(|v| !v.is_null()) {
-            let snapshot = parse_usage_metadata(usage_meta, true);
+            // An earlier explicit counter or cache breakdown rules out using
+            // an omitted default on a later streaming snapshot.
+            if usage_meta.get("cachedContentTokenCount").is_some()
+                || usage_meta.get("cacheTokensDetails").is_some()
+            {
+                self.google_proto_usage = false;
+            }
+            let snapshot = parse_usage_metadata(usage_meta, self.google_proto_usage);
             if snapshot.usage.is_some() {
                 self.usage = snapshot.usage;
                 self.token_categories = snapshot.token_categories;
@@ -741,7 +763,7 @@ pub fn tracked_generate_content_body<S>(
     upstream: S,
     attempt: StreamAttempt,
     public_model: String,
-    _validator: GenerateContentOutputValidator,
+    validator: GenerateContentOutputValidator,
     sse: bool,
     output_policy: Option<output_policy::BufferedOutputPolicy>,
 ) -> Body
@@ -749,11 +771,20 @@ where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
     if let Some(policy) = output_policy {
-        return buffered_generate_content_body(upstream, attempt, public_model, sse, policy);
+        return buffered_generate_content_body(
+            upstream,
+            attempt,
+            public_model,
+            sse,
+            policy,
+            validator.google_proto_usage,
+        );
     }
+    let mut projection = GenerateContentStreamState::new(public_model, sse, false);
+    projection.google_proto_usage = validator.google_proto_usage;
     let state = (
         Box::pin(upstream),
-        GenerateContentStreamState::new(public_model, sse, false),
+        projection,
         PendingStreamAttempt::new(attempt),
         false,
         crate::request_timings::current(),
@@ -892,6 +923,7 @@ fn buffered_generate_content_body<S>(
     public_model: String,
     sse: bool,
     policy: output_policy::BufferedOutputPolicy,
+    google_proto_usage: bool,
 ) -> Body
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
@@ -900,6 +932,7 @@ where
     Body::from_stream(futures_util::stream::once(async move {
         let mut upstream = Box::pin(upstream);
         let mut state = GenerateContentStreamState::new(public_model, sse, true);
+        state.google_proto_usage = google_proto_usage;
         let mut attempt = PendingStreamAttempt::new(attempt);
         let _slot = &policy.slot;
 
@@ -1005,6 +1038,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_cache_defaults_only_for_native_google_usage() {
+        let mut meta = json!({"promptTokenCount":46,"totalTokenCount":121,"thoughtsTokenCount":73});
+        let cached = |v: &Value, native| {
+            parse_usage_metadata(v, native)
+                .token_categories
+                .and_then(|t| t.cached_input_tokens)
+        };
+        assert_eq!(cached(&meta, true), Some(0));
+        assert_eq!(cached(&meta, false), None);
+        meta["cacheTokensDetails"] = json!([{"modality":"TEXT","tokenCount":2}]);
+        assert_eq!(cached(&meta, true), None);
+        for bad in [Value::Null, json!(-1), json!(47), json!("1")] {
+            meta["cachedContentTokenCount"] = bad;
+            assert_eq!(cached(&meta, true), None);
+        }
+        meta["cachedContentTokenCount"] = json!(2);
+        assert_eq!(cached(&meta, true), Some(2));
+    }
 
     #[test]
     fn json_array_and_sse_streaming_account_tool_use_prompt_tokens() {

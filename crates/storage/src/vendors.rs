@@ -1527,6 +1527,22 @@ impl Store {
                     .await?;
                 } else if previous.upstream_model == input.upstream_model
                     && previous.pricing == input.pricing
+                    && previous.enabled == input.enabled
+                    && previous.public_catalog == input.public_catalog
+                    && only_gemini_output_flags_changed(&previous.capabilities, &input.capabilities)
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT adapter='gemini' FROM vendors WHERE id=$1",
+                    )
+                    .bind(vendor_id)
+                    .fetch_one(&mut *transaction)
+                    .await?
+                {
+                    // The database independently checks the same three keys.
+                    sqlx::query("SELECT set_config('niu.capability_backfill', 'v2', true)")
+                        .execute(&mut *transaction)
+                        .await?;
+                } else if previous.upstream_model == input.upstream_model
+                    && previous.pricing == input.pricing
                     && only_native_text_protocol_capabilities_changed(
                         &previous.capabilities,
                         &input.capabilities,
@@ -2937,6 +2953,26 @@ const NATIVE_TEXT_PROTOCOL_CAPABILITY_KEYS: &[&str] = &[
     "supports_messages_tools",
     "supports_messages_streaming_tools",
 ];
+
+fn only_gemini_output_flags_changed(old: &Value, new: &Value) -> bool {
+    if old["supports_generate_content"] != true || old == new {
+        return false;
+    }
+    let strip = |caps: &Value| {
+        let mut fields = caps.as_object()?.clone();
+        for key in [
+            "supports_tool_calls",
+            "supports_streaming_tool_calls",
+            "supports_structured_output",
+        ] {
+            if fields.remove(key).is_some_and(|v| !v.is_boolean()) {
+                return None;
+            }
+        }
+        Some(fields)
+    };
+    matches!((strip(old), strip(new)), (Some(a),Some(b)) if a==b)
+}
 
 fn only_native_text_protocol_capabilities_changed(old: &Value, new: &Value) -> bool {
     let (Some(old_obj), Some(new_obj)) = (old.as_object(), new.as_object()) else {
