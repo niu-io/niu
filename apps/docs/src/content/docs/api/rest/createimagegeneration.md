@@ -1,5 +1,5 @@
 ---
-title: "Generate images with an OpenAI-compatible or OpenRouter image model"
+title: "Generate images with an OpenAI-compatible, OpenRouter, or native Gemini image model"
 description: "POST /v1/images/generations"
 ---
 
@@ -7,7 +7,7 @@ description: "POST /v1/images/generations"
 
 `POST /v1/images/generations`
 
-Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; native Gemini image routes are bridged onto /models/{model}:generateContent with responseModalities:['IMAGE','TEXT']; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
 
 Operation: `createImageGeneration`.
 
@@ -339,8 +339,8 @@ Durable storage or configured route unavailable.
 
 ## Behavior and supported scope
 
-Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; native Gemini image routes are bridged onto /models/{model}:generateContent with responseModalities:['IMAGE','TEXT']; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
 
 **Supported scope:** implemented
 
-**Supported scope:** Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions and dedicated OpenAI-compatible /images/generations routes.
+**Supported scope:** Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes.
