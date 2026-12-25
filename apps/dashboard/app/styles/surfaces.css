@@ -492,8 +492,8 @@
   overflow: hidden;
   background: var(--background);
 }
-.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"] > *,
-[data-slot="sheet-content"].niu-workspace-sidebar-mobile > * {
+[data-slot="sheet-content"].niu-workspace-sidebar-mobile > *,
+.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"] > * {
   position: relative;
   z-index: 1;
 }
