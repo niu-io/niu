@@ -17,6 +17,10 @@
   --choice-active-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
   --choice-active-fg: var(--primary-ink);
   --choice-active-border: color-mix(in srgb, var(--primary) 58%, var(--border));
+  /* Logo-inspired architectural watermark tones on warm-stone `--background` canvases. */
+  --canvas-motif-ink: color-mix(in srgb, var(--foreground) 11%, transparent);
+  --canvas-motif-ink-secondary: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --canvas-motif-ink-subtle: color-mix(in srgb, var(--foreground) 9.5%, transparent);
 }
 .dark,
 :root[data-theme='dark'] {
@@ -30,6 +34,9 @@
   --choice-active-bg: color-mix(in srgb, var(--primary) 26%, var(--card));
   --choice-active-fg: color-mix(in srgb, var(--primary-ink) 74%, var(--foreground));
   --choice-active-border: color-mix(in srgb, var(--primary-ink) 72%, var(--border));
+  --canvas-motif-ink: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --canvas-motif-ink-secondary: color-mix(in srgb, var(--foreground) 8.5%, transparent);
+  --canvas-motif-ink-subtle: color-mix(in srgb, var(--foreground) 10.5%, transparent);
 }
 :is(.dark, :root[data-theme='dark']):not([style*="--primary:"]) {
   --primary-ink: var(--brand-accent);
@@ -214,9 +221,42 @@ button:disabled { cursor: not-allowed; }
   .niu-modal-actions { align-items: stretch; flex-direction: column-reverse; }
   .niu-modal-actions > a, .niu-modal-actions > button { justify-content: center; }}
 
-.route-error { display: flex; min-height: 100vh; min-height: 100dvh; flex-direction: column; align-items: center; justify-content: center; gap: 26px; padding: 32px 24px; color: var(--foreground); text-align: center; background: var(--background); }
+.route-error { position: relative; isolation: isolate; overflow: clip; display: flex; min-height: 100vh; min-height: 100dvh; flex-direction: column; align-items: center; justify-content: center; gap: 26px; padding: 32px 24px; color: var(--foreground); text-align: center; background: var(--background); }
 .app-shell .route-error { min-height: 100%; background: transparent; }
-.route-loading { display: grid; min-height: 100vh; min-height: 100dvh; place-items: center; color: var(--primary); background: var(--background); }
+.route-loading { position: relative; isolation: isolate; overflow: clip; display: grid; min-height: 100vh; min-height: 100dvh; place-items: center; color: var(--primary); background: var(--background); }
+.route-error > *, .route-loading > * { position: relative; z-index: 1; }
+@media not print {
+  .route-error::before, .route-error::after, .route-loading::before, .route-loading::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    z-index: 0;
+    -webkit-mask-image: url('../assets/canvas-swirl-motif.svg');
+    mask-image: url('../assets/canvas-swirl-motif.svg');
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+  }
+  .route-error::before, .route-loading::before {
+    left: calc(-1 * clamp(210px, 20vw, 320px));
+    bottom: calc(-1 * clamp(220px, 21vw, 330px));
+    width: clamp(640px, 64vw, 980px);
+    height: clamp(640px, 64vw, 980px);
+    background-color: var(--canvas-motif-ink);
+  }
+  .route-error::after, .route-loading::after {
+    top: calc(-1 * clamp(175px, 16vw, 265px));
+    right: calc(-1 * clamp(165px, 15vw, 255px));
+    width: clamp(480px, 46vw, 760px);
+    height: clamp(480px, 46vw, 760px);
+    background-color: var(--canvas-motif-ink-secondary);
+    transform: rotate(28deg);
+  }
+  .app-shell .route-error::before, .app-shell .route-error::after { content: none; }
+}
 .route-loading-mark { display: block; width: 38px; height: 38px; color: var(--primary); background: currentColor; -webkit-mask-position: center; mask-position: center; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-size: contain; mask-size: contain; animation: niu-mark-rotation 1.5s linear infinite; }
 @keyframes niu-mark-rotation { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .route-loading-mark { animation: none; }}

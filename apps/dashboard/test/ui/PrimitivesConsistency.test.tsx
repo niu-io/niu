@@ -1513,3 +1513,34 @@ describe('Provider price sources', () => {
     expect(source).not.toMatch(/\/(offers|agreements|retail-pricing)\b|localStorage/);
   });
 });
+
+it('applies theme-adaptive logo swirl watermarks to gray background canvases while keeping elevated work sheets and print output clean', () => {
+  const motif = readFileSync(resolve(process.cwd(), 'app/assets/canvas-swirl-motif.svg'), 'utf8');
+  expect(motif).toContain('id="niu-blades"');
+  expect(motif).toContain('id="soft-edge"');
+  expect(motif).not.toMatch(/(?:fill|stroke|stop-color)="#(?!000000"|ffffff")[^"]+"/i);
+
+  const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
+  const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
+  const surfaces = readFileSync(resolve(process.cwd(), 'app/styles/surfaces.css'), 'utf8');
+  const models = readFileSync(resolve(process.cwd(), 'app/features/models/models.css'), 'utf8');
+
+  expect(foundation).toContain('--canvas-motif-ink: color-mix(in srgb, var(--foreground)');
+  expect(foundation).toContain('--canvas-motif-ink-secondary: color-mix(in srgb, var(--foreground)');
+  expect(foundation).toContain('--canvas-motif-ink-subtle: color-mix(in srgb, var(--foreground)');
+  expect(foundation).toContain('@media not print');
+  expect(foundation).toContain('.app-shell .route-error::before, .app-shell .route-error::after { content: none; }');
+
+  expect(shell).toContain('@media not print');
+  expect(shell).toContain('.dashboard-login::before, .dashboard-login::after');
+  expect(shell).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
+
+  expect(surfaces).toContain('@media not print');
+  expect(surfaces).toContain('.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"]::before');
+  expect(surfaces).toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile::before');
+  expect(surfaces).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
+
+  expect(models).toContain('@media not print');
+  expect(models).toContain('.public-models-shell::before');
+  expect(models).toContain("mask-image: url('../../assets/canvas-swirl-motif.svg')");
+});
