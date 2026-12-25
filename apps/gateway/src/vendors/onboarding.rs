@@ -1691,6 +1691,45 @@ struct DiscoveredCatalogEntry {
     supports_embeddings: bool,
 }
 
+fn discovered_model_capabilities(
+    adapter: &str,
+    effective_adapter_id: Option<&str>,
+    entry: &DiscoveredCatalogEntry,
+) -> Value {
+    let mut catalog = json!({});
+    if let Some(ctx) = entry.context_length.filter(|v| *v > 0) {
+        catalog["context_length"] = json!(ctx);
+    }
+    if let Some(max_out) = entry.max_output_tokens.filter(|v| *v > 0) {
+        catalog["max_completion_tokens"] = json!(max_out);
+    }
+    let mut caps = super::api::imported_model_capabilities(adapter, &entry.upstream_id, &catalog);
+    if let Some(obj) = caps.as_object_mut() {
+        if adapter == "gemini" && entry.supports_generate {
+            obj.insert("supports_generate_content".to_owned(), json!(true));
+            obj.insert(
+                "supports_generate_content_streaming".to_owned(),
+                json!(true),
+            );
+            // Leave tool and structured-output flags omitted so make_model
+            // applies native Gemini defaults while preserving explicit false
+            // overrides saved later by an operator.
+            obj.remove("supports_tool_calls");
+            obj.remove("supports_streaming_tool_calls");
+            obj.remove("supports_structured_output");
+        }
+        if entry.supports_embeddings {
+            obj.insert("supports_embeddings".to_owned(), json!(true));
+            obj.insert("supports_embedding_dimensions".to_owned(), json!(true));
+            obj.insert("supports_embedding_base64".to_owned(), json!(true));
+        }
+        if effective_adapter_id == Some("typesafe") {
+            obj.insert("supports_decisions".to_owned(), json!(true));
+        }
+    }
+    caps
+}
+
 #[derive(Debug)]
 #[allow(dead_code)]
 enum UpstreamCheckFailure {
@@ -4122,35 +4161,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     }
                 });
             alias_by_upstream.insert(entry.upstream_id.clone(), alias.clone());
-            let mut catalog = json!({});
-            if let Some(ctx) = entry.context_length.filter(|v| *v > 0) {
-                catalog["context_length"] = json!(ctx);
-            }
-            if let Some(max_out) = entry.max_output_tokens.filter(|v| *v > 0) {
-                catalog["max_completion_tokens"] = json!(max_out);
-            }
-            let mut caps = super::api::imported_model_capabilities(
-                &vendor.adapter,
-                &entry.upstream_id,
-                &catalog,
-            );
-            if let Some(obj) = caps.as_object_mut() {
-                if vendor.adapter == "gemini" && entry.supports_generate {
-                    obj.insert("supports_generate_content".to_owned(), json!(true));
-                    obj.insert(
-                        "supports_generate_content_streaming".to_owned(),
-                        json!(true),
-                    );
-                }
-                if entry.supports_embeddings {
-                    obj.insert("supports_embeddings".to_owned(), json!(true));
-                    obj.insert("supports_embedding_dimensions".to_owned(), json!(true));
-                    obj.insert("supports_embedding_base64".to_owned(), json!(true));
-                }
-                if effective_adapter_id == Some("typesafe") {
-                    obj.insert("supports_decisions".to_owned(), json!(true));
-                }
-            }
+            let caps = discovered_model_capabilities(&vendor.adapter, effective_adapter_id, entry);
             if let Err(err) = super::models::make_model(
                 &vendor.adapter,
                 &vendor.api_base,
@@ -6934,5 +6945,39 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].upstream_id, "jev-latest");
         assert_eq!(parsed[1].upstream_id, "jev-1.14.0");
+    }
+
+    #[test]
+    fn discovered_gemini_model_omits_tool_opt_outs_and_compiles_with_native_defaults() {
+        let entry = DiscoveredCatalogEntry {
+            upstream_id: "gemini-4-neon".to_owned(),
+            context_length: Some(1_048_576),
+            max_output_tokens: Some(65_536),
+            supports_generate: true,
+            supports_embeddings: false,
+        };
+        let caps = discovered_model_capabilities("gemini", Some("google"), &entry);
+        assert_eq!(caps["supports_generate_content"], true);
+        assert_eq!(caps["supports_generate_content_streaming"], true);
+        assert!(caps.get("supports_tool_calls").is_none());
+        assert!(caps.get("supports_streaming_tool_calls").is_none());
+        assert!(caps.get("supports_structured_output").is_none());
+        assert_eq!(caps["catalog"]["max_completion_tokens"], 65_536);
+
+        let compiled = make_model(
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            &entry.upstream_id,
+            caps,
+            None,
+        )
+        .unwrap();
+        assert!(compiled.supports_generate_content);
+        assert!(compiled.supports_generate_content_streaming);
+        assert!(compiled.supports_tool_calls);
+        assert!(compiled.supports_streaming_tool_calls);
+        assert!(compiled.supports_structured_output);
+        assert_eq!(compiled.effective_max_output_tokens(), 65_536);
+        assert!(validate_model("google/gemini-4-neon", compiled).is_ok());
     }
 }

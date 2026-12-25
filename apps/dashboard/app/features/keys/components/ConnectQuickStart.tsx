@@ -15,6 +15,8 @@ export type QuickStartTargetId =
   | 'codex'
   | 'cursor';
 
+export type QuickStartCurlProtocol = 'chat' | 'messages' | 'responses' | 'gemini';
+
 export type VideoQuickStartTargetId = 'curl' | 'js' | 'python';
 
 export function buildVideoQuickStartSnippets({
@@ -68,18 +70,24 @@ export function buildVideoQuickStartSnippets({
   };
 }
 
+function encodeModelPath(model: string): string {
+  return model.split('/').map(encodeURIComponent).join('/');
+}
+
 export function buildQuickStartSnippets({
   origin,
   baseUrl,
   apiKey,
   model,
   preferExactModel = false,
+  curlProtocol = 'chat',
 }: {
   origin: string;
   baseUrl: string;
   apiKey: string;
   model: string;
   preferExactModel?: boolean;
+  curlProtocol?: QuickStartCurlProtocol;
 }): Record<QuickStartTargetId, string> {
   const safeOrigin = origin.replace(/\/$/, '');
   const safeBase = baseUrl.replace(/\/$/, '');
@@ -97,14 +105,52 @@ export function buildQuickStartSnippets({
     messages: [{ role: 'user', content: 'Hello' }],
     max_tokens: 64,
   });
+  const geminiCurlBody = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+    generationConfig: { maxOutputTokens: 64 },
+  });
+  const messagesCurlBody = JSON.stringify({
+    model: anthropicModel,
+    max_tokens: 64,
+    messages: [{ role: 'user', content: 'Hello' }],
+  });
+  const responsesCurlBody = JSON.stringify({
+    model: chatModel,
+    input: 'Hello',
+    max_output_tokens: 64,
+  });
+  const curlSnippet =
+    curlProtocol === 'gemini'
+      ? [
+          `curl "${safeOrigin}/v1beta/models/${encodeModelPath(geminiModel)}:generateContent" \\`,
+          `  -H "x-goog-api-key: ${apiKey}" \\`,
+          '  -H "Content-Type: application/json" \\',
+          `  -d '${geminiCurlBody}'`,
+        ].join('\n')
+      : curlProtocol === 'messages'
+        ? [
+            `curl "${safeOrigin}/v1/messages" \\`,
+            `  -H "x-api-key: ${apiKey}" \\`,
+            '  -H "anthropic-version: 2023-06-01" \\',
+            '  -H "Content-Type: application/json" \\',
+            `  -d '${messagesCurlBody}'`,
+          ].join('\n')
+        : curlProtocol === 'responses'
+          ? [
+              `curl "${safeBase}/responses" \\`,
+              `  -H "Authorization: Bearer ${apiKey}" \\`,
+              '  -H "Content-Type: application/json" \\',
+              `  -d '${responsesCurlBody}'`,
+            ].join('\n')
+          : [
+              `curl "${safeBase}/chat/completions" \\`,
+              `  -H "Authorization: Bearer ${apiKey}" \\`,
+              '  -H "Content-Type: application/json" \\',
+              `  -d '${curlBody}'`,
+            ].join('\n');
 
   return {
-    curl: [
-      `curl "${safeBase}/chat/completions" \\`,
-      `  -H "Authorization: Bearer ${apiKey}" \\`,
-      '  -H "Content-Type: application/json" \\',
-      `  -d '${curlBody}'`,
-    ].join('\n'),
+    curl: curlSnippet,
     openai: [
       "import OpenAI from 'openai';",
       '',
@@ -201,6 +247,8 @@ export default function ConnectQuickStart({
   defaultTab,
   title,
   preferExactModel = false,
+  targets,
+  curlProtocol = 'chat',
 }: {
   apiKey?: string;
   baseUrl: string;
@@ -209,9 +257,44 @@ export default function ConnectQuickStart({
   defaultTab?: QuickStartTargetId | VideoQuickStartTargetId;
   title?: string;
   preferExactModel?: boolean;
+  targets?: readonly QuickStartTargetId[];
+  curlProtocol?: QuickStartCurlProtocol;
 }) {
   const { t } = useLocale();
-  const initialTab = kind === 'video' ? (defaultTab === 'js' || defaultTab === 'python' ? defaultTab : 'curl') : (defaultTab ?? 'claude');
+  const origin = baseUrl.replace(/\/v1(?:beta)?\/?$/, '');
+  const keyText = apiKey?.trim() || '$NIU_API_KEY';
+
+  const allStandardTabs: Array<{ id: QuickStartTargetId; label: string }> = [
+    { id: 'curl', label: 'cURL' },
+    { id: 'openai', label: 'OpenAI JS' },
+    { id: 'openai-python', label: 'OpenAI Python' },
+    { id: 'anthropic', label: 'Anthropic' },
+    { id: 'gemini', label: 'Gemini' },
+    { id: 'claude', label: 'Claude Code' },
+    { id: 'codex', label: 'Codex' },
+    { id: 'cursor', label: 'Cursor' },
+  ];
+
+  const tabs: Array<{ id: string; label: string }> =
+    kind === 'video'
+      ? [
+          { id: 'curl', label: 'cURL' },
+          { id: 'js', label: 'JavaScript' },
+          { id: 'python', label: 'Python' },
+        ]
+      : targets
+        ? allStandardTabs.filter(item => targets.includes(item.id))
+        : allStandardTabs;
+
+  const preferredInitialTab =
+    kind === 'video'
+      ? defaultTab === 'js' || defaultTab === 'python'
+        ? defaultTab
+        : 'curl'
+      : (defaultTab ?? 'claude');
+  const initialTab = tabs.some(item => item.id === preferredInitialTab)
+    ? preferredInitialTab
+    : (tabs[0]?.id ?? 'curl');
   const [tab, setTab] = useState<string>(initialTab);
   const [copiedSnippet, setCopiedSnippet] = useState<string>('');
   const [copyFailed, setCopyFailed] = useState(false);
@@ -229,27 +312,6 @@ export default function ConnectQuickStart({
     if (copyTimer.current) clearTimeout(copyTimer.current);
   }, []);
 
-  const origin = baseUrl.replace(/\/v1\/?$/, '');
-  const keyText = apiKey?.trim() || '$NIU_API_KEY';
-
-  const tabs: Array<{ id: string; label: string }> =
-    kind === 'video'
-      ? [
-          { id: 'curl', label: 'cURL' },
-          { id: 'js', label: 'JavaScript' },
-          { id: 'python', label: 'Python' },
-        ]
-      : [
-          { id: 'curl', label: 'cURL' },
-          { id: 'openai', label: 'OpenAI JS' },
-          { id: 'openai-python', label: 'OpenAI Python' },
-          { id: 'anthropic', label: 'Anthropic' },
-          { id: 'gemini', label: 'Gemini' },
-          { id: 'claude', label: 'Claude Code' },
-          { id: 'codex', label: 'Codex' },
-          { id: 'cursor', label: 'Cursor' },
-        ];
-
   const snippets: Record<string, string> =
     kind === 'video'
       ? buildVideoQuickStartSnippets({
@@ -263,9 +325,12 @@ export default function ConnectQuickStart({
           apiKey: keyText,
           model: model ?? '',
           preferExactModel,
+          curlProtocol,
         });
 
-  const activeTab = snippets[tab] ? tab : tabs[0].id;
+  if (tabs.length === 0) return null;
+
+  const activeTab = tabs.some(item => item.id === tab) && snippets[tab] ? tab : tabs[0].id;
   const activeSnippet = snippets[activeTab];
   const isCopied = copiedSnippet !== '' && copiedSnippet === activeSnippet;
 

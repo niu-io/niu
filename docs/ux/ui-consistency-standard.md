@@ -9,6 +9,8 @@ A model-specific trial URL keeps its composer and matching unsent draft through 
 
 Standalone catalog detail pages provide a level-one heading identifying the model or its unavailable state. Embedded details retain the heading hierarchy of their parent shell.
 
+Catalog modality filters, card tags, and detail facts fall back from empty catalog modality arrays to structured model `capabilities` or `architecture` metadata so native-protocol routes remain discoverable. Model detail quickstart snippets expose only the protocols supported by that model, emit native endpoints (such as `POST /v1beta/models/{model}:generateContent` and `GoogleGenAI` for native Gemini routes), and suppress OpenAI chat previews on native-only routes without `chat_completions`. Generic API key setup dialogs keep the full multi-protocol quickstart tab set.
+
 Label downloadable API contracts by their audience when the adjacent reference covers a broader set of operations.
 
 Programmatic dialogs restore keyboard focus to the control that opened them. If saving removes the opener, restore focus to an available control in the same directory.

@@ -1,7 +1,7 @@
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { categories, tokenBand } from '@/features/retail-pricing/text-terms';
-import { generationCapability } from '../generation-capabilities';
+import { generationCapability, modelProtocolSupport } from '../generation-capabilities';
 import '../models.css';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { IconCpu as Boxes } from "@tabler/icons-react";
@@ -29,7 +29,10 @@ import { capabilityGroups, capabilityValues, emptyCapabilities, matchesCapabilit
 import { Label } from '@/components/ui/label';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from '@/components/ui/empty';
 import { QuickKeyDialog, useQuickKeyProvisioner } from '@/features/generations/QuickKeyDialog';
-import ConnectQuickStart from '@/features/keys/components/ConnectQuickStart';
+import ConnectQuickStart, {
+  type QuickStartCurlProtocol,
+  type QuickStartTargetId,
+} from '@/features/keys/components/ConnectQuickStart';
 import type { CustomerPricing, CustomerUnitPricing, CustomerTokenRates, Model } from '@/shell/dashboard-context';
 
 function ModelFilterButton({ activeCount = 0 }: { activeCount?: number }) {
@@ -114,12 +117,117 @@ function modelTrialLabels(model: Model, uiT: (en: string, zh?: string) => string
   };
 }
 
+type ModelQuickStartConfig =
+  | { kind: 'video'; title: string }
+  | {
+      kind: 'chat';
+      targets?: QuickStartTargetId[];
+      curlProtocol: QuickStartCurlProtocol;
+      title: string;
+    };
+
+function quickStartForModel(
+  model: Model,
+  uiT: (en: string, zh?: string) => string,
+): ModelQuickStartConfig | null {
+  if (isVideoModel(model)) {
+    return { kind: 'video', title: uiT("Generate a video with this model") };
+  }
+  const protocols = modelProtocolSupport(model);
+  if (!protocols.explicit) {
+    return hasChatOutput(model)
+      ? {
+          kind: 'chat',
+          curlProtocol: 'chat',
+          title: uiT("Run a chat completion with this model"),
+        }
+      : null;
+  }
+  const targets: QuickStartTargetId[] = [];
+  let curlProtocol: QuickStartCurlProtocol = 'chat';
+  if (protocols.chat) {
+    curlProtocol = 'chat';
+    targets.push('curl', 'openai', 'openai-python');
+  } else if (protocols.generateContent) {
+    curlProtocol = 'gemini';
+    targets.push('curl');
+  } else if (protocols.messages) {
+    curlProtocol = 'messages';
+    targets.push('curl');
+  } else if (protocols.responses) {
+    curlProtocol = 'responses';
+    targets.push('curl');
+  }
+  if (protocols.messages) targets.push('anthropic');
+  if (protocols.generateContent) targets.push('gemini');
+  if (protocols.messages) targets.push('claude');
+  if (protocols.responses) targets.push('codex');
+  if (protocols.chat) targets.push('cursor');
+
+  if (targets.length === 0) return null;
+
+  const title =
+    curlProtocol === 'gemini'
+      ? uiT("Generate content with this model", "使用此模型生成内容")
+      : curlProtocol === 'messages'
+        ? uiT("Send a message with this model", "使用此模型发送消息")
+        : curlProtocol === 'responses'
+          ? uiT("Create a response with this model", "使用此模型生成响应")
+          : uiT("Run a chat completion with this model");
+
+  return { kind: 'chat', targets, curlProtocol, title };
+}
+
 export function requestExample(baseUrl: string, model: Model) {
-  const body = isVideoModel(model)
-    ? { model: model.id, content: [{ type: 'text', text: 'A calm mountain lake at sunrise' }] }
-    : { model: model.id, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 64 };
+  const safeBase = baseUrl.replace(/\/$/, '');
+  const origin = safeBase.replace(/\/v1(?:beta)?$/, '');
+  if (isVideoModel(model)) {
+    const body = { model: model.id, content: [{ type: 'text', text: 'A calm mountain lake at sunrise' }] };
+    return [
+      `curl "${safeBase}/video/jobs"`,
+      '  -H "Authorization: Bearer $NIU_API_KEY"',
+      '  -H "Content-Type: application/json"',
+      `  -d '${JSON.stringify(body)}'`,
+    ].join(` ${String.fromCharCode(92)}\n`);
+  }
+  const protocols = modelProtocolSupport(model);
+  if (protocols.explicit && !protocols.chat) {
+    if (protocols.generateContent) {
+      const encodedModel = model.id.split('/').map(encodeURIComponent).join('/');
+      const body = {
+        contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+        generationConfig: { maxOutputTokens: 64 },
+      };
+      return [
+        `curl "${origin}/v1beta/models/${encodedModel}:generateContent"`,
+        '  -H "x-goog-api-key: $NIU_API_KEY"',
+        '  -H "Content-Type: application/json"',
+        `  -d '${JSON.stringify(body)}'`,
+      ].join(` ${String.fromCharCode(92)}\n`);
+    }
+    if (protocols.messages) {
+      const body = { model: model.id, max_tokens: 64, messages: [{ role: 'user', content: 'Hello' }] };
+      return [
+        `curl "${origin}/v1/messages"`,
+        '  -H "x-api-key: $NIU_API_KEY"',
+        '  -H "anthropic-version: 2023-06-01"',
+        '  -H "Content-Type: application/json"',
+        `  -d '${JSON.stringify(body)}'`,
+      ].join(` ${String.fromCharCode(92)}\n`);
+    }
+    if (protocols.responses) {
+      const body = { model: model.id, input: 'Hello', max_output_tokens: 64 };
+      return [
+        `curl "${safeBase}/responses"`,
+        '  -H "Authorization: Bearer $NIU_API_KEY"',
+        '  -H "Content-Type: application/json"',
+        `  -d '${JSON.stringify(body)}'`,
+      ].join(` ${String.fromCharCode(92)}\n`);
+    }
+  }
+  const body = { model: model.id, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 64 };
   return [
-    `curl "${baseUrl}${isVideoModel(model) ? '/video/jobs' : '/chat/completions'}"`,
+    `curl "${safeBase}/chat/completions"`,
     '  -H "Authorization: Bearer $NIU_API_KEY"',
     '  -H "Content-Type: application/json"',
     `  -d '${JSON.stringify(body)}'`,
@@ -697,7 +805,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           <div key={charge.label}><dt>{uiT(charge.label)}</dt><dd>{charge.amount}</dd></div>)}
         {selected.catalog?.context_length != null && <div><dt>{uiT("Context length")}</dt><dd>{selected.catalog.context_length.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
         {selected.catalog?.max_completion_tokens != null && <div><dt>{uiT("Maximum output")}</dt><dd>{selected.catalog.max_completion_tokens.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
-        {!!selected.catalog?.input_modalities?.length && <div><dt>{uiT("Input modalities")}</dt><dd>{formatModalityList(selected.catalog.input_modalities, isZh)}</dd></div>}
+        {!!capabilityValues(selected,'input').length && <div><dt>{uiT("Input modalities")}</dt><dd>{formatModalityList(capabilityValues(selected,'input'), isZh)}</dd></div>}
         {!!capabilityValues(selected,'output').length && <div><dt>{uiT("Output modalities")}</dt><dd>{formatModalityList(capabilityValues(selected,'output'), isZh)}</dd></div>}
 
         {modelProviderName(selected) && <div><dt>{uiT("Provider")}</dt><dd>{modelProviderName(selected)}</dd></div>}
@@ -748,20 +856,26 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             <Button asChild variant="outline"><Link to={`${workspacePath}/keys/new`}>{uiT("Create an API key")}<KeyRound size={15} /></Link></Button>
           )}
         </div>
-        {hasGenerationOutput(selected) && (
-          <>
-            <ConnectQuickStart
-              key={selected.id}
-              baseUrl={baseUrl}
-              model={selected.id}
-              kind={isVideoModel(selected) ? 'video' : 'chat'}
-              defaultTab="curl"
-              preferExactModel
-              title={isVideoModel(selected) ? uiT("Generate a video with this model") : uiT("Run a chat completion with this model")}
-            />
-            <p className="model-route-example-note">{uiT("Set")}{" "}<code>NIU_API_KEY</code>{" "}{uiT("and run this request. The selected model ID is already filled in; a successful call generates output and may incur charges.")}</p>
-          </>
-        )}
+        {(() => {
+          const quickStart = quickStartForModel(selected, uiT);
+          if (!quickStart) return null;
+          return (
+            <>
+              <ConnectQuickStart
+                key={selected.id}
+                baseUrl={baseUrl}
+                model={selected.id}
+                kind={quickStart.kind}
+                targets={quickStart.kind === 'chat' ? quickStart.targets : undefined}
+                curlProtocol={quickStart.kind === 'chat' ? quickStart.curlProtocol : undefined}
+                defaultTab="curl"
+                preferExactModel
+                title={quickStart.title}
+              />
+              <p className="model-route-example-note">{uiT("Set")}{" "}<code>NIU_API_KEY</code>{" "}{uiT("and run this request. The selected model ID is already filled in; a successful call generates output and may incur charges.")}</p>
+            </>
+          );
+        })()}
       </>}
       {!publicMode && <Link className="model-activity-link" to={`${workspacePath}/executions?modelAlias=${encodeURIComponent(selected.id)}`}>{uiT("View requests for this model")}</Link>}
     </aside> : selectedId ? <Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Boxes aria-hidden="true"/></EmptyMedia><EmptyTitle><DetailHeading>{uiT("Model unavailable")}</DetailHeading></EmptyTitle><EmptyDescription>{uiT("This model is no longer in the catalog.")}</EmptyDescription></EmptyHeader><EmptyContent><Button asChild variant="outline"><Link to={catalogPath + catalogSearch}>{uiT("Browse models")}</Link></Button></EmptyContent></Empty> : null}

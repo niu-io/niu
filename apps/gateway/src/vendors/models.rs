@@ -658,8 +658,9 @@ pub(super) fn make_model(
     // 3-state capability resolution (niu-lb2h):
     // - Some(true): explicitly enabled / synced-supported
     // - Some(false): explicit operator circuit-breaker override
-    // - None (omitted): default-allow standard Chat features on OpenAI-compatible
-    //   Chat routes (excluding embeddings, video, and non-chat modalities).
+    // - None (omitted): default-allow standard tools and structured output on
+    //   OpenAI-compatible Chat, Anthropic Messages, and GenerateContent-enabled
+    //   Gemini routes (excluding embeddings, video, and non-chat modalities).
     let default_openai_chat = matches!(adapter, "openai" | "openrouter")
         && caps.video_schema.is_none()
         && !caps.supports_embeddings
@@ -671,15 +672,27 @@ pub(super) fn make_model(
         && caps.video_schema.is_none()
         && !caps.supports_embeddings
         && !niu_media::has_non_chat_modality_token(upstream_model);
-    let supports_tool_calls = caps
-        .supports_tool_calls
-        .unwrap_or(default_openai_chat || default_anthropic_messages);
-    let supports_streaming_tool_calls = caps
-        .supports_streaming_tool_calls
-        .unwrap_or(supports_tool_calls && (default_openai_chat || default_anthropic_messages));
-    let supports_structured_output = caps
-        .supports_structured_output
-        .unwrap_or(default_openai_chat || default_anthropic_messages);
+    let default_gemini_generate_content = adapter == "gemini"
+        && caps.supports_generate_content
+        && caps.video_schema.is_none()
+        && !caps.supports_embeddings
+        && !niu_media::has_non_chat_modality_token(upstream_model)
+        && (caps.catalog.output_modalities.is_empty()
+            || caps.catalog.output_modalities.iter().any(|m| m == "text"));
+    let default_gemini_streaming_tools =
+        default_gemini_generate_content && caps.supports_generate_content_streaming;
+    let supports_tool_calls = caps.supports_tool_calls.unwrap_or(
+        default_openai_chat || default_anthropic_messages || default_gemini_generate_content,
+    );
+    let supports_streaming_tool_calls = caps.supports_streaming_tool_calls.unwrap_or(
+        supports_tool_calls
+            && (default_openai_chat
+                || default_anthropic_messages
+                || default_gemini_streaming_tools),
+    );
+    let supports_structured_output = caps.supports_structured_output.unwrap_or(
+        default_openai_chat || default_anthropic_messages || default_gemini_generate_content,
+    );
     let supports_responses = caps.supports_responses.unwrap_or(default_openrouter_chat);
     let supports_messages = caps
         .supports_messages
@@ -1671,5 +1684,107 @@ mod video_capability_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn gemini_generate_content_defaults_tools_and_structured_output_while_preserving_opt_out() {
+        let base = "https://generativelanguage.googleapis.com/v1beta";
+
+        // 1. Streaming native Gemini defaults tools, streaming tools, and structured output on.
+        let streaming = make_model(
+            "gemini",
+            base,
+            "gemini-4-neon",
+            serde_json::json!({
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": true
+            }),
+            None,
+        )
+        .unwrap();
+        assert!(streaming.supports_generate_content);
+        assert!(streaming.supports_generate_content_streaming);
+        assert!(streaming.supports_tool_calls);
+        assert!(streaming.supports_streaming_tool_calls);
+        assert!(streaming.supports_structured_output);
+        assert!(!streaming.protocol().supports_chat_completions());
+        assert!(validate_model("google/gemini-4-neon", streaming).is_ok());
+
+        // 2. Non-streaming native Gemini defaults tools and structured output on, but keeps streaming tools off.
+        let buffered = make_model(
+            "gemini",
+            base,
+            "gemini-4-neon",
+            serde_json::json!({
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": false
+            }),
+            None,
+        )
+        .unwrap();
+        assert!(buffered.supports_tool_calls);
+        assert!(!buffered.supports_streaming_tool_calls);
+        assert!(buffered.supports_structured_output);
+        assert!(validate_model("google/gemini-4-neon", buffered).is_ok());
+
+        // 3. Explicit operator opt-outs (false) are preserved and remain valid.
+        let disabled_tools = make_model(
+            "gemini",
+            base,
+            "gemini-4-neon",
+            serde_json::json!({
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": true,
+                "supports_tool_calls": false
+            }),
+            None,
+        )
+        .unwrap();
+        assert!(!disabled_tools.supports_tool_calls);
+        assert!(!disabled_tools.supports_streaming_tool_calls);
+        assert!(disabled_tools.supports_structured_output);
+        assert!(validate_model("google/gemini-4-neon", disabled_tools).is_ok());
+
+        let disabled_stream_and_schema = make_model(
+            "gemini",
+            base,
+            "gemini-4-neon",
+            serde_json::json!({
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": true,
+                "supports_streaming_tool_calls": false,
+                "supports_structured_output": false
+            }),
+            None,
+        )
+        .unwrap();
+        assert!(disabled_stream_and_schema.supports_tool_calls);
+        assert!(!disabled_stream_and_schema.supports_streaming_tool_calls);
+        assert!(!disabled_stream_and_schema.supports_structured_output);
+        assert!(validate_model("google/gemini-4-neon", disabled_stream_and_schema).is_ok());
+
+        // 4. Gemini routes without GenerateContent or non-chat modalities stay disabled.
+        let without_generate =
+            make_model("gemini", base, "gemini-4-neon", serde_json::json!({}), None).unwrap();
+        assert!(!without_generate.supports_tool_calls);
+        assert!(!without_generate.supports_streaming_tool_calls);
+        assert!(!without_generate.supports_structured_output);
+        assert!(validate_model("google/gemini-4-neon", without_generate).is_ok());
+
+        let non_chat_modality = make_model(
+            "gemini",
+            base,
+            "imagen-4.0-generate-001",
+            serde_json::json!({
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": true
+            }),
+            None,
+        )
+        .unwrap();
+        assert!(!non_chat_modality.supports_tool_calls);
+        assert!(!non_chat_modality.supports_streaming_tool_calls);
+        assert!(!non_chat_modality.supports_structured_output);
+        assert!(validate_model("google/imagen-4.0-generate-001", non_chat_modality).is_ok());
     }
 }
