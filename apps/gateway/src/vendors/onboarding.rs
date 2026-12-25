@@ -63,6 +63,7 @@ pub(crate) struct ProbeHardCap {
     pub(crate) max_output_tokens: i64,
     pub(crate) max_thinking_tokens: i64,
     pub(crate) gemini_disable_thinking: bool,
+    pub(crate) text_only_modality: bool,
 }
 
 #[derive(Deserialize)]
@@ -2282,7 +2283,7 @@ pub(crate) fn verifiable_probe_hard_cap(
         .unwrap_or(upstream_model.trim())
         .to_ascii_lowercase();
 
-    // Non-chat / non-text-generation models must never be text-probed.
+    // Pure non-chat / non-text-generation models must never be text-probed.
     for non_chat in [
         "embedding",
         "-tts",
@@ -2293,8 +2294,6 @@ pub(crate) fn verifiable_probe_hard_cap(
         "transcribe",
         "native-audio",
         "-live",
-        "-image",
-        "nano-banana",
         "decision",
         "robotics",
     ] {
@@ -2302,6 +2301,13 @@ pub(crate) fn verifiable_probe_hard_cap(
             return None;
         }
     }
+
+    // Multimodal chat-image models (e.g. gemini-2.5-flash-image, gemini-3.1-flash-lite-image,
+    // gemini-nano-banana-3, openai/gpt-5.4-image-2) support bounded text-only recovery probes
+    // when the request explicitly pins text-only output modality (`responseModalities: ["TEXT"]`
+    // or `modalities: ["text"]`), preventing accidental image generation charges while avoiding
+    // permanent isolation deadlocks.
+    let is_chat_image = lower.contains("-image") || lower.contains("nano-banana");
 
     if (adapter == "openai" || adapter == "typesafe")
         && is_typesafe_endpoint(api_base, upstream_model)
@@ -2313,6 +2319,7 @@ pub(crate) fn verifiable_probe_hard_cap(
                 max_output_tokens: 16,
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
+                text_only_modality: false,
             });
         }
         return None;
@@ -2320,14 +2327,20 @@ pub(crate) fn verifiable_probe_hard_cap(
 
     match adapter {
         "openai"
-            if public_rates::host(api_base) == "api.openai.com" && native_reasoning(&lower) =>
+            if public_rates::host(api_base) == "api.openai.com"
+                && (native_reasoning(&lower) || is_chat_image) =>
         {
             // The chat completion limit covers visible and reasoning tokens together.
             Some(ProbeHardCap {
                 max_prompt_tokens: 64,
-                max_output_tokens: if lower.starts_with("gpt-5.4") { 8 } else { 96 },
+                max_output_tokens: if is_chat_image || lower.starts_with("gpt-5.4") {
+                    16
+                } else {
+                    96
+                },
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
+                text_only_modality: is_chat_image,
             })
         }
         "anthropic" => {
@@ -2337,11 +2350,32 @@ pub(crate) fn verifiable_probe_hard_cap(
                 max_output_tokens: 8,
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
+                text_only_modality: false,
             })
         }
         "gemini" => {
-            let flash = lower.starts_with("gemini-2.5-flash") && !lower.contains("thinking");
             let native = public_rates::host(api_base) == "generativelanguage.googleapis.com";
+            if is_chat_image {
+                let max_output_tokens = if lower.starts_with("gemini-2.5-flash") {
+                    16
+                } else if native
+                    && (lower.starts_with("gemini-3")
+                        || lower.starts_with("gemini-4")
+                        || lower.contains("nano-banana"))
+                {
+                    96
+                } else {
+                    return None;
+                };
+                return Some(ProbeHardCap {
+                    max_prompt_tokens: 64,
+                    max_output_tokens,
+                    max_thinking_tokens: 0,
+                    gemini_disable_thinking: false,
+                    text_only_modality: true,
+                });
+            }
+            let flash = lower.starts_with("gemini-2.5-flash") && !lower.contains("thinking");
             // The native output budget includes thought tokens. Thinking
             // controls tune generation but are never used as the spending limit.
             let max_output_tokens =
@@ -2360,9 +2394,24 @@ pub(crate) fn verifiable_probe_hard_cap(
                 max_output_tokens,
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: flash,
+                text_only_modality: false,
             })
         }
         _ => {
+            if is_chat_image {
+                let max_output_tokens = if lower.contains("gemini-2.5-flash") {
+                    16
+                } else {
+                    96
+                };
+                return Some(ProbeHardCap {
+                    max_prompt_tokens: 64,
+                    max_output_tokens,
+                    max_thinking_tokens: 0,
+                    gemini_disable_thinking: false,
+                    text_only_modality: true,
+                });
+            }
             // OpenAI-compatible endpoints: skip reasoning models whose reasoning tokens
             // are not strictly bounded by `max_tokens: 8` across third-party gateways.
             let is_reasoning_model = lower.starts_with("o1")
@@ -2381,6 +2430,7 @@ pub(crate) fn verifiable_probe_hard_cap(
                 max_output_tokens: 8,
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
+                text_only_modality: false,
             })
         }
     }
@@ -3342,10 +3392,16 @@ pub(crate) async fn run_single_bounded_probe(
                 let mut gen_cfg = json!({
                     "candidateCount":1, "maxOutputTokens": cap.max_output_tokens
                 });
-                if cap.gemini_disable_thinking {
+                if cap.text_only_modality {
+                    gen_cfg["responseModalities"] = json!(["TEXT"]);
+                } else if cap.gemini_disable_thinking {
                     gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
                 } else if cap.max_output_tokens > 8 {
-                    gen_cfg["thinkingConfig"] = if upstream_model.contains("2.5-pro") {json!({"thinkingBudget":128})} else {json!({"thinkingLevel":"LOW"})};
+                    gen_cfg["thinkingConfig"] = if upstream_model.contains("2.5-pro") {
+                        json!({"thinkingBudget":128})
+                    } else {
+                        json!({"thinkingLevel":"LOW"})
+                    };
                 }
                 client
                     .post(&endpoint)
@@ -3355,15 +3411,38 @@ pub(crate) async fn run_single_bounded_probe(
                         "generationConfig": gen_cfg
                     }))
             }
-            "openai" if public_rates::host(api_base)=="api.openai.com" && native_reasoning(&upstream_model.to_ascii_lowercase()) => client.post(&endpoint).bearer_auth(api_key).json(&json!({
-                "model":upstream_model,"max_completion_tokens":cap.max_output_tokens,"reasoning_effort":if upstream_model.starts_with("gpt-5.4") {"none"} else {"low"},
-                "messages":[{"role":"user","content":"Reply with OK."}]
-            })),
-            _ => client.post(&endpoint).bearer_auth(api_key).json(&json!({
-                "model": upstream_model,
-                "max_tokens": cap.max_output_tokens,
-                "messages": [{"role": "user", "content": if upstream_model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase().starts_with("qwen3") {"Reply with OK. /no_think"} else {"Reply with OK."}}]
-            })),
+            "openai"
+                if public_rates::host(api_base) == "api.openai.com"
+                    && (native_reasoning(&upstream_model.to_ascii_lowercase())
+                        || cap.text_only_modality) =>
+            {
+                let mut body = json!({
+                    "model": upstream_model,
+                    "max_completion_tokens": cap.max_output_tokens,
+                    "messages": [{"role": "user", "content": "Reply with OK."}]
+                });
+                if cap.text_only_modality {
+                    body["modalities"] = json!(["text"]);
+                } else {
+                    body["reasoning_effort"] = json!(if upstream_model.starts_with("gpt-5.4") {
+                        "none"
+                    } else {
+                        "low"
+                    });
+                }
+                client.post(&endpoint).bearer_auth(api_key).json(&body)
+            }
+            _ => {
+                let mut body = json!({
+                    "model": upstream_model,
+                    "max_tokens": cap.max_output_tokens,
+                    "messages": [{"role": "user", "content": if upstream_model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase().starts_with("qwen3") {"Reply with OK. /no_think"} else {"Reply with OK."}}]
+                });
+                if cap.text_only_modality {
+                    body["modalities"] = json!(["text"]);
+                }
+                client.post(&endpoint).bearer_auth(api_key).json(&body)
+            }
         }
     };
     let resp = match req.send().await {
@@ -6608,6 +6687,7 @@ mod tests {
             max_output_tokens: 8,
             max_thinking_tokens: 0,
             gemini_disable_thinking: false,
+            text_only_modality: false,
         };
         assert_eq!(rates.conservative_probe_bound_nanos(&cap), Some(21952));
         assert_eq!(rates.protocol_cost(33, 2, 0, 0, &json!({})), Some(10486));
@@ -6788,6 +6868,66 @@ mod tests {
         assert!(
             verifiable_probe_hard_cap("openai", "https://api.openai.com/v1", "o3", &rates, "USD")
                 .is_some()
+        );
+
+        // Multimodal chat-image models get a text-only recovery probe cap so isolated image
+        // routes can recover without deadlocking on skipped_unbounded, while pure image-only
+        // Imagen models remain excluded from text probes.
+        let or_img_cap = verifiable_probe_hard_cap(
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "google/gemini-2.5-flash-image",
+            &fl_rates,
+            "USD",
+        )
+        .expect("OpenRouter chat-image model gets text-only probe cap");
+        assert!(or_img_cap.text_only_modality);
+        assert_eq!(or_img_cap.max_output_tokens, 16);
+
+        let or_lite_img_cap = verifiable_probe_hard_cap(
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "google/gemini-3.1-flash-lite-image",
+            &fl_rates,
+            "USD",
+        )
+        .expect("OpenRouter Gemini 3.1 image model gets text-only probe cap");
+        assert!(or_lite_img_cap.text_only_modality);
+        assert_eq!(or_lite_img_cap.max_output_tokens, 96);
+
+        let native_img_cap = verifiable_probe_hard_cap(
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.5-flash-image",
+            &fl_rates,
+            "USD",
+        )
+        .expect("Native Gemini 2.5 flash image gets text-only probe cap");
+        assert!(native_img_cap.text_only_modality);
+        assert!(!native_img_cap.gemini_disable_thinking);
+        assert_eq!(native_img_cap.max_output_tokens, 16);
+
+        let native_nano_cap = verifiable_probe_hard_cap(
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-nano-banana-3",
+            &fl_rates,
+            "USD",
+        )
+        .expect("Native Nano Banana 3 gets text-only probe cap");
+        assert!(native_nano_cap.text_only_modality);
+        assert_eq!(native_nano_cap.max_output_tokens, 96);
+
+        assert!(
+            verifiable_probe_hard_cap(
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta",
+                "imagen-4.0-generate-001",
+                &fl_rates,
+                "USD",
+            )
+            .is_none(),
+            "Pure image-only Imagen models must stay excluded from text probes"
         );
 
         // Non-USD paid rate must NOT be compared directly against a USD probe cap!
