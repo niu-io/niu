@@ -12,4 +12,24 @@ describe('catalog capabilities', () => {
     expect(matchesCapabilities(model, {...emptyCapabilities(),output:['video']})).toBe(false);
     expect(matchesCapabilities({id:'unknown',public_catalog:true}, {...emptyCapabilities(),input:['text']})).toBe(false);
   });
+  it('falls back from empty catalog modalities to structured capabilities or architecture and surfaces explicit capability booleans', () => {
+    const nativeGemini = {
+      id: 'google/gemini-4-neon',
+      public_catalog: true,
+      catalog: { input_modalities: [], output_modalities: [], supported_parameters: [] },
+      architecture: { modality: 'text->text', input_modalities: ['text'], output_modalities: ['text'] },
+      capabilities: { chat_completions: false, generate_content: true, input_modalities: ['text'], output_modalities: ['text'] },
+    };
+    expect(modelCapabilityTags(nativeGemini)).toEqual(['Text input', 'Text output']);
+    expect(matchesCapabilities(nativeGemini, { ...emptyCapabilities(), input: ['text'], output: ['text'] })).toBe(true);
+
+    const structuredChat = {
+      id: 'qiniu/deepseek-v4.1-flash',
+      public_catalog: true,
+      catalog: { input_modalities: ['text', 'image'], output_modalities: ['text'], supported_parameters: ['tools'] },
+      capabilities: { chat_completions: true, tool_calls: true, structured_output: true },
+    };
+    expect(modelCapabilityTags(structuredChat)).toContain('Structured output');
+    expect(matchesCapabilities(structuredChat, { ...emptyCapabilities(), features: ['tools', 'structured_outputs'] })).toBe(true);
+  });
 });

@@ -2988,12 +2988,7 @@ async fn build_public_model_list(
             };
             let created = route.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
             let capabilities = full_model_capabilities(model, route, is_video);
-            let chat_completions = capabilities["chat_completions"].as_bool().unwrap_or(false);
-            let max_output_tokens = if is_video || route.supports_embeddings || !chat_completions {
-                Value::Null
-            } else {
-                json!(crate::vendors::effective_max_output_tokens(route))
-            };
+            let max_output_tokens = public_model_max_output_tokens(route, &capabilities, is_video);
             let architecture = model_architecture(model, route, is_video);
             let pricing = openrouter_compatible_pricing(customer_pricing.as_ref());
             let display_name = route.catalog.name.as_deref().unwrap_or(model.as_str());
@@ -3422,6 +3417,22 @@ fn model_supports_reasoning(model: &crate::config::ModelConfig, is_video: bool) 
         })
 }
 
+fn public_model_max_output_tokens(
+    route: &crate::config::ModelConfig,
+    capabilities: &Value,
+    is_video: bool,
+) -> Value {
+    let text_generation = capabilities["chat_completions"].as_bool().unwrap_or(false)
+        || capabilities["messages"].as_bool().unwrap_or(false)
+        || capabilities["responses"].as_bool().unwrap_or(false)
+        || capabilities["generate_content"].as_bool().unwrap_or(false);
+    if is_video || route.supports_embeddings || !text_generation {
+        Value::Null
+    } else {
+        json!(crate::vendors::effective_max_output_tokens(route))
+    }
+}
+
 fn full_model_capabilities(
     alias: &str,
     model: &crate::config::ModelConfig,
@@ -3432,14 +3443,18 @@ fn full_model_capabilities(
         && !model.supports_embeddings
         && model.protocol().supports_chat_completions()
         && !niu_media::has_non_chat_modality_token(&model.upstream_model);
+    let generate_content = !is_video && model.supports_generate_content;
+    let generate_content_streaming = !is_video && model.supports_generate_content_streaming;
+    let gemini_native = model.provider == "gemini" && generate_content;
     let streaming =
         !is_video && !model.supports_embeddings && model.protocol().supports_streaming();
-    let tools =
-        chat_completions && model.protocol().is_openai_compatible() && model.supports_tool_calls;
-    let streaming_tool_calls = tools && streaming && model.supports_streaming_tool_calls;
-    let structured_output = chat_completions
-        && model.protocol().is_openai_compatible()
-        && model.supports_structured_output;
+    let openai_chat_tools = chat_completions && model.protocol().is_openai_compatible();
+    let tools = (openai_chat_tools || gemini_native) && model.supports_tool_calls;
+    let streaming_tool_calls = tools
+        && ((openai_chat_tools && streaming) || (gemini_native && generate_content_streaming))
+        && model.supports_streaming_tool_calls;
+    let structured_output =
+        (openai_chat_tools || gemini_native) && model.supports_structured_output;
     let image_generation =
         !is_video && super::inference::model_supports_image_output_for_alias(alias, model);
     let reasoning = model_supports_reasoning(model, is_video);
@@ -3456,8 +3471,8 @@ fn full_model_capabilities(
         "messages_tools": !is_video && model.supports_messages_tools,
         "messages_streaming_tools": !is_video && model.supports_messages_streaming_tools,
         "responses": !is_video && model.supports_responses,
-        "generate_content": !is_video && model.supports_generate_content,
-        "generate_content_streaming": !is_video && model.supports_generate_content_streaming,
+        "generate_content": generate_content,
+        "generate_content_streaming": generate_content_streaming,
         "video": is_video,
         "reasoning": reasoning,
         "input_modalities": input_modalities,
@@ -4794,12 +4809,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
             let created = model.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
             let is_video = video_configuration.is_some();
             let base_caps = full_model_capabilities(name, model, is_video);
-            let chat_completions = base_caps["chat_completions"].as_bool().unwrap_or(false);
-            let max_output_tokens = if is_video || model.supports_embeddings || !chat_completions {
-                Value::Null
-            } else {
-                json!(crate::vendors::effective_max_output_tokens(model))
-            };
+            let max_output_tokens = public_model_max_output_tokens(model, &base_caps, is_video);
             let architecture = model_architecture(name, model, is_video);
             let pricing = openrouter_compatible_pricing(customer_pricing.as_ref());
             let display_name = model.catalog.name.as_deref().unwrap_or(name.as_str());
@@ -5435,5 +5445,90 @@ mod tests {
         assert!(unknown.get("cache_write_prompt_per_million").is_none());
         assert!(unknown.get("reasoning_completion_per_million").is_none());
         assert!(openrouter_compatible_pricing(Some(&unknown)).is_null());
+    }
+
+    #[test]
+    fn native_gemini_projects_max_output_tokens_and_capabilities_without_claiming_chat() {
+        let mut gemini = crate::config::ModelConfig {
+            catalog: crate::catalog_metadata::CatalogMetadata {
+                context_length: Some(1_048_576),
+                max_completion_tokens: Some(65_536),
+                ..Default::default()
+            },
+            provider: "gemini".to_owned(),
+            upstream_model: "gemini-4-neon".to_owned(),
+            api_key_env: "NIU_MANAGED_CREDENTIAL".to_owned(),
+            public_catalog: true,
+            supports_embeddings: false,
+            supports_embedding_dimensions: false,
+            supports_embedding_base64: false,
+            supports_tool_calls: true,
+            supports_streaming_tool_calls: true,
+            supports_structured_output: true,
+            supports_responses: false,
+            supports_messages: false,
+            supports_messages_streaming: false,
+            supports_messages_tools: false,
+            supports_messages_streaming_tools: false,
+            supports_generate_content: true,
+            supports_generate_content_streaming: true,
+            supports_decisions: false,
+            api_base: Some("https://generativelanguage.googleapis.com/v1beta".to_owned()),
+            pricing: None,
+        };
+
+        let caps = full_model_capabilities("google/gemini-4-neon", &gemini, false);
+        assert_eq!(caps["chat_completions"], false);
+        assert_eq!(caps["streaming"], false);
+        assert_eq!(caps["generate_content"], true);
+        assert_eq!(caps["generate_content_streaming"], true);
+        assert_eq!(caps["tool_calls"], true);
+        assert_eq!(caps["streaming_tool_calls"], true);
+        assert_eq!(caps["structured_output"], true);
+
+        let gen_caps = configured_generation_capabilities("google/gemini-4-neon", &gemini, None);
+        assert_eq!(gen_caps["chat"], false);
+        assert_eq!(gen_caps["image"], false);
+        assert_eq!(gen_caps["video"], false);
+
+        let max_output_tokens = public_model_max_output_tokens(&gemini, &caps, false);
+        assert_eq!(max_output_tokens, json!(65_536));
+
+        let projected = project_gemini_model_entry(&json!({
+            "id": "google/gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "description": null,
+            "context_length": 1_048_576,
+            "max_output_tokens": max_output_tokens,
+            "capabilities": caps
+        }));
+        assert_eq!(projected["inputTokenLimit"], 1_048_576);
+        assert_eq!(projected["outputTokenLimit"], 65_536);
+        assert_eq!(
+            projected["supportedGenerationMethods"],
+            json!(["generateContent", "streamGenerateContent"])
+        );
+
+        // Explicit opt-outs stay false in projected capabilities while max_output_tokens remains populated.
+        gemini.supports_tool_calls = false;
+        gemini.supports_streaming_tool_calls = false;
+        gemini.supports_structured_output = false;
+        let opted_out_caps = full_model_capabilities("google/gemini-4-neon", &gemini, false);
+        assert_eq!(opted_out_caps["chat_completions"], false);
+        assert_eq!(opted_out_caps["generate_content"], true);
+        assert_eq!(opted_out_caps["tool_calls"], false);
+        assert_eq!(opted_out_caps["streaming_tool_calls"], false);
+        assert_eq!(opted_out_caps["structured_output"], false);
+        assert_eq!(
+            public_model_max_output_tokens(&gemini, &opted_out_caps, false),
+            json!(65_536)
+        );
+
+        // Video and embedding routes continue reporting null max_output_tokens.
+        assert!(public_model_max_output_tokens(&gemini, &opted_out_caps, true).is_null());
+        gemini.supports_embeddings = true;
+        gemini.supports_generate_content = false;
+        let embed_caps = full_model_capabilities("google/gemini-embed", &gemini, false);
+        assert!(public_model_max_output_tokens(&gemini, &embed_caps, false).is_null());
     }
 }
