@@ -22,8 +22,8 @@ cleanup() {
 trap cleanup EXIT
 db() { compose exec -T postgres "$@"; }
 start() {
-  NIU_IMAGE=$1 compose up -d --no-build --pull never niu
-  curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:5688/readyz
+  NIU_IMAGE=$1 compose up -d --wait --wait-timeout 150 --no-build --pull never niu
+  curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 3 http://127.0.0.1:5688/readyz
   python3 scripts/live-price-upgrade.py "$2"
   compose stop niu
 }
