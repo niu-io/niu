@@ -1,9 +1,18 @@
 # Provider public price sync
 
-In **Providers → Settings → Public prices**, choose one anonymous HTTPS source. Use a direct URL without credentials, query strings or redirects. Changing the URL or type resets the reference list and model overrides. Active offers and selling prices remain unchanged.
+In **Providers → Settings → Public prices**, choose one anonymous HTTPS source. Use a direct URL without credentials, query strings or redirects. Recognized official pricing landing pages resolve to fixed public documents. The gateway selects the Chinese locale for the registered Volcengine pricing page. It never follows arbitrary redirects. Changing the URL or type resets the reference list and model overrides. Active offers and selling prices remain unchanged.
 
 - **API** reads JSON without an extraction key. OpenRouter uses its published model endpoint. For a custom feed, use the format below with explicit USD or CNY amounts and units. A ratio without a monetary basis cannot establish a price.
-- **Document** reads HTML or Markdown tables. Recognized DeepSeek, Qiniu and TypeSafe sources have dedicated parsers. For other supported tables the platform sends column headings and a sample row to the extraction model, then reads amounts from the corresponding cells. Complex layouts and ambiguous dimensions may be omitted. Review partial results against the original page.
+- **Document** reads HTML or Markdown tables. Recognized DeepSeek, Qiniu and TypeSafe sources have dedicated parsers. For other supported tables the platform sends column headings and a sample row to the extraction model, then reads amounts from the corresponding cells. Complex layouts and ambiguous dimensions may be omitted. Review partial results against the original page. One-based column numbers in document evidence identify the source cell alongside its table, column headings and row. Merged rows retain their model and conditions. Prices spanning multiple columns, ambiguous values and unsupported units are skipped. Up to 16 distinct table layouts are classified per document, four at a time. Complex tables remain review-only.
+
+| Provider | Suggested pricing document |
+|---|---|
+| OpenAI | [API pricing](https://developers.openai.com/api/docs/pricing.md) |
+| Anthropic | [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing.md) |
+| Qwen China | [Model Studio China](https://help.aliyun.com/zh/model-studio/model-pricing) |
+| Qwen international | [Model Studio international](https://www.alibabacloud.com/help/en/model-studio/model-pricing) |
+| GLM | [API pricing](https://docs.bigmodel.cn/cn/guide/start/pricing.md) |
+| Volcengine | [Ark model pricing](https://docs.volcengine.com/docs/ark/model-pricing) |
 
 ```json
 {"prices":[{"model":"example","rates":[{"meter":"input_tokens","currency":"USD","amount":"0.30","per_units":1000000,"unit":"token"}]}]}

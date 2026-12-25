@@ -5,6 +5,58 @@ use crate::providers::adapters;
 
 type Outcome<T> = Result<T, &'static str>;
 
+// Registered documentation landing pages can redirect, require a locale
+// or serve a JS shell. Resolve only these exact aliases to official documents.
+const DOCS: &[(&str, &str)] = &[
+    (
+        "openai",
+        "https://developers.openai.com/api/docs/pricing.md",
+    ),
+    (
+        "anthropic",
+        "https://platform.claude.com/docs/en/about-claude/pricing.md",
+    ),
+    (
+        "qwen",
+        "https://help.aliyun.com/zh/model-studio/model-pricing",
+    ),
+    (
+        "qwen-intl",
+        "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+    ),
+    ("glm", "https://docs.bigmodel.cn/cn/guide/start/pricing.md"),
+    (
+        "volcengine",
+        "https://docs.volcengine.com/docs/ark/model-pricing",
+    ),
+];
+const ARK: &str = "https://docs.volcengine.com/docs/ark/model-pricing";
+
+fn document_url(url: &str) -> &str {
+    let original = url;
+    let url = url.trim_end_matches('/');
+    if matches!(
+        url,
+        "https://openai.com/api/pricing" | "https://developers.openai.com/api/docs/pricing"
+    ) {
+        return "https://developers.openai.com/api/docs/pricing.md";
+    }
+    if url == "https://platform.claude.com/docs/en/about-claude/pricing" {
+        return "https://platform.claude.com/docs/en/about-claude/pricing.md";
+    }
+    if url == "https://docs.bigmodel.cn/cn/guide/start/pricing" {
+        return "https://docs.bigmodel.cn/cn/guide/start/pricing.md";
+    }
+    if url == "https://docs.volcengine.com/docs/82379"
+        || url == "https://www.volcengine.com/docs/82379/1544106"
+    {
+        return ARK;
+    }
+    DOCS.iter()
+        .find(|(id, _)| adapters::find(id).is_some_and(|a| a.descriptor().price_source == url))
+        .map_or(original, |(_, direct)| direct)
+}
+
 pub(super) fn options(provider: &str) -> (Vec<&'static str>, Value) {
     let mut docs = vec![];
     let mut suggested = Value::Null;
@@ -27,6 +79,9 @@ pub(super) fn options(provider: &str) -> (Vec<&'static str>, Value) {
     }
     if matches!(provider, "google" | "gemini" | "google-ai-studio") {
         suggested = json!({"kind":"doc","url":SOURCE})
+    }
+    if let Some((_, url)) = DOCS.iter().find(|(id, _)| *id == provider) {
+        suggested = json!({"kind":"doc","url":url});
     }
     (docs, suggested)
 }
@@ -52,12 +107,19 @@ pub(super) async fn read(url: &str) -> Outcome<String> {
     let client = niu_upstream::client_for_public_endpoint(url, Duration::from_secs(18))
         .await
         .map_err(|_| "destination")?;
-    let request = client.get(url);
+    // The price reader only supplies a fixed locale to this verified host.
+    let request = if url == ARK {
+        client.get(url).query(&[("lang", "zh")])
+    } else {
+        client.get(url)
+    };
     let request = match native("doc", url) {
         Some("typesafe" | "deepseek") => request.header(reqwest::header::ACCEPT, "text/markdown"),
         _ => request,
     };
-    super::bounded(request).await.ok_or("unreadable")
+    super::bounded_read(request, 4_000_000)
+        .await
+        .ok_or("unreadable")
 }
 
 fn safe_label(s: &str) -> bool {
@@ -168,9 +230,13 @@ fn catalog(
                 amount: amount.clone(),
                 paragraph: parts.len(),
             });
-            parts.push(format!(
-                "{id} · {tier} · {meter} · {condition} · {c} {amount} / {unit}"
-            ));
+            if engine == "DOC" {
+                parts.push(item["evidence"].as_str().ok_or("schema")?.to_owned());
+            } else {
+                parts.push(format!(
+                    "{id} · {tier} · {meter} · {condition} · {c} {amount} / {unit}"
+                ));
+            }
         }
         if rates.is_empty() {
             continue;
@@ -278,6 +344,11 @@ pub(super) async fn refresh(
             .await
             .ok_or("unreadable");
     }
+    let url = if kind == "doc" {
+        document_url(url)
+    } else {
+        url
+    };
     let body = read(url).await?;
     // Skip changing HTML scripts and whitespace when caching document extraction.
     let rows = if needs_key(kind, url) {
@@ -289,7 +360,7 @@ pub(super) async fn refresh(
     let digest = format!(
         "{:x}",
         Sha256::digest(
-            format!("{kind}\n{url}\n{}", content.as_deref().unwrap_or(&body)).as_bytes()
+            format!("v2\n{kind}\n{url}\n{}", content.as_deref().unwrap_or(&body)).as_bytes()
         )
     );
     if quotes
@@ -326,6 +397,7 @@ pub(super) async fn refresh(
 }
 
 mod documents;
+mod tables;
 fn registered(id: &str, kind: &str, url: &str, body: String, digest: &str) -> Outcome<Value> {
     let adapter = adapters::find(id).ok_or("schema")?;
     let doc = if kind == "api" {
@@ -349,4 +421,20 @@ fn registered(id: &str, kind: &str, url: &str, body: String, digest: &str) -> Ou
         digest,
         &normalized["conditions"],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ARK, document_url};
+
+    #[test]
+    fn only_recognized_public_pages_are_mapped_to_official_targets() {
+        assert_eq!(document_url("https://www.volcengine.com/docs/82379"), ARK);
+        assert_eq!(
+            document_url("https://open.bigmodel.cn/pricing/"),
+            "https://docs.bigmodel.cn/cn/guide/start/pricing.md"
+        );
+        let other = "https://www.volcengine.com.example.org/docs/82379";
+        assert_eq!(document_url(other), other);
+    }
 }

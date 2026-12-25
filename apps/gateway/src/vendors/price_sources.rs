@@ -526,13 +526,17 @@ fn valid(q: &Quote, id: &str, parts: &[String]) -> bool {
 }
 
 async fn bounded(req: reqwest::RequestBuilder) -> Option<String> {
+    bounded_read(req, 2_000_000).await
+}
+
+async fn bounded_read(req: reqwest::RequestBuilder, limit: usize) -> Option<String> {
     let mut res = req.send().await.ok()?.error_for_status().ok()?;
     if !res.status().is_success() {
         return None;
     }
     let mut buf = Vec::new();
     while let Some(chunk) = res.chunk().await.ok()? {
-        if buf.len() + chunk.len() > 2_000_000 {
+        if buf.len() + chunk.len() > limit {
             return None;
         }
         buf.extend_from_slice(&chunk);
