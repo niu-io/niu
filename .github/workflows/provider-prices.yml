@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'apps/gateway/src/vendors/price_sources/**'
+      - 'apps/gateway/src/vendors/price_sources.rs'
+      - 'crates/storage/src/price_sources.rs'
       - 'scripts/live-provider-prices.py'
       - '.github/workflows/provider-prices.yml'
   workflow_dispatch:

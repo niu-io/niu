@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -52,6 +53,13 @@ function discounted(amount: string, bps: number) {
   return decimal(((BigInt(whole + fraction.padEnd(9, '0')) * BigInt(bps) + 9999n) / 10000n).toString());
 }
 
+const MULTIMODAL_MODEL_RE =
+  /transcribe|live|audio|image|banana|tts|speech|video|realtime|whisper|sora|veo|imagen|seedance|hailuo|flux|dall-?e/i;
+const MULTIMODAL_METER_RE = /(?:^|_)(?:image|audio|video|speech)(?:$|_)/i;
+const MULTIMODAL_UNIT_RE = /\b(?:image|second|minute|hour|video|frame|character)s?\b/i;
+const REQUEST_FEE_METER_RE = /^(?:requests?|request_fee)$/i;
+const ZERO_AMOUNT_RE = /^0+(?:\.0+)?$/;
+
 function fixedRate(rate: Omit<Rate, 'paragraph'>, rule?: Rule) {
   return rule?.fixed.find(
     (r) =>
@@ -61,9 +69,31 @@ function fixedRate(rate: Omit<Rate, 'paragraph'>, rule?: Rule) {
       r.condition === rate.condition,
   )?.amount;
 }
-function currentRule(source: Source, id: string) {
-  const rule = source.adjustments?.[id];
+export function currentRule(source: Source, id: string) {
+  const rule = Object.hasOwn(source.adjustments ?? {}, id) ? source.adjustments[id] : undefined;
   return (rule?.currency ?? 'USD') === (source.quotes[id]?.currency ?? 'USD') ? rule : undefined;
+}
+export function hasStaleOverride(source: Source, snapshot: Snapshot, id: string): boolean {
+  const rule = Object.hasOwn(source.adjustments ?? {}, id) ? source.adjustments[id] : undefined;
+  if (!rule) return false;
+  if ((rule.currency ?? 'USD') !== (snapshot.currency ?? 'USD')) return true;
+  return rule.fixed.some(
+    (f) => !snapshot.quote.rates.some((r) => fixedRate(r, { bps: null, fixed: [f] }) !== undefined),
+  );
+}
+export function hasRequestFeeRate(snapshot: Snapshot): boolean {
+  return snapshot.quote.rates.some(
+    (r) =>
+      (REQUEST_FEE_METER_RE.test(r.meter) || /\brequest\b/i.test(r.unit)) &&
+      !ZERO_AMOUNT_RE.test(r.amount.trim()),
+  );
+}
+export function isMultimodalQuote(id: string, snapshot: Snapshot, alias?: string): boolean {
+  if (snapshot.quote.images.length > 0) return true;
+  if (MULTIMODAL_MODEL_RE.test(id) || (alias ? MULTIMODAL_MODEL_RE.test(alias) : false)) return true;
+  return snapshot.quote.rates.some(
+    (r) => MULTIMODAL_METER_RE.test(r.meter) || MULTIMODAL_UNIT_RE.test(r.unit),
+  );
 }
 export function cost(rate: Rate, source: Source, id: string) {
   const rule = currentRule(source, id);
@@ -106,11 +136,11 @@ function Review({ snapshot, source }: { snapshot: Snapshot; source: Source }) {
           </div>
         ))}
       </div>
-      {rule?.fixed.some((f) => !rates.some((r) => fixedRate(r, { bps: null, fixed: [f] }))) && (
-        <p role="alert">
+      {hasStaleOverride(source, snapshot, model) && (
+        <p role="alert" className="text-sm text-destructive">
           {t(
-            'Some fixed prices no longer match the current units. Review before use.',
-            '部分固定价与最新计费项不匹配，请重新核对。',
+            'Some fixed prices or currencies no longer match the current quote. Review before use.',
+            '部分固定价或币种与最新计费项不匹配，请重新核对后再使用。',
           )}
         </p>
       )}
@@ -160,10 +190,12 @@ export function PriceReference({
   token,
   providerId,
   model,
+  modelAlias,
   apply,
   showMissing,
 }: {
   model: string;
+  modelAlias?: string;
   showMissing?: boolean;
   apply?: (input: string, output: string, cache?: string) => void;
 } & Props) {
@@ -185,7 +217,7 @@ export function PriceReference({
       <p className="text-sm text-muted-foreground">
         {t(
           'Check the price source in Provider settings for this exact model.',
-          '请在渠道设置中核对此型号的价格来源。',
+          '请在供应商设置中核对此型号的价格来源。',
         )}
       </p>
     ) : null;
@@ -193,9 +225,16 @@ export function PriceReference({
   const input = rates.find((r) => r.meter === 'input');
   const output = rates.find((r) => r.meter === 'text_output');
   const cache = rates.find((r) => ['cache', 'context_caching', 'cached_input'].includes(r.meter));
+  const staleOverride = hasStaleOverride(source, snapshot, id);
+  const requestFee = hasRequestFeeRate(snapshot);
+  const multimodal = isMultimodalQuote(id, snapshot, modelAlias);
   const compatible =
     !snapshot.incomplete &&
+    !staleOverride &&
+    !requestFee &&
+    !multimodal &&
     (snapshot.currency ?? 'USD') === 'USD' &&
+    rates.length > 0 &&
     rates.every(
       (r) =>
         r.unit === '1M tokens' &&
@@ -210,12 +249,21 @@ export function PriceReference({
       <Review snapshot={snapshot} source={source} />
       {stale ? (
         <p className="text-sm">{t('Previous quote. Sync before using.', '上次报价，请同步后再使用。')}</p>
-      ) : apply &&
-        input &&
-        output &&
-        compatible &&
-        !/transcribe|live|audio|image|banana|tts/i.test(id) &&
-        !snapshot.quote.images.length ? (
+      ) : staleOverride ? (
+        <p role="alert" className="text-xs text-destructive">
+          {t(
+            'Fixed price overrides no longer match this quote. Update them in Provider settings before filling.',
+            '固定价覆盖已与最新报价不匹配，请先在供应商设置中更新后再填入。',
+          )}
+        </p>
+      ) : requestFee ? (
+        <p className="text-xs text-muted-foreground">
+          {t(
+            'This quote includes a per-request fee. Review and enter rates manually.',
+            '该报价包含按次请求费，请核对后手动填写。',
+          )}
+        </p>
+      ) : apply && input && output && compatible ? (
         <Button
           type="button"
           variant="outline"
@@ -233,8 +281,8 @@ export function PriceReference({
       ) : (
         <p className="text-xs text-muted-foreground">
           {t(
-            'Check each meter separately. Image output is separate from text output.',
-            '请逐项核对。图片输出与文本输出分开计费。',
+            'Check each meter separately. Image, audio, video or conditional rates cannot be auto-filled.',
+            '请逐项核对，多模态或带条件的报价不支持自动填入。',
           )}
         </p>
       )}
@@ -242,12 +290,15 @@ export function PriceReference({
   );
 }
 
+const POLL_RETRY_DELAYS_MS = [4000, 8000, 15000] as const;
+
 export default function PriceSource({ token, providerId }: Props) {
   const { t } = useLocale();
   const [result, setResult] = useState<Result>();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [pollState, setPollState] = useState<'idle' | 'retrying' | 'paused'>('idle');
   const [reload, setReload] = useState(0);
   const [kind, setKind] = useState<'api' | 'doc'>('api');
   const [link, setLink] = useState('');
@@ -267,18 +318,40 @@ export default function PriceSource({ token, providerId }: Props) {
   );
   const data = result?.data;
   const pending = data?.status === 'queued' || data?.status === 'running';
+  const statusRef = useRef<Source['status'] | undefined>(data?.status);
+  statusRef.current = data?.status;
   useEffect(() => {
     const c = new AbortController();
+    setPollState('idle');
     if (reload) setError(false);
     let timer: number | undefined;
+    let activePending = statusRef.current === 'queued' || statusRef.current === 'running';
+    let retryCount = 0;
     async function read() {
       try {
         const r = await request<Result>(token, endpoint(providerId), 'GET', undefined, c.signal);
         if (c.signal.aborted) return;
+        retryCount = 0;
+        setPollState('idle');
+        setError(false);
         setResult(r);
-        if (['queued', 'running'].includes(r.data?.status ?? '')) timer = window.setTimeout(read, 4000);
+        statusRef.current = r.data?.status;
+        activePending = r.data?.status === 'queued' || r.data?.status === 'running';
+        if (activePending) timer = window.setTimeout(read, 4000);
       } catch {
-        if (!c.signal.aborted) setError(true);
+        if (c.signal.aborted) return;
+        if (activePending) {
+          if (retryCount < POLL_RETRY_DELAYS_MS.length) {
+            const delay = POLL_RETRY_DELAYS_MS[retryCount];
+            retryCount += 1;
+            setPollState('retrying');
+            timer = window.setTimeout(read, delay);
+          } else {
+            setPollState('paused');
+          }
+        } else {
+          setError(true);
+        }
       }
     }
     void read();
@@ -324,7 +397,9 @@ export default function PriceSource({ token, providerId }: Props) {
         revision: data?.revision ?? 0,
         sync,
       });
+      statusRef.current = next.data?.status;
       setResult(next);
+      setPollState('idle');
       if (open && link !== data?.url) setQuery('');
       setOpen(false);
       setReload((v) => v + 1);
@@ -375,11 +450,41 @@ export default function PriceSource({ token, providerId }: Props) {
           </Button>
         </div>
       </div>
+      {pollState !== 'idle' && pending && !open && !selected && (
+        <Alert variant={pollState === 'paused' ? 'destructive' : 'default'}>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {pollState === 'retrying'
+                ? t(
+                    'Status check interrupted. Retrying automatically…',
+                    '同步状态检查中断，正在自动重试…',
+                  )
+                : t(
+                    'Automatic status checks paused after repeated errors. Sync may still be running.',
+                    '多次检查状态失败，已暂停自动轮询。同步可能仍在进行中。',
+                  )}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setPollState('idle');
+                setReload((v) => v + 1);
+              }}
+            >
+              {pollState === 'paused' ? t('Resume checking', '恢复检查') : t('Check now', '立即检查')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {error && !open && !selected && (
-        <div>
+        <div className="space-y-2">
           {message}
           <Button
-            variant="ghost"
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={() => {
               setError(false);
               setReload((v) => v + 1);
@@ -518,20 +623,22 @@ export default function PriceSource({ token, providerId }: Props) {
               )}
             </DialogDescription>
           </DialogHeader>
-          <Label htmlFor="model-percent">{t('Purchase percentage (%)', '采购比例（%）')}</Label>
-          <Input
-            id="model-percent"
-            inputMode="decimal"
-            value={percent}
-            placeholder={String((data?.bps ?? 10000) / 100)}
-            onChange={(e) => setPercent(e.target.value)}
-          />
+          <div className="grid gap-2">
+            <Label htmlFor="model-percent">{t('Purchase percentage (%)', '采购比例（%）')}</Label>
+            <Input
+              id="model-percent"
+              inputMode="decimal"
+              value={percent}
+              placeholder={String((data?.bps ?? 10000) / 100)}
+              onChange={(e) => setPercent(e.target.value)}
+            />
+          </div>
           {selected?.quote.rates.map((r, i) => (
             <div key={JSON.stringify(r)} className="grid grid-cols-[1fr_7rem] items-center gap-3">
               <Label className="block min-w-0 break-words" htmlFor={`fixed-${i}`}>
                 {r.tier} · {r.meter.replaceAll('_', ' ')}
                 <span className="block text-xs font-normal text-muted-foreground">
-                  {r.unit} · {r.condition}
+                  {[selected.currency ?? 'USD', r.unit, r.condition].filter(Boolean).join(' · ')}
                 </span>
               </Label>
               <Input
@@ -592,52 +699,58 @@ export default function PriceSource({ token, providerId }: Props) {
                   )}
             </DialogDescription>
           </DialogHeader>
-          <Label htmlFor="price-kind">{t('Source type', '来源类型')}</Label>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button id="price-kind" variant="outline" className="w-full justify-between">
-                {kind === 'api' ? 'API' : t('Document', '文档')}
-                <ChevronDown />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
-              {(['api', 'doc'] as const).map((type) => (
-                <DropdownMenuItem
-                  key={type}
-                  onSelect={() => {
-                    if (type === kind) return;
-                    setKind(type);
-                    setLink(
-                      data?.kind === type
-                        ? data.url
-                        : result?.suggested?.kind === type
-                          ? result.suggested.url
-                          : '',
-                    );
-                  }}
-                >
-                  {type === 'api' ? 'API' : t('Document', '文档')}
-                  {kind === type && <Check className="ml-auto" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Label htmlFor="price-url">{t('Pricing URL', '价格链接')}</Label>
-          <Input
-            id="price-url"
-            placeholder="https://…"
-            value={link}
-            onChange={(e) => setLink(e.target.value.trim())}
-          />
-          <Label htmlFor="price-percent">
-            {t('Purchase percentage of list price (%)', '采购价占公开价的比例（%）')}
-          </Label>
-          <Input
-            id="price-percent"
-            inputMode="decimal"
-            value={percent}
-            onChange={(e) => setPercent(e.target.value)}
-          />
+          <div className="grid gap-2">
+            <Label htmlFor="price-kind">{t('Source type', '来源类型')}</Label>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button id="price-kind" variant="outline" className="w-full justify-between">
+                  {kind === 'api' ? 'API' : t('Document', '文档')}
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
+                {(['api', 'doc'] as const).map((type) => (
+                  <DropdownMenuItem
+                    key={type}
+                    onSelect={() => {
+                      if (type === kind) return;
+                      setKind(type);
+                      setLink(
+                        data?.kind === type
+                          ? data.url
+                          : result?.suggested?.kind === type
+                            ? result.suggested.url
+                            : '',
+                      );
+                    }}
+                  >
+                    {type === 'api' ? 'API' : t('Document', '文档')}
+                    {kind === type && <Check className="ml-auto" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="price-url">{t('Pricing URL', '价格链接')}</Label>
+            <Input
+              id="price-url"
+              placeholder="https://…"
+              value={link}
+              onChange={(e) => setLink(e.target.value.trim())}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="price-percent">
+              {t('Purchase percentage of list price (%)', '采购价占公开价的比例（%）')}
+            </Label>
+            <Input
+              id="price-percent"
+              inputMode="decimal"
+              value={percent}
+              onChange={(e) => setPercent(e.target.value)}
+            />
+          </div>
           <Label>
             <Checkbox
               disabled={noKey && !daily}

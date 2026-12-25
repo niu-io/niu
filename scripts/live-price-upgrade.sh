@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Run only against local candidate images in an isolated Compose deployment.
+set -euo pipefail
+: "${NIU_PREVIOUS_IMAGE:?Set NIU_PREVIOUS_IMAGE}"
+: "${NIU_IMAGE:?Set NIU_IMAGE}"
+cd "$(dirname "$0")/.."
+candidate=$NIU_IMAGE
+export COMPOSE_PROJECT_NAME="niu-price-$(openssl rand -hex 8)"
+export NIU_HOST_PORT=5688
+export POSTGRES_PASSWORD=$(openssl rand -hex 32)
+export NIU_ADMIN_TOKENS="niu_admin_$(openssl rand -hex 32)"
+export NIU_VENDOR_ENCRYPTION_KEY=$(openssl rand -hex 32)
+export OPENROUTER_API_KEY='' NIU_AUTH_PUBLIC_ORIGIN=''
+export CHECK_DIR
+CHECK_DIR=$(mktemp -d)
+compose() { docker compose --env-file /dev/null -f compose.yaml "$@"; }
+cleanup() {
+  compose down -v
+  rm -f "$CHECK_DIR"/{before.dump,after.dump,provider.json,source.json}
+  rmdir "$CHECK_DIR"
+}
+trap cleanup EXIT
+db() { compose exec -T postgres "$@"; }
+start() {
+  NIU_IMAGE=$1 compose up -d --no-build --pull never niu
+  curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:5688/readyz
+  python3 scripts/live-price-upgrade.py "$2"
+  compose stop niu
+}
+backup() { db pg_dump -U niu -Fc niu > "$CHECK_DIR/$1.dump"; }
+restore() {
+  db dropdb -U niu niu
+  db createdb -U niu niu
+  db pg_restore -U niu -e -d niu < "$CHECK_DIR/$1.dump"
+}
+compose up -d --wait postgres
+start "$NIU_PREVIOUS_IMAGE" baseline
+backup before
+restore before
+start "$candidate" upgraded
+backup after
+restore before
+start "$NIU_PREVIOUS_IMAGE" rollback
+restore after
+start "$candidate" recovered

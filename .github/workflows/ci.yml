@@ -209,6 +209,12 @@ jobs:
           NIU_PREVIOUS_IMAGE: ${{ steps.package-images.outputs.previous }}
           NIU_IMAGE: ${{ steps.package-images.outputs.current }}
         run: python3 scripts/package-upgrade-smoke.py
+      - name: Verify real price persistence through upgrade, rollback and recovery
+        if: steps.package-images.outputs.previous != '' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release/0.4')
+        env:
+          NIU_PREVIOUS_IMAGE: niu-io/niu:previous
+          NIU_IMAGE: niu-io/niu:ci
+        run: bash scripts/live-price-upgrade.sh
       - name: Record package verification scope
         if: always()
         run: |

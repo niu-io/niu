@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import time
+import urllib.error
 import urllib.request
 from decimal import Decimal
 
@@ -21,7 +22,7 @@ def admin(path="", payload=None):
         return json.load(res)["data"]
 
 
-def synchronize(url, kind="api"):
+def synchronize(url, kind="api", *, verify_adjustment=False):
     provider = admin(payload={"name": "Price review " + secrets.token_hex(5)})
     path = "/" + provider["id"] + "/prices"
     admin(path, dict(url=url, kind=kind, bps=8000, daily=False, sync=True, revision=0))
@@ -30,11 +31,43 @@ def synchronize(url, kind="api"):
         row = admin(path)
         if row["status"] not in ("queued", "running"):
             break
+    if verify_adjustment and row["status"] in ("ready", "partial"):
+        check_adjustment(path, row)
     return row
 
 
+def check_adjustment(path, row):
+    model, snapshot = next((m, q) for m, q in row["quotes"].items()
+                           if any(Decimal(r["amount"]) > 0 for r in q["quote"]["rates"]))
+    rates = snapshot["quote"]["rates"]
+    selected = next(i for i, rate in enumerate(rates) if Decimal(rate["amount"]) > 0)
+    amounts = [None] * len(rates)
+    amounts[selected] = rates[selected]["amount"]
+    change = dict(model=model, revision=row["revision"], digest=snapshot["digest"],
+                  bps=7500, amounts=amounts)
+    admin(path, change)
+    saved = admin(path)
+    rule = saved["adjustments"][model]
+    fixed, = rule["fixed"]
+    if (saved["bps"] != 8000 or rule["bps"] != 7500 or
+            any(fixed[k] != rates[selected][k] for k in ("tier", "meter", "unit", "condition", "amount")) or
+            saved["quotes"] != row["quotes"]):
+        raise ValueError("Stored override does not match its referenced rate")
+    for stale in (change, dict(change, revision=saved["revision"], digest="0" * 64)):
+        try:
+            admin(path, stale)
+        except urllib.error.HTTPError as err:
+            if err.code != 409:
+                raise
+        else:
+            raise ValueError("A stale adjustment was accepted")
+    if admin(path) != saved:
+        raise ValueError("A rejected adjustment changed the source")
+    print("Verified Provider discount, model override, revision and digest guards.")
+
+
 def check():
-    row = synchronize(feed)
+    row = synchronize(feed, verify_adjustment=True)
     if row["status"] not in ("ready", "partial"):
         raise RuntimeError(row.get("issue") or row["status"])
     with urllib.request.urlopen(feed, timeout=20) as res:
