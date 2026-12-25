@@ -1060,7 +1060,13 @@ pub(super) async fn execute_generate_content_attempt(
     let timeout = deadline
         .saturating_duration_since(std::time::Instant::now())
         .min(timeout);
-    let validator = validated.validator;
+    let mut validator = validated.validator;
+    validator.google_proto_usage = matches!(
+        base,
+        "https://generativelanguage.googleapis.com/v1beta"
+            | "https://generativelanguage.googleapis.com/v1"
+    ) && body.get("cachedContent").is_none()
+        && body.get("cached_content").is_none();
     let usage_attempt = state.usage.begin();
     let result = async {
         let mut request = client
