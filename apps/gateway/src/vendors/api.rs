@@ -4651,6 +4651,7 @@ fn protocol_probe_upper_bound_nanos(
             max_output_tokens: PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
             max_thinking_tokens: 0,
             gemini_disable_thinking: false,
+            text_only_modality: false,
         })
 }
 

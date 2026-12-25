@@ -2262,6 +2262,530 @@ async fn image_generation_chat_bridge_direct_openai_and_discovery_suite(pool: Pg
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 #[ignore = "requires PostgreSQL"]
+async fn native_gemini_image_generation_and_isolated_probe_recovery_suite(pool: PgPool) {
+    let seen_gemini = Arc::new(Mutex::new(Vec::<(Option<String>, Value)>::new()));
+    let seen_or = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_gemini_clone = seen_gemini.clone();
+    let seen_or_clone = seen_or.clone();
+
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    let upstream = Router::new()
+        .route(
+            "/v1beta/models/{model_action}",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let log = seen_gemini_clone.clone();
+                async move {
+                    let api_key = headers
+                        .get("x-goog-api-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    log.lock().unwrap().push((api_key, body.clone()));
+                    let modalities = body
+                        .pointer("/generationConfig/responseModalities")
+                        .and_then(Value::as_array);
+                    let text_only = modalities
+                        .is_some_and(|arr| arr.len() == 1 && arr[0].as_str() == Some("TEXT"));
+                    if text_only {
+                        Json(json!({
+                            "modelVersion": "gemini-2.5-flash-image",
+                            "candidates": [{
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{ "text": "OK" }]
+                                },
+                                "finishReason": "STOP"
+                            }],
+                            "usageMetadata": {
+                                "promptTokenCount": 6,
+                                "candidatesTokenCount": 2,
+                                "totalTokenCount": 8
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "modelVersion": "gemini-2.5-flash-image",
+                            "candidates": [{
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [
+                                        { "text": "planning strokes", "thought": true },
+                                        { "text": "Minimalist cobalt square on white" },
+                                        {
+                                            "inlineData": {
+                                                "mimeType": "image/png",
+                                                "data": TINY_PNG_B64
+                                            }
+                                        }
+                                    ]
+                                },
+                                "finishReason": "STOP"
+                            }],
+                            "usageMetadata": {
+                                "promptTokenCount": 14,
+                                "candidatesTokenCount": 1290,
+                                "totalTokenCount": 1304,
+                                "cachedContentTokenCount": 0
+                            }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let log = seen_or_clone.clone();
+                async move {
+                    log.lock().unwrap().push(body.clone());
+                    Json(json!({
+                        "id": "chatcmpl-or-probe-1",
+                        "object": "chat.completion",
+                        "created": 1700000300,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "OK" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 8,
+                            "completion_tokens": 2,
+                            "total_tokens": 10
+                        }
+                    }))
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_addr = listener.local_addr().unwrap();
+    let gemini_base = format!("http://{base_addr}/v1beta");
+    let openrouter_base = format!("http://{base_addr}/v1");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "gemini-image-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency, unlimited_credit) \
+         VALUES($1, $2, 'USD', true) \
+         ON CONFLICT (organization_id, currency) DO UPDATE SET unlimited_credit = true",
+    )
+    .bind(Uuid::new_v4())
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1. Native Gemini image provider + connection + offer + retail price
+    let (_, _, g_supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Native Gemini Image Provider" })),
+    )
+    .await;
+    let g_provider_id = g_supplier["data"]["id"].as_str().unwrap().to_owned();
+    let (_, _, g_conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Gemini Image Key",
+            "adapter": "gemini",
+            "api_base": gemini_base,
+            "api_key": "AIza-test-native-image",
+            "enabled": true,
+            "supplier_id": g_provider_id
+        })),
+    )
+    .await;
+    let g_conn_id: Uuid = g_conn["data"]["id"].as_str().unwrap().parse().unwrap();
+    let g_conn_rev = g_conn["data"]["revision"].as_i64().unwrap();
+
+    let (status, _, res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{g_conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "google/gemini-2.5-flash-image",
+            "upstream_model": "gemini-2.5-flash-image",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": true,
+                "catalog": {
+                    "context_length": 32768,
+                    "max_completion_tokens": 32768
+                }
+            }
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{res}"
+    );
+
+    let (status, _, offer) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{g_provider_id}/offers"),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "google/gemini-2.5-flash-image",
+            "currency": "USD",
+            "prompt_rate": "300000000",
+            "completion_rate": "30000000000",
+            "activate": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{offer}"
+    );
+
+    let (status, _, retail) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "google/gemini-2.5-flash-image",
+            "currency": "USD",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "400000000",
+                "completion_rate": "35000000000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "request_fee_nanos": "0",
+                "minimum_charge_nanos": "0",
+                "context_tiers": []
+            },
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "USD retail price for native Gemini image model"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{retail}"
+    );
+
+    // 2. Verify /v1/models and /catalog/v1/models advertise image_generation: true
+    let (status, _, models) = json_call(
+        &app,
+        Method::GET,
+        "/v1/models",
+        Some(&workspace_key.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let m = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "google/gemini-2.5-flash-image")
+        .expect("native Gemini image model listed in /v1/models");
+    assert_eq!(m["capabilities"]["image_generation"], true);
+    assert_eq!(m["capabilities"]["generate_content"], true);
+
+    let (status, _, catalog) = json_call(&app, Method::GET, "/catalog/v1/models", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let cm = catalog["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "google/gemini-2.5-flash-image")
+        .expect("native Gemini image model listed in /catalog/v1/models");
+    assert_eq!(cm["capabilities"]["image_generation"], true);
+
+    // 3. POST /v1/images/generations bridges onto native Gemini :generateContent
+    let (status, headers, generated) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "google/gemini-2.5-flash-image",
+            "prompt": "A minimalist cobalt square on a white background",
+            "size": "1792x1024",
+            "n": 1
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "native Gemini image generation failed: {generated}"
+    );
+    assert!(headers.get("x-niu-attempt-id").is_some());
+    assert_eq!(generated["model"], "google/gemini-2.5-flash-image");
+    assert_eq!(generated["data"][0]["b64_json"], TINY_PNG_B64);
+    assert_eq!(
+        generated["data"][0]["revised_prompt"],
+        "Minimalist cobalt square on white"
+    );
+    assert_eq!(generated["usage"]["input_tokens"], 14);
+    assert_eq!(generated["usage"]["output_tokens"], 1290);
+    {
+        let calls = seen_gemini.lock().unwrap();
+        let (key_hdr, payload) = calls.last().unwrap();
+        assert_eq!(key_hdr.as_deref(), Some("AIza-test-native-image"));
+        assert_eq!(
+            payload.pointer("/generationConfig/responseModalities"),
+            Some(&json!(["IMAGE", "TEXT"]))
+        );
+        assert_eq!(
+            payload.pointer("/generationConfig/imageConfig"),
+            Some(&json!({ "aspectRatio": "16:9", "imageSize": "2K" }))
+        );
+    }
+
+    // 4. Isolate the native Gemini image route -> 503 on traffic -> recover via bounded text-only /health probe
+    state
+        .store
+        .record_vendor_model_unhealthy_for_revision(
+            g_conn_id,
+            Some(g_conn_rev),
+            "google/gemini-2.5-flash-image",
+            "refused",
+            Some(403),
+            30,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (status, _, blocked) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "google/gemini-2.5-flash-image",
+            "prompt": "Blocked while isolated"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{blocked}");
+
+    seen_gemini.lock().unwrap().clear();
+    let (status, _, probe) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{g_conn_id}/health"),
+        Some(ADMIN),
+        Some(json!({
+            "aliases": ["google/gemini-2.5-flash-image"],
+            "limit": 1,
+            "expected_revision": g_conn_rev,
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 50_000_000,
+            "probe_budget_currency": "USD",
+            "idempotency_key": Uuid::new_v4()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "health probe failed: {probe}");
+    assert_eq!(probe["data"]["healthy"], 1, "{probe}");
+    assert_eq!(probe["data"]["results"][0]["status"], "healthy", "{probe}");
+    {
+        let calls = seen_gemini.lock().unwrap();
+        let (_, payload) = calls
+            .last()
+            .expect("expected bounded Gemini recovery probe");
+        assert_eq!(
+            payload.pointer("/generationConfig/responseModalities"),
+            Some(&json!(["TEXT"]))
+        );
+        assert_eq!(
+            payload.pointer("/generationConfig/maxOutputTokens"),
+            Some(&json!(16))
+        );
+    }
+
+    // After recovery, live image generation succeeds again
+    let (status, _, recovered_gen) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "google/gemini-2.5-flash-image",
+            "prompt": "Recovered image generation"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered_gen}");
+
+    // 5. OpenRouter chat-image isolated route also recovers via bounded text-only modalities: ["text"] probe
+    let (_, _, or_supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "OpenRouter Image Recovery Provider" })),
+    )
+    .await;
+    let or_provider_id = or_supplier["data"]["id"].as_str().unwrap().to_owned();
+    let (_, _, or_conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "OpenRouter Image Key",
+            "adapter": "openrouter",
+            "api_base": openrouter_base,
+            "api_key": "sk-or-test-image",
+            "enabled": true,
+            "supplier_id": or_provider_id
+        })),
+    )
+    .await;
+    let or_conn_id: Uuid = or_conn["data"]["id"].as_str().unwrap().parse().unwrap();
+    let or_conn_rev = or_conn["data"]["revision"].as_i64().unwrap();
+
+    let (status, _, res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{or_conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "or/gemini-2.5-flash-image",
+            "upstream_model": "google/gemini-2.5-flash-image",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "catalog": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text", "image"]
+                }
+            }
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{res}"
+    );
+
+    let (status, _, offer) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{or_provider_id}/offers"),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "or/gemini-2.5-flash-image",
+            "currency": "USD",
+            "prompt_rate": "300000000",
+            "completion_rate": "2500000000",
+            "activate": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{offer}"
+    );
+
+    state
+        .store
+        .record_vendor_model_unhealthy_for_revision(
+            or_conn_id,
+            Some(or_conn_rev),
+            "or/gemini-2.5-flash-image",
+            "refused",
+            Some(403),
+            30,
+            None,
+        )
+        .await
+        .unwrap();
+
+    seen_or.lock().unwrap().clear();
+    let (status, _, or_probe) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{or_conn_id}/health"),
+        Some(ADMIN),
+        Some(json!({
+            "aliases": ["or/gemini-2.5-flash-image"],
+            "limit": 1,
+            "expected_revision": or_conn_rev,
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 50_000_000,
+            "probe_budget_currency": "USD",
+            "idempotency_key": Uuid::new_v4()
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "OpenRouter health probe failed: {or_probe}"
+    );
+    assert_eq!(or_probe["data"]["healthy"], 1, "{or_probe}");
+    assert_eq!(
+        or_probe["data"]["results"][0]["status"], "healthy",
+        "{or_probe}"
+    );
+    {
+        let calls = seen_or.lock().unwrap();
+        let payload = calls
+            .last()
+            .expect("expected bounded OpenRouter recovery probe");
+        assert_eq!(payload["modalities"], json!(["text"]));
+        assert_eq!(payload["max_tokens"], json!(16));
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
 async fn wave_c_dropin_limits_allowlists_referee_and_sanitized_errors_suite(pool: PgPool) {
     let seen_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen_clone = seen_bodies.clone();

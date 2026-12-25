@@ -789,13 +789,13 @@ pub fn has_image_generation_modality_token(identifier: &str) -> bool {
     let lower = identifier.to_ascii_lowercase();
     if lower.contains("gpt-image")
         || lower.contains("gpt-5-image")
+        || (lower.contains("gpt-") && lower.contains("-image"))
         || lower.contains("dall-e")
         || lower.contains("image-preview")
         || lower.contains("image-generation")
         || lower.contains("qwen-image")
-        || lower.contains("gemini-2.5-flash-image")
-        || lower.contains("gemini-2.0-flash-exp-image")
-        || lower.contains("gemini-3-pro-image")
+        || lower.contains("nano-banana")
+        || (lower.contains("gemini-") && lower.contains("-image"))
     {
         return true;
     }
@@ -1016,5 +1016,36 @@ mod tests {
             revalidated_multimodal_value.effective_controls(),
             prepared.effective_controls()
         );
+    }
+
+    #[test]
+    fn recognizes_gemini_nano_banana_and_gpt_image_generation_tokens() {
+        for image_model in [
+            "google/gemini-2.5-flash-image",
+            "google/gemini-3.1-flash-lite-image",
+            "google/gemini-3.1-flash-image",
+            "google/gemini-nano-banana-3",
+            "google/nano-banana-pro-preview",
+            "openai/gpt-5.4-image-2",
+            "gpt-image-1",
+            "imagen-4.0-generate-001",
+        ] {
+            assert!(
+                has_image_generation_modality_token(image_model),
+                "expected image token match for {image_model}"
+            );
+        }
+        for non_image_model in [
+            "google/gemini-4-neon",
+            "google/gemini-2.5-flash-lite",
+            "openai/gpt-5.4",
+            "deepseek/deepseek-v4.1-flash",
+            "qwen/qwen3.8-flash",
+        ] {
+            assert!(
+                !has_image_generation_modality_token(non_image_model),
+                "unexpected image token match for {non_image_model}"
+            );
+        }
     }
 }
