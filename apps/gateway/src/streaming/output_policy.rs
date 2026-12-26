@@ -271,7 +271,7 @@ impl Collector {
             return self.observe_responses(v);
         }
         let obj = v.as_object().ok_or("unsupported output event")?;
-        if obj.keys().any(|k| {
+        if obj.iter().any(|(k, value)| {
             ![
                 "id",
                 "object",
@@ -285,6 +285,7 @@ impl Collector {
                 "citations",
             ]
             .contains(&k.as_str())
+                && !crate::guardrails::output::numeric_chat_timings(k, value)
         }) {
             return Err("unsupported output event");
         }

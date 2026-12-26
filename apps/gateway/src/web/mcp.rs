@@ -1353,6 +1353,49 @@ async fn call_simple_post(state: &AppState, headers: &HeaderMap, uri: &str, body
     }
 }
 
+const INFERENCE_OPTIONS: [&str; 4] = ["task_id", "evaluation", "routing_context", "log_payloads"];
+
+fn inference_options(
+    headers: &HeaderMap,
+    args: &Map<String, Value>,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let mut options = Vec::new();
+    for (key, header) in [
+        ("task_id", "x-niu-task-id"),
+        ("evaluation", "x-niu-evaluation"),
+    ] {
+        if let Some(value) = optional_str(args, key)? {
+            options.push((header, value.to_owned()));
+        }
+    }
+    if let Some(context) = args.get("routing_context") {
+        let raw = context.to_string();
+        niu_storage::AutoTaskContext::from_json(&raw)
+            .map_err(|_| "Provide a routing context with task or stage")?;
+        options.push(("x-niu-routing-context", raw));
+    }
+    let log = match args.get("log_payloads") {
+        Some(Value::Bool(v)) => Some(*v),
+        None => None,
+        _ => return Err("log_payloads must be a boolean".into()),
+    };
+    // An explicit opt-out on either transport always wins.
+    let mut log = log;
+    for h in headers.get_all("x-niu-log-payloads") {
+        if h.as_bytes().eq_ignore_ascii_case(b"false") {
+            log = Some(false);
+        } else if h.as_bytes().eq_ignore_ascii_case(b"true") {
+            log.get_or_insert(true);
+        } else {
+            return Err("Invalid x-niu-log-payloads header".into());
+        }
+    }
+    if let Some(enabled) = log {
+        options.push(("x-niu-log-payloads", enabled.to_string()));
+    }
+    Ok(options)
+}
+
 async fn call_inference_post(
     state: &AppState,
     headers: &HeaderMap,
@@ -1360,20 +1403,16 @@ async fn call_inference_post(
     mut body: Value,
     args: &Map<String, Value>,
 ) -> Value {
-    let mut extra_owned: Vec<(&'static str, String)> = Vec::new();
-    if let Ok(Some(task_id)) = optional_str(args, "task_id") {
-        extra_owned.push(("x-niu-task-id", task_id.to_owned()));
-        if let Some(obj) = body.as_object_mut() {
-            obj.remove("task_id");
+    let options = match inference_options(headers, args) {
+        Ok(options) => options,
+        Err(error) => return tool_err(error),
+    };
+    if let Some(obj) = body.as_object_mut() {
+        for key in INFERENCE_OPTIONS {
+            obj.remove(key);
         }
     }
-    if let Ok(Some(eval)) = optional_str(args, "evaluation") {
-        extra_owned.push(("x-niu-evaluation", eval.to_owned()));
-        if let Some(obj) = body.as_object_mut() {
-            obj.remove("evaluation");
-        }
-    }
-    let extra_refs: Vec<(&str, &str)> = extra_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let extra_refs: Vec<_> = options.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let started = Instant::now();
     match dispatch_internal(state, headers, Method::POST, uri, Some(body), &extra_refs).await {
         Ok(resp) if resp.status.is_success() => {
@@ -1415,6 +1454,40 @@ async fn call_inference_post(
     }
 }
 
+/// Share the stdio Chat contract. Gateway options travel only in headers.
+fn chat_body(args: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    if args.get("stream").is_some_and(|v| v != false) {
+        return Err("Chat tools require non-streaming delivery over MCP".into());
+    }
+    if args
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+    {
+        return Err("Argument `messages` must be a non-empty array".into());
+    }
+    let mut body = Map::new();
+    let internal = |key: &str| {
+        INFERENCE_OPTIONS.contains(&key)
+            || matches!(key, "model" | "models" | "stream" | "extra_body")
+    };
+    if let Some(extra) = args.get("extra_body") {
+        for (k, v) in extra.as_object().ok_or("extra_body must be an object")? {
+            if internal(k) || k == "messages" {
+                return Err("extra_body cannot override model, messages or gateway options".into());
+            }
+            body.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in args {
+        if !internal(k) {
+            body.insert(k.clone(), v.clone());
+        }
+    }
+    body.insert("stream".into(), Value::Bool(false));
+    Ok(body)
+}
+
 async fn handle_chat_completion(
     state: &AppState,
     headers: &HeaderMap,
@@ -1424,36 +1497,11 @@ async fn handle_chat_completion(
         Ok(v) => v,
         Err(e) => return tool_err(e),
     };
-    let messages = match args.get("messages").and_then(Value::as_array) {
-        Some(msgs) if !msgs.is_empty() => Value::Array(msgs.clone()),
-        _ => {
-            return tool_err("Argument `messages` is required and must be a non-empty array");
-        }
+    let mut body = match chat_body(args) {
+        Ok(b) => b,
+        Err(e) => return tool_err(e),
     };
-    let mut body = Map::new();
-    body.insert("model".into(), Value::String(model.to_owned()));
-    body.insert("messages".into(), messages);
-    body.insert("stream".into(), Value::Bool(false));
-    for passthrough in [
-        "temperature",
-        "top_p",
-        "max_tokens",
-        "max_completion_tokens",
-        "stop",
-        "seed",
-        "response_format",
-        "tools",
-        "tool_choice",
-        "reasoning",
-        "reasoning_effort",
-        "store",
-    ] {
-        if let Some(val) = args.get(passthrough)
-            && !val.is_null()
-        {
-            body.insert(passthrough.into(), val.clone());
-        }
-    }
+    body.insert("model".into(), Value::String(model.into()));
     call_inference_post(
         state,
         headers,
@@ -1469,65 +1517,38 @@ async fn handle_compare_models(
     headers: &HeaderMap,
     args: &Map<String, Value>,
 ) -> Value {
-    let models: Vec<String> = match args.get("models").and_then(Value::as_array) {
-        Some(arr) => arr
+    let Some(models) = args
+        .get("models")
+        .and_then(Value::as_array)
+        .filter(|m| (1..=MAX_COMPARE_MODELS).contains(&m.len()))
+    else {
+        return tool_err("Provide 1 to 5 explicit model IDs");
+    };
+    if args.contains_key("model")
+        || models
             .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
-        None => return tool_err("Argument `models` must be an array of 2 to 5 explicit model IDs"),
-    };
-    if !(2..=MAX_COMPARE_MODELS).contains(&models.len()) {
-        return tool_err(format!(
-            "Argument `models` must contain between 2 and {MAX_COMPARE_MODELS} explicit model IDs"
-        ));
+            .any(|m| m.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return tool_err("Use models with non-empty model IDs");
     }
-    let messages = match args.get("messages").and_then(Value::as_array) {
-        Some(msgs) if !msgs.is_empty() => Value::Array(msgs.clone()),
-        _ => return tool_err("Argument `messages` is required and must be a non-empty array"),
+    let shared = match chat_body(args) {
+        Ok(b) => b,
+        Err(e) => return tool_err(e),
     };
-    let task_id = optional_str(args, "task_id")
-        .ok()
-        .flatten()
-        .map(ToOwned::to_owned);
-    let max_tokens = args
-        .get("max_completion_tokens")
-        .or_else(|| args.get("max_tokens"))
-        .cloned();
-    let temperature = args.get("temperature").cloned();
-
-    let results = join_all(models.into_iter().map(|model| {
-        let state = state.clone();
-        let headers = headers.clone();
-        let messages = messages.clone();
-        let task_id = task_id.clone();
-        let max_tokens = max_tokens.clone();
-        let temperature = temperature.clone();
+    let options = match inference_options(headers, args) {
+        Ok(o) => o,
+        Err(e) => return tool_err(e),
+    };
+    let results = join_all(models.iter().map(|model| {
+        let mut body=shared.clone();
+        let model=model.as_str().unwrap_or_default().trim();
+        body.insert("model".into(),Value::String(model.into()));
+        let extra:Vec<_>=options.iter().map(|(k,v)|(*k,v.as_str())).collect();
         async move {
-            let mut body = Map::new();
-            body.insert("model".into(), Value::String(model.clone()));
-            body.insert("messages".into(), messages);
-            body.insert("stream".into(), Value::Bool(false));
-            if let Some(mt) = max_tokens
-                && !mt.is_null()
-            {
-                body.insert("max_completion_tokens".into(), mt);
-            }
-            if let Some(temp) = temperature
-                && !temp.is_null()
-            {
-                body.insert("temperature".into(), temp);
-            }
-            let extra: Vec<(&str, &str)> = task_id
-                .as_deref()
-                .map(|id| vec![("x-niu-task-id", id)])
-                .unwrap_or_default();
             let started = Instant::now();
             match dispatch_internal(
-                &state,
-                &headers,
+                state,
+                headers,
                 Method::POST,
                 "/v1/chat/completions",
                 Some(Value::Object(body)),
@@ -1558,6 +1579,8 @@ async fn handle_compare_models(
                     "model": model,
                     "ok": false,
                     "duration_ms": started.elapsed().as_millis() as u64,
+                    "attempt_id": resp.headers.get("x-niu-attempt-id").and_then(|h|h.to_str().ok()),
+                    "operation_id": resp.headers.get("x-niu-operation-id").and_then(|h|h.to_str().ok()),
                     "error": internal_error_message(&resp)
                 }),
                 Err(err) => json!({
@@ -1983,25 +2006,32 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                             "description": "Shorthand reasoning effort level (compatible with reasoning.enabled or matching reasoning.effort)."
                         },
                         "task_id": { "type": "string" },
-                        "evaluation": { "type": "string" }
+                        "evaluation": { "type": "string" },
+                        "log_payloads": { "type": "boolean", "description": "Set false to opt out of request and response payload retention." },
+                        "routing_context": { "type": "object" },
+                        "extra_body": { "type": "object", "description": "Extra provider parameters. Explicit top-level parameters take precedence." }
                     },
                     "additionalProperties": true
                 }
             }),
             json!({
                 "name": "compare_models",
-                "description": "Send the same chat messages to 2–5 explicit Niu models in parallel and compare answers, latency, and token usage.",
+                "description": "Send the same chat messages to 1–5 explicit Niu models in parallel and compare answers, latency, and token usage.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["models", "messages"],
                     "properties": {
-                        "models": { "type": "array", "minItems": 2, "maxItems": 5, "items": { "type": "string" } },
+                        "models": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "type": "string" } },
                         "messages": { "type": "array", "minItems": 1, "items": { "type": "object" } },
                         "max_completion_tokens": { "type": "integer", "minimum": 1 },
                         "temperature": { "type": "number" },
-                        "task_id": { "type": "string" }
+                        "task_id": { "type": "string" },
+                        "evaluation": { "type": "string" },
+                        "log_payloads": { "type": "boolean", "description": "Set false to opt out of request and response payload retention." },
+                        "routing_context": { "type": "object" },
+                        "extra_body": { "type": "object", "description": "Extra provider parameters. Explicit top-level parameters take precedence." }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": true
                 }
             }),
         ]);
