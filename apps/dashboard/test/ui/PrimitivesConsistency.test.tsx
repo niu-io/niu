@@ -1534,9 +1534,11 @@ it('applies theme-adaptive logo swirl watermarks to gray background canvases whi
   expect(foundation).toContain('@media not print');
   expect(foundation).toContain('.app-shell .route-error::before, .app-shell .route-error::after { content: none; }');
 
-  expect(shell).toContain('@media not print');
-  expect(shell).toContain('.dashboard-login::before, .dashboard-login::after');
-  expect(shell).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
+  expect(foundation).toContain(':is(.dashboard-login, .route-loading, .route-error)::before');
+  expect(foundation).toContain("mask: url('../assets/canvas-swirl-motif.svg') center / contain no-repeat");
+  expect(foundation).toContain('width: clamp(760px, 100vw, 1680px)');
+  expect(foundation).toContain('width: 164vw');
+  expect(shell).not.toContain('canvas-swirl-motif.svg');
 
   expect(surfaces).toContain('@media not print');
   expect(surfaces).toContain('.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"]::before');

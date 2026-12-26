@@ -226,34 +226,33 @@ button:disabled { cursor: not-allowed; }
 .route-loading { position: relative; isolation: isolate; overflow: clip; display: grid; min-height: 100vh; min-height: 100dvh; place-items: center; color: var(--primary); background: var(--background); }
 .route-error > *, .route-loading > * { position: relative; z-index: 1; }
 @media not print {
-  .route-error::before, .route-error::after, .route-loading::before, .route-loading::after {
+  :is(.dashboard-login, .route-loading, .route-error)::before,
+  :is(.dashboard-login, .route-loading, .route-error)::after {
     content: "";
     position: absolute;
     pointer-events: none;
     z-index: 0;
-    -webkit-mask-image: url('../assets/canvas-swirl-motif.svg');
-    mask-image: url('../assets/canvas-swirl-motif.svg');
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    -webkit-mask-position: center;
-    mask-position: center;
-    -webkit-mask-size: contain;
-    mask-size: contain;
+    aspect-ratio: 1;
+    -webkit-mask: url('../assets/canvas-swirl-motif.svg') center / contain no-repeat;
+    mask: url('../assets/canvas-swirl-motif.svg') center / contain no-repeat;
   }
-  .route-error::before, .route-loading::before {
-    left: calc(-1 * clamp(210px, 20vw, 320px));
-    bottom: calc(-1 * clamp(220px, 21vw, 330px));
-    width: clamp(640px, 64vw, 980px);
-    height: clamp(640px, 64vw, 980px);
+  :is(.dashboard-login, .route-loading, .route-error)::before {
+    left: 0;
+    bottom: 0;
+    width: clamp(760px, 100vw, 1680px);
+    transform: translate(-44%, 44%);
     background-color: var(--canvas-motif-ink);
   }
-  .route-error::after, .route-loading::after {
-    top: calc(-1 * clamp(175px, 16vw, 265px));
-    right: calc(-1 * clamp(165px, 15vw, 255px));
-    width: clamp(480px, 46vw, 760px);
-    height: clamp(480px, 46vw, 760px);
+  :is(.dashboard-login, .route-loading, .route-error)::after {
+    top: 0;
+    right: 0;
+    width: clamp(580px, 74vw, 1240px);
+    transform: translate(43%, -43%) rotate(28deg);
     background-color: var(--canvas-motif-ink-secondary);
-    transform: rotate(28deg);
+  }
+  @media (max-width: 580px) {
+    :is(.dashboard-login, .route-loading, .route-error)::before { width: 164vw; opacity: .78; }
+    :is(.dashboard-login, .route-loading, .route-error)::after { width: 124vw; opacity: .78; }
   }
   .app-shell .route-error::before, .app-shell .route-error::after { content: none; }
 }

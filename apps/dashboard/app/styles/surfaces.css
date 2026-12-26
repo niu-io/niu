@@ -502,10 +502,10 @@
   [data-slot="sheet-content"].niu-workspace-sidebar-mobile::before {
     content: "";
     position: absolute;
-    left: -126px;
-    bottom: -108px;
-    width: 340px;
-    height: 340px;
+    left: -214px;
+    bottom: -196px;
+    width: 500px;
+    aspect-ratio: 1;
     pointer-events: none;
     z-index: 0;
     background-color: var(--canvas-motif-ink-subtle);
