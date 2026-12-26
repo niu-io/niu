@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-26
+
+### Fixed
+
+- Require confirmation that a request did not execute before trying another connection. Retain the original price and funding source during an authorized retry.
+- Keep active stream reservations alive, release abandoned holds and reconcile late usage. Drain accepted work before shutting down accounting writers.
+- Coordinate policy revisions and consent across gateways. A delayed observation write no longer interrupts a paid response.
+- Bind published capabilities and prices to an eligible route with current inference evidence. Verify image delivery separately.
+- Align multimodal request budgets and MCP tool discovery. Respect payload retention settings in hosted MCP calls.
+- Reconcile uncertain Stripe Checkout creation against the original merchant. Preserve customer creation retries across upgrades from 0.4.13.
+- Check schema compatibility before switching rollback images and preserve writes made after the backup.
+
+### Changed
+
+- The dashboard uses oversized solid Niu marks on its background surfaces. Mobile navigation keeps its close control visible while scrolling.
+- Production promotion requires deployment-bound evidence from all four clients.
+
+### Upgrade notes
+
+- Back up PostgreSQL and verify a recovery build compatible with the new migrations before upgrading. Do not restore over live writes.
+- Review mandatory buffered output policies before deployment. Unsupported policies stop requests before dispatch. Requalify changed routes with live inference before advertising them.
+
 ## [0.4.14] - 2026-12-14
 
 ### Added
