@@ -31,7 +31,7 @@ use crate::state::AppState;
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_BATCH_MESSAGES: usize = 20;
-const MAX_INTERNAL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INTERNAL_RESPONSE_BYTES: usize = crate::customer_response::MAX_ENVELOPED_BYTES;
 const MAX_COMPARE_MODELS: usize = 5;
 
 const TOOLSET_CORE: &str = "core";
@@ -436,6 +436,37 @@ fn mcp_accepted_response(protocol_version: &str) -> Response {
     response
 }
 
+#[derive(Deserialize)]
+struct ToolManifest {
+    version: u32,
+    groups: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(rename = "stdioOnly")]
+    stdio_only: BTreeSet<String>,
+}
+
+static TOOL_MANIFEST: std::sync::LazyLock<Option<ToolManifest>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str::<ToolManifest>(include_str!("../../../../sdks/mcp/src/toolsets.json"))
+        .ok()
+        .filter(|m| m.version == 1)
+});
+
+fn enabled_tool(name: &str, enabled: &BTreeSet<String>) -> Result<(), String> {
+    let manifest = TOOL_MANIFEST
+        .as_ref()
+        .ok_or("MCP tool manifest unavailable")?;
+    if manifest.stdio_only.contains(name) {
+        return Err("This tool requires the local stdio server".into());
+    }
+    let groups = manifest.groups.get(name).ok_or("Unknown tool")?;
+    if !groups.iter().any(|g| enabled.contains(g)) {
+        return Err(format!(
+            "Tool is disabled. Enable toolsets {}",
+            groups.join(" or ")
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_toolsets(query: &McpQuery, headers: &HeaderMap) -> BTreeSet<String> {
     let raw = query.toolsets.as_deref().or_else(|| {
         headers
@@ -450,7 +481,9 @@ fn resolve_toolsets(query: &McpQuery, headers: &HeaderMap) -> BTreeSet<String> {
         Some(spec) => {
             for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let lower = part.to_ascii_lowercase();
-                if lower == "all" {
+                if lower == "routing" {
+                    set.insert(TOOLSET_POOLS.to_owned());
+                } else if lower == "all" || lower == "*" {
                     for &ts in ALL_TOOLSETS {
                         set.insert(ts.to_owned());
                     }
@@ -542,7 +575,7 @@ async fn dispatch_message(
             "completion": { "values": [], "total": 0, "hasMore": false }
         })),
         "tools/list" => Ok(json!({ "tools": tool_definitions(toolsets) })),
-        "tools/call" => handle_tool_call(state, headers, &params).await,
+        "tools/call" => handle_tool_call(state, headers, &params, toolsets).await,
         "resources/list" => Ok(json!({ "resources": resource_definitions() })),
         "resources/templates/list" => Ok(json!({ "resourceTemplates": resource_templates() })),
         "resources/read" => handle_resource_read(state, headers, &params).await,
@@ -664,11 +697,20 @@ async fn dispatch_internal(
         .map_err(|_| "Internal gateway dispatch failed".to_owned())?;
     let status = response.status();
     let resp_headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), MAX_INTERNAL_RESPONSE_BYTES)
-        .await
-        .map_err(|_| "Gateway response exceeded size limit".to_owned())?;
-    let raw_text = String::from_utf8_lossy(&bytes).into_owned();
+    let Ok(bytes) = to_bytes(response.into_body(), MAX_INTERNAL_RESPONSE_BYTES).await else {
+        return Ok(InternalResponse {
+            status: StatusCode::INSUFFICIENT_STORAGE,
+            headers: resp_headers,
+            body: json!({"error":{"message":"Response delivery incomplete. Check the original operation before retrying."}}),
+            raw_text: String::new(),
+        });
+    };
     let parsed = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+    let raw_text = if parsed.is_null() && !status.is_success() {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        String::new()
+    };
     Ok(InternalResponse {
         status,
         headers: resp_headers,
@@ -919,6 +961,7 @@ async fn handle_tool_call(
     state: &AppState,
     headers: &HeaderMap,
     params: &Value,
+    enabled: &BTreeSet<String>,
 ) -> Result<Value, RpcFailure> {
     let Some(obj) = params.as_object() else {
         return Err(RpcFailure::new(-32602, "tools/call requires a tool name"));
@@ -936,6 +979,9 @@ async fn handle_tool_call(
         .cloned()
         .unwrap_or_default();
 
+    if let Err(e) = enabled_tool(name, enabled) {
+        return Ok(tool_err(e));
+    }
     let result = execute_tool(state, headers, name, &args).await;
     Ok(result)
 }
@@ -1061,6 +1107,30 @@ async fn execute_tool(
             }
             call_inference_post(state, headers, "/v1/messages", body, args).await
         }
+        "generate_content" => {
+            let model = match require_str(args, "model") {
+                Ok(m)
+                    if m.len() <= 256
+                        && !m.split('/').any(|part| matches!(part, "" | "." | "..")) =>
+                {
+                    m
+                }
+                _ => return tool_err("Provide a model from list_models"),
+            };
+            let encoded: String = url::form_urlencoded::byte_serialize(model.as_bytes())
+                .collect::<String>()
+                .replace('+', "%20");
+            let mut body = args.clone();
+            body.remove("model");
+            call_inference_post(
+                state,
+                headers,
+                &format!("/v1beta/models/{encoded}:generateContent"),
+                Value::Object(body),
+                args,
+            )
+            .await
+        }
         "create_embeddings" => {
             if require_str(args, "model").is_err() {
                 return tool_err(
@@ -1160,7 +1230,18 @@ async fn execute_tool(
             )
             .await
         }
-        "list_pools" => call_simple_get(state, headers, "/v1/routing", |v| v).await,
+        "list_pools" => {
+            let mut uri = "/v1/routing".to_owned();
+            if args.contains_key("after") {
+                let after =
+                    match require_str(args, "after").and_then(|s| validate_slug_arg(s, "after")) {
+                        Ok(s) => s,
+                        Err(e) => return tool_err(e),
+                    };
+                uri.push_str(&format!("?after={after}"));
+            }
+            call_simple_get(state, headers, &uri, |v| v).await
+        }
         "get_pool" => {
             let slug = match require_str(args, "slug").and_then(|v| validate_slug_arg(v, "slug")) {
                 Ok(v) => v,
@@ -1168,21 +1249,56 @@ async fn execute_tool(
             };
             call_simple_get(state, headers, &format!("/v1/routing/{slug}"), |v| v).await
         }
-        "preview_pool" => {
-            let slug = match require_str(args, "slug").and_then(|v| validate_slug_arg(v, "slug")) {
-                Ok(v) => v,
-                Err(e) => return tool_err(e),
+        "set_pool" | "preview_pool" => {
+            let Some(configuration) = args.get("configuration").and_then(Value::as_object) else {
+                return tool_err("A pool configuration is required");
             };
-            let mut payload = args.clone();
-            payload.insert("policy".into(), Value::String(slug));
-            payload.remove("slug");
-            call_simple_post(
+            let slug = match require_str(configuration, "slug")
+                .and_then(|s| validate_slug_arg(s, "slug"))
+            {
+                Ok(s)
+                    if s.len() <= 80
+                        && s.split('-').all(|seg| {
+                            !seg.is_empty()
+                                && seg
+                                    .bytes()
+                                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                        }) =>
+                {
+                    s
+                }
+                _ => return tool_err("A readable pool slug is required"),
+            };
+            if configuration
+                .get("revision")
+                .and_then(Value::as_u64)
+                .is_none()
+            {
+                return tool_err("A nonnegative pool revision is required");
+            }
+            if name == "preview_pool" {
+                return call_simple_post(
+                    state,
+                    headers,
+                    "/v1/routing/preview",
+                    Value::Object(args.clone()),
+                )
+                .await;
+            }
+            match dispatch_internal(
                 state,
                 headers,
-                "/v1/routing/preview",
-                Value::Object(payload),
+                Method::PUT,
+                &format!("/v1/routing/{slug}"),
+                Some(Value::Object(configuration.clone())),
+                &[],
             )
             .await
+            {
+                Ok(resp) if resp.status.is_success() => tool_ok(resp.body),
+                Ok(resp) => tool_err(internal_error_message(&resp)),
+                Err(err) => tool_err(err),
+            }
         }
         "list_evaluations" => call_simple_get(state, headers, "/v1/evaluations", |v| v).await,
         "get_evaluation" => {
@@ -1237,6 +1353,49 @@ async fn call_simple_post(state: &AppState, headers: &HeaderMap, uri: &str, body
     }
 }
 
+const INFERENCE_OPTIONS: [&str; 4] = ["task_id", "evaluation", "routing_context", "log_payloads"];
+
+fn inference_options(
+    headers: &HeaderMap,
+    args: &Map<String, Value>,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let mut options = Vec::new();
+    for (key, header) in [
+        ("task_id", "x-niu-task-id"),
+        ("evaluation", "x-niu-evaluation"),
+    ] {
+        if let Some(value) = optional_str(args, key)? {
+            options.push((header, value.to_owned()));
+        }
+    }
+    if let Some(context) = args.get("routing_context") {
+        let raw = context.to_string();
+        niu_storage::AutoTaskContext::from_json(&raw)
+            .map_err(|_| "Provide a routing context with task or stage")?;
+        options.push(("x-niu-routing-context", raw));
+    }
+    let log = match args.get("log_payloads") {
+        Some(Value::Bool(v)) => Some(*v),
+        None => None,
+        _ => return Err("log_payloads must be a boolean".into()),
+    };
+    // An explicit opt-out on either transport always wins.
+    let mut log = log;
+    for h in headers.get_all("x-niu-log-payloads") {
+        if h.as_bytes().eq_ignore_ascii_case(b"false") {
+            log = Some(false);
+        } else if h.as_bytes().eq_ignore_ascii_case(b"true") {
+            log.get_or_insert(true);
+        } else {
+            return Err("Invalid x-niu-log-payloads header".into());
+        }
+    }
+    if let Some(enabled) = log {
+        options.push(("x-niu-log-payloads", enabled.to_string()));
+    }
+    Ok(options)
+}
+
 async fn call_inference_post(
     state: &AppState,
     headers: &HeaderMap,
@@ -1244,20 +1403,16 @@ async fn call_inference_post(
     mut body: Value,
     args: &Map<String, Value>,
 ) -> Value {
-    let mut extra_owned: Vec<(&'static str, String)> = Vec::new();
-    if let Ok(Some(task_id)) = optional_str(args, "task_id") {
-        extra_owned.push(("x-niu-task-id", task_id.to_owned()));
-        if let Some(obj) = body.as_object_mut() {
-            obj.remove("task_id");
+    let options = match inference_options(headers, args) {
+        Ok(options) => options,
+        Err(error) => return tool_err(error),
+    };
+    if let Some(obj) = body.as_object_mut() {
+        for key in INFERENCE_OPTIONS {
+            obj.remove(key);
         }
     }
-    if let Ok(Some(eval)) = optional_str(args, "evaluation") {
-        extra_owned.push(("x-niu-evaluation", eval.to_owned()));
-        if let Some(obj) = body.as_object_mut() {
-            obj.remove("evaluation");
-        }
-    }
-    let extra_refs: Vec<(&str, &str)> = extra_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let extra_refs: Vec<_> = options.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let started = Instant::now();
     match dispatch_internal(state, headers, Method::POST, uri, Some(body), &extra_refs).await {
         Ok(resp) if resp.status.is_success() => {
@@ -1281,9 +1436,56 @@ async fn call_inference_post(
             }
             tool_ok(out)
         }
-        Ok(resp) => tool_err(internal_error_message(&resp)),
+        Ok(resp) => {
+            let mut result = tool_err(internal_error_message(&resp));
+            let mut evidence = json!({"status":resp.status.as_u16()});
+            for (name, key) in [
+                ("x-niu-attempt-id", "attempt_id"),
+                ("x-niu-operation-id", "operation_id"),
+            ] {
+                if let Some(value) = resp.headers.get(name).and_then(|v| v.to_str().ok()) {
+                    evidence[key] = json!(value);
+                }
+            }
+            result["structuredContent"] = evidence;
+            result
+        }
         Err(err) => tool_err(err),
     }
+}
+
+/// Share the stdio Chat contract. Gateway options travel only in headers.
+fn chat_body(args: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    if args.get("stream").is_some_and(|v| v != false) {
+        return Err("Chat tools require non-streaming delivery over MCP".into());
+    }
+    if args
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+    {
+        return Err("Argument `messages` must be a non-empty array".into());
+    }
+    let mut body = Map::new();
+    let internal = |key: &str| {
+        INFERENCE_OPTIONS.contains(&key)
+            || matches!(key, "model" | "models" | "stream" | "extra_body")
+    };
+    if let Some(extra) = args.get("extra_body") {
+        for (k, v) in extra.as_object().ok_or("extra_body must be an object")? {
+            if internal(k) || k == "messages" {
+                return Err("extra_body cannot override model, messages or gateway options".into());
+            }
+            body.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in args {
+        if !internal(k) {
+            body.insert(k.clone(), v.clone());
+        }
+    }
+    body.insert("stream".into(), Value::Bool(false));
+    Ok(body)
 }
 
 async fn handle_chat_completion(
@@ -1295,36 +1497,11 @@ async fn handle_chat_completion(
         Ok(v) => v,
         Err(e) => return tool_err(e),
     };
-    let messages = match args.get("messages").and_then(Value::as_array) {
-        Some(msgs) if !msgs.is_empty() => Value::Array(msgs.clone()),
-        _ => {
-            return tool_err("Argument `messages` is required and must be a non-empty array");
-        }
+    let mut body = match chat_body(args) {
+        Ok(b) => b,
+        Err(e) => return tool_err(e),
     };
-    let mut body = Map::new();
-    body.insert("model".into(), Value::String(model.to_owned()));
-    body.insert("messages".into(), messages);
-    body.insert("stream".into(), Value::Bool(false));
-    for passthrough in [
-        "temperature",
-        "top_p",
-        "max_tokens",
-        "max_completion_tokens",
-        "stop",
-        "seed",
-        "response_format",
-        "tools",
-        "tool_choice",
-        "reasoning",
-        "reasoning_effort",
-        "store",
-    ] {
-        if let Some(val) = args.get(passthrough)
-            && !val.is_null()
-        {
-            body.insert(passthrough.into(), val.clone());
-        }
-    }
+    body.insert("model".into(), Value::String(model.into()));
     call_inference_post(
         state,
         headers,
@@ -1340,65 +1517,38 @@ async fn handle_compare_models(
     headers: &HeaderMap,
     args: &Map<String, Value>,
 ) -> Value {
-    let models: Vec<String> = match args.get("models").and_then(Value::as_array) {
-        Some(arr) => arr
+    let Some(models) = args
+        .get("models")
+        .and_then(Value::as_array)
+        .filter(|m| (1..=MAX_COMPARE_MODELS).contains(&m.len()))
+    else {
+        return tool_err("Provide 1 to 5 explicit model IDs");
+    };
+    if args.contains_key("model")
+        || models
             .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
-        None => return tool_err("Argument `models` must be an array of 2 to 5 explicit model IDs"),
-    };
-    if !(2..=MAX_COMPARE_MODELS).contains(&models.len()) {
-        return tool_err(format!(
-            "Argument `models` must contain between 2 and {MAX_COMPARE_MODELS} explicit model IDs"
-        ));
+            .any(|m| m.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return tool_err("Use models with non-empty model IDs");
     }
-    let messages = match args.get("messages").and_then(Value::as_array) {
-        Some(msgs) if !msgs.is_empty() => Value::Array(msgs.clone()),
-        _ => return tool_err("Argument `messages` is required and must be a non-empty array"),
+    let shared = match chat_body(args) {
+        Ok(b) => b,
+        Err(e) => return tool_err(e),
     };
-    let task_id = optional_str(args, "task_id")
-        .ok()
-        .flatten()
-        .map(ToOwned::to_owned);
-    let max_tokens = args
-        .get("max_completion_tokens")
-        .or_else(|| args.get("max_tokens"))
-        .cloned();
-    let temperature = args.get("temperature").cloned();
-
-    let results = join_all(models.into_iter().map(|model| {
-        let state = state.clone();
-        let headers = headers.clone();
-        let messages = messages.clone();
-        let task_id = task_id.clone();
-        let max_tokens = max_tokens.clone();
-        let temperature = temperature.clone();
+    let options = match inference_options(headers, args) {
+        Ok(o) => o,
+        Err(e) => return tool_err(e),
+    };
+    let results = join_all(models.iter().map(|model| {
+        let mut body=shared.clone();
+        let model=model.as_str().unwrap_or_default().trim();
+        body.insert("model".into(),Value::String(model.into()));
+        let extra:Vec<_>=options.iter().map(|(k,v)|(*k,v.as_str())).collect();
         async move {
-            let mut body = Map::new();
-            body.insert("model".into(), Value::String(model.clone()));
-            body.insert("messages".into(), messages);
-            body.insert("stream".into(), Value::Bool(false));
-            if let Some(mt) = max_tokens
-                && !mt.is_null()
-            {
-                body.insert("max_completion_tokens".into(), mt);
-            }
-            if let Some(temp) = temperature
-                && !temp.is_null()
-            {
-                body.insert("temperature".into(), temp);
-            }
-            let extra: Vec<(&str, &str)> = task_id
-                .as_deref()
-                .map(|id| vec![("x-niu-task-id", id)])
-                .unwrap_or_default();
             let started = Instant::now();
             match dispatch_internal(
-                &state,
-                &headers,
+                state,
+                headers,
                 Method::POST,
                 "/v1/chat/completions",
                 Some(Value::Object(body)),
@@ -1429,6 +1579,8 @@ async fn handle_compare_models(
                     "model": model,
                     "ok": false,
                     "duration_ms": started.elapsed().as_millis() as u64,
+                    "attempt_id": resp.headers.get("x-niu-attempt-id").and_then(|h|h.to_str().ok()),
+                    "operation_id": resp.headers.get("x-niu-operation-id").and_then(|h|h.to_str().ok()),
                     "error": internal_error_message(&resp)
                 }),
                 Err(err) => json!({
@@ -1752,7 +1904,7 @@ fn prompt_definitions() -> Value {
 
 fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
     let mut tools = Vec::new();
-    if enabled.contains(TOOLSET_CORE) {
+    {
         tools.extend([
             json!({
                 "name": "connect_guide",
@@ -1854,30 +2006,37 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                             "description": "Shorthand reasoning effort level (compatible with reasoning.enabled or matching reasoning.effort)."
                         },
                         "task_id": { "type": "string" },
-                        "evaluation": { "type": "string" }
+                        "evaluation": { "type": "string" },
+                        "log_payloads": { "type": "boolean", "description": "Set false to opt out of request and response payload retention." },
+                        "routing_context": { "type": "object" },
+                        "extra_body": { "type": "object", "description": "Extra provider parameters. Explicit top-level parameters take precedence." }
                     },
                     "additionalProperties": true
                 }
             }),
             json!({
                 "name": "compare_models",
-                "description": "Send the same chat messages to 2–5 explicit Niu models in parallel and compare answers, latency, and token usage.",
+                "description": "Send the same chat messages to 1–5 explicit Niu models in parallel and compare answers, latency, and token usage.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["models", "messages"],
                     "properties": {
-                        "models": { "type": "array", "minItems": 2, "maxItems": 5, "items": { "type": "string" } },
+                        "models": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "type": "string" } },
                         "messages": { "type": "array", "minItems": 1, "items": { "type": "object" } },
                         "max_completion_tokens": { "type": "integer", "minimum": 1 },
                         "temperature": { "type": "number" },
-                        "task_id": { "type": "string" }
+                        "task_id": { "type": "string" },
+                        "evaluation": { "type": "string" },
+                        "log_payloads": { "type": "boolean", "description": "Set false to opt out of request and response payload retention." },
+                        "routing_context": { "type": "object" },
+                        "extra_body": { "type": "object", "description": "Extra provider parameters. Explicit top-level parameters take precedence." }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": true
                 }
             }),
         ]);
     }
-    if enabled.contains(TOOLSET_NATIVE_PROTOCOLS) {
+    {
         tools.extend([
             json!({
                 "name": "create_response",
@@ -1908,6 +2067,11 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                     },
                     "additionalProperties": true
                 }
+            }),
+            json!({
+                "name": "generate_content",
+                "description": "Call Gemini generateContent with an explicit model and contents. Requires an authorized model and protocol.",
+                "inputSchema":{"type":"object","required":["model","contents"],"properties":{"model":{"type":"string"},"contents":{"type":"array"}},"additionalProperties":true}
             }),
             json!({
                 "name": "create_embeddings",
@@ -1942,7 +2106,7 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
             }),
         ]);
     }
-    if enabled.contains(TOOLSET_VIDEO) {
+    {
         tools.extend([
             json!({
                 "name": "list_video_models",
@@ -2010,12 +2174,12 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
             }),
         ]);
     }
-    if enabled.contains(TOOLSET_POOLS) {
+    {
         tools.extend([
             json!({
                 "name": "list_pools",
-                "description": "List workspace routing pools.",
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                "description": "List workspace routing pools. Requires pools:read.",
+                "inputSchema": { "type": "object", "properties": {"after":{"type":"string"}}, "additionalProperties": false }
             }),
             json!({
                 "name": "get_pool",
@@ -2028,18 +2192,19 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                 }
             }),
             json!({
+                "name": "set_pool",
+                "description": "Create or replace a workspace routing policy. Requires pools:write. Use revision zero to create or the current revision to update.",
+                "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+                "inputSchema":{"type":"object","required":["configuration"],"properties":{"configuration":{"type":"object","required":["slug","revision"],"properties":{"slug":{"type":"string"},"revision":{"type":"integer","minimum":0}}}},"additionalProperties":false}
+            }),
+            json!({
                 "name": "preview_pool",
-                "description": "Preview which model candidate a workspace routing pool would select for given request constraints.",
-                "inputSchema": {
-                    "type": "object",
-                    "required": ["slug"],
-                    "properties": { "slug": { "type": "string" } },
-                    "additionalProperties": true
-                }
+                "description": "Validate a proposed routing policy without saving or invoking it. Requires pools:read.",
+                "inputSchema":{"type":"object","required":["configuration"],"properties":{"configuration":{"type":"object","required":["slug","revision"]},"context":{"type":"object"}},"additionalProperties":false}
             }),
         ]);
     }
-    if enabled.contains(TOOLSET_EVALUATIONS) {
+    {
         tools.extend([
             json!({
                 "name": "list_evaluations",
@@ -2068,7 +2233,7 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
             }),
         ]);
     }
-    if enabled.contains(TOOLSET_EVENTS) {
+    {
         tools.extend([
             json!({
                 "name": "list_event_subscriptions",
@@ -2092,6 +2257,11 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
             }),
         ]);
     }
+    tools.retain(|tool| {
+        tool["name"]
+            .as_str()
+            .is_some_and(|name| enabled_tool(name, enabled).is_ok())
+    });
     tools
 }
 

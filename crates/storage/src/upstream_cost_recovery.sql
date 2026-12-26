@@ -1,10 +1,13 @@
--- Traverse held procurement reservations before checking eligibility. Active
+-- Include late evidence after capacity release without subtracting the hold twice. Active
 -- in-flight attempts advance traversal; nonexecuted, settled, cancelled, and
 -- expired (>10m) text reservations are recovered.
 WITH candidates AS MATERIALIZED (
     SELECT r.attempt_id, r.created_at
     FROM cost_reservations r
-    WHERE r.state='held'
+    WHERE (r.state='held' OR (r.state='released' AND EXISTS (
+        SELECT 1 FROM attempts late WHERE late.id=r.attempt_id
+        AND late.execution='confirmed_completed' AND late.usage_confidence='provider_reported'
+    )))
       AND ($1::uuid IS NULL OR r.attempt_id>$1)
     ORDER BY r.attempt_id
     LIMIT $2

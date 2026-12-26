@@ -700,6 +700,7 @@ pub(crate) async fn notify(
 ///                         "closed"
 ///                       ]
 ///                     },
+///                     "creation_unconfirmed": { "type": "boolean", "description": "A Stripe checkout creation was claimed without a confirmed merchant reference." },
 ///                     "checkout_url": {
 ///                       "type": [
 ///                         "string",
@@ -1000,6 +1001,7 @@ pub(crate) struct TopupHistoryQuery {
 ///                           "closed"
 ///                         ]
 ///                       },
+///                       "creation_unconfirmed": { "type": "boolean", "description": "A Stripe checkout creation was claimed without a confirmed merchant reference." },
 ///                       "checkout_url": {
 ///                         "type": [
 ///                           "string",
@@ -1366,6 +1368,7 @@ pub(crate) async fn payment_methods(
 ///                         "closed"
 ///                       ]
 ///                     },
+///                     "creation_unconfirmed": { "type": "boolean", "description": "A Stripe checkout creation was claimed without a confirmed merchant reference." },
 ///                     "checkout_url": {
 ///                       "type": [
 ///                         "string",
@@ -1488,7 +1491,7 @@ pub(crate) async fn topup_status(
 ///   "operation": {
 ///     "operationId": "reconcileCustomerTopup",
 ///     "summary": "Independently reconcile a saved payment",
-///     "description": "Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.",
+///     "description": "Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. For an unbound Stripe creation claim a platform administrator may supply the Checkout Session identifier from the merchant dashboard in Stripe-Checkout-Session. It is only a lookup hint. The original configuration and an independent merchant response must match before binding. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.",
 ///     "responses": {
 ///       "200": {
 ///         "description": "Saved top-up status; checkout and pending status confer no spending capacity",
@@ -1538,6 +1541,7 @@ pub(crate) async fn topup_status(
 ///                         "closed"
 ///                       ]
 ///                     },
+///                     "creation_unconfirmed": { "type": "boolean", "description": "A Stripe checkout creation was claimed without a confirmed merchant reference." },
 ///                     "checkout_url": {
 ///                       "type": [
 ///                         "string",
@@ -1621,6 +1625,13 @@ pub(crate) async fn topup_status(
 ///     },
 ///     "parameters": [
 ///       {
+///         "name": "Stripe-Checkout-Session",
+///         "in": "header",
+///         "required": false,
+///         "description": "Platform administrator recovery hint for an unbound Stripe order. Never used as evidence of payment.",
+///         "schema": { "type": "string", "maxLength": 255 }
+///       },
+///       {
 ///         "name": "organization",
 ///         "in": "path",
 ///         "required": true,
@@ -1685,7 +1696,19 @@ pub(crate) async fn reconcile(
         return topup_response(&state, organization, order).await;
     }
     match saved.aggregator.as_str() {
-        "stripe" => return reconcile_stripe(&state, &saved).await,
+        "stripe" => {
+            let hint = headers
+                .get("stripe-checkout-session")
+                .map(|v| {
+                    v.to_str()
+                        .map_err(|_| ApiError::invalid_request("Invalid checkout reference"))
+                })
+                .transpose()?;
+            if hint.is_some() && !auth.can_manage_platform() {
+                return Err(ApiError::not_found());
+            }
+            return reconcile_stripe(&state, &saved, hint).await;
+        }
         "zhifux" => {}
         "epay" => {
             return Err(ApiError::unsupported_message(
@@ -2691,7 +2714,7 @@ impl StripeRuntime {
 ///   "operation": {
 ///     "operationId": "receiveStripePaymentNotification",
 ///     "summary": "Receive a signed Stripe checkout notification",
-///     "description": "Server-to-server callback; no installation or workspace bearer token is required. Verifies the signature over the original request bytes before parsing JSON, then requires an existing merchant-bound order and its saved checkout session. Paid evidence must match the saved session, amount, currency and configured live mode. Settlement is idempotent. Creating a checkout or visiting its return URL does not credit a balance. Unsupported or unrelated events are rejected rather than silently acknowledged. Maximum request body: 262144 bytes.",
+///     "description": "Server-to-server callback; no installation or workspace bearer token is required. Verifies the signature over the original request bytes before parsing JSON, then requires an existing merchant-bound order. An unbound creation claim also requires an independent merchant query with the original configuration before saving the session. Paid evidence must match the saved session, amount, currency and configured live mode. Settlement is idempotent. Creating a checkout or visiting its return URL does not credit a balance. Unsupported or unrelated events are rejected rather than silently acknowledged. Maximum request body: 262144 bytes.",
 ///     "security": [],
 ///     "x-niu-implementation": "implemented",
 ///     "parameters": [
@@ -2996,12 +3019,16 @@ pub(crate) async fn stripe_notify(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(|| ApiError::invalid_request("Unknown Stripe order"))?;
-    let session = state
+    let bound = state
         .store
         .customer_topup_platform_reference(order.organization_id, order.id)
         .await
-        .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::invalid_request("Stripe session is not bound"))?;
+        .map_err(ApiError::from_store)?;
+    let session = bound
+        .as_deref()
+        .or_else(|| event.pointer("/data/object/id").and_then(Value::as_str))
+        .ok_or_else(|| ApiError::invalid_request("Missing Stripe checkout identity"))?
+        .to_owned();
     let currency = order.currency.to_ascii_lowercase();
     let expected = niu_payments::stripe::ExpectedCheckout {
         session_id: &session,
@@ -3039,7 +3066,7 @@ pub(crate) async fn stripe_notify(
                 .map_err(ApiError::from_store)?
                 != Some(true)
         {
-            let _ = reconcile_stripe(&state, &order).await?;
+            let _ = reconcile_stripe(&state, &order, Some(&session)).await?;
         }
         return Ok(axum::http::StatusCode::OK);
     }
@@ -3051,6 +3078,26 @@ pub(crate) async fn stripe_notify(
         &expected,
     )
     .map_err(|_| ApiError::invalid_request("Invalid Stripe payment evidence"))?;
+    if bound.is_none() {
+        let verified = query_stripe_checkout(&state, &order, &session, true).await?;
+        match verified {
+            niu_payments::stripe_transport::RetrievedCheckout::Paid {
+                amount_nanos,
+                payment_intent,
+            } if amount_nanos == paid.amount_nanos()
+                && payment_intent.as_deref() == paid.payment_intent() => {}
+            _ => {
+                return Err(ApiError::upstream_message(
+                    "Merchant payment confirmation pending",
+                ));
+            }
+        }
+        state
+            .store
+            .bind_customer_topup_provider(order.organization_id, order.id, &session)
+            .await
+            .map_err(ApiError::from_store)?;
+    }
     let event_id = event
         .get("id")
         .and_then(Value::as_str)
@@ -3942,10 +3989,12 @@ async fn create_stripe_topup(
     topup_response(state, organization, order.id).await
 }
 
-async fn reconcile_stripe(
+async fn query_stripe_checkout(
     state: &AppState,
     order: &niu_storage::TopupOrder,
-) -> Result<Json<Value>, ApiError> {
+    session: &str,
+    unbound: bool,
+) -> Result<niu_payments::stripe_transport::RetrievedCheckout, ApiError> {
     let runtime = state
         .stripe_payments
         .as_ref()
@@ -3959,14 +4008,22 @@ async fn reconcile_stripe(
             "Saved payment requires its original merchant configuration",
         ));
     }
-    let session = state
-        .store
-        .customer_topup_platform_reference(order.organization_id, order.id)
-        .await
-        .map_err(ApiError::from_store)?
-        .ok_or_else(|| {
-            ApiError::invalid_request("Unbound Stripe checkout requires merchant reconciliation")
-        })?;
+    if unbound {
+        let digest =
+            readiness::stripe_configuration_digest(runtime, &order.currency).ok_or_else(|| {
+                ApiError::upstream_message("Original merchant configuration required")
+            })?;
+        if !state
+            .store
+            .stripe_creation_matches(order.organization_id, order.id, &digest)
+            .await
+            .map_err(ApiError::from_store)?
+        {
+            return Err(ApiError::invalid_request(
+                "Unverified checkout creation or merchant configuration changed",
+            ));
+        }
+    }
     if !state
         .store
         .claim_payment_query("stripe", &runtime.merchant)
@@ -3980,18 +4037,48 @@ async fn reconcile_stripe(
     let reference = order.id.simple().to_string();
     let currency = order.currency.to_ascii_lowercase();
     let expected = niu_payments::stripe::ExpectedCheckout {
-        session_id: &session,
+        session_id: session,
         order_reference: &reference,
         currency: &currency,
         amount_nanos: order.amount_nanos,
         live_mode: runtime.live_mode,
     };
-    match checkout
+    checkout
         .client
         .retrieve_checkout(&expected)
         .await
-        .map_err(|_| ApiError::upstream_message("Stripe payment could not be verified"))?
+        .map_err(|_| ApiError::upstream_message("Stripe payment could not be verified"))
+}
+
+async fn reconcile_stripe(
+    state: &AppState,
+    order: &niu_storage::TopupOrder,
+    hint: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
+    let bound = state
+        .store
+        .customer_topup_platform_reference(order.organization_id, order.id)
+        .await
+        .map_err(ApiError::from_store)?;
+    if let (Some(id), Some(supplied)) = (bound.as_deref(), hint)
+        && id != supplied
     {
+        return Err(ApiError::invalid_request(
+            "Checkout reference conflicts with saved order",
+        ));
+    }
+    let session = bound.as_deref().or(hint).ok_or_else(|| {
+        ApiError::invalid_request("Unbound Stripe checkout requires merchant reconciliation")
+    })?;
+    let verified = query_stripe_checkout(state, order, session, bound.is_none()).await?;
+    if bound.is_none() {
+        state
+            .store
+            .bind_customer_topup_provider(order.organization_id, order.id, session)
+            .await
+            .map_err(ApiError::from_store)?;
+    }
+    match verified {
         niu_payments::stripe_transport::RetrievedCheckout::Paid {
             amount_nanos,
             payment_intent,
@@ -4004,7 +4091,7 @@ async fn reconcile_stripe(
                     .record_payment_order_external_transaction(
                         order.id,
                         "stripe",
-                        &runtime.merchant,
+                        &order.merchant,
                         pi,
                         None,
                     )
@@ -4016,7 +4103,7 @@ async fn reconcile_stripe(
                 .settle_verified_customer_topup(
                     order.organization_id,
                     order.id,
-                    &session,
+                    session,
                     amount_nanos,
                 )
                 .await
@@ -4025,7 +4112,7 @@ async fn reconcile_stripe(
         niu_payments::stripe_transport::RetrievedCheckout::Expired => {
             state
                 .store
-                .close_verified_customer_topup(order.organization_id, order.id, &session)
+                .close_verified_customer_topup(order.organization_id, order.id, session)
                 .await
                 .map_err(ApiError::from_store)?;
         }
@@ -4033,7 +4120,7 @@ async fn reconcile_stripe(
             if let Some(url) = checkout_url {
                 state
                     .store
-                    .bind_customer_topup_checkout(order.organization_id, order.id, &session, &url)
+                    .bind_customer_topup_checkout(order.organization_id, order.id, session, &url)
                     .await
                     .map_err(ApiError::from_store)?;
             }

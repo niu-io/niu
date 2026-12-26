@@ -57,7 +57,6 @@
 .gateway-route-content > div:not([hidden]) > .panel:first-child { margin-top: 0; }
 
 [data-slot="sheet-overlay"] { inset: 0; }
-[data-slot="sheet-content"].niu-workspace-sidebar-mobile { border: 0; background: var(--sidebar); box-shadow: var(--shadow-overlay); }
 .workspace-sidebar-content { gap: 0; }
 .workspace-nav-menu { gap: 3px; padding: 0 10px 10px; }
 .workspace-nav-menu .nav-item { height: 40px; min-height: 40px; gap: 10px; padding: 0 12px; border-radius: var(--radius-control); color: var(--sidebar-foreground); font-size: 14px; font-weight: 400; }
@@ -485,29 +484,28 @@
 
 /* Unified product work surface (Workspace + Admin): quiet warm-stone sidebar rail
    framing one clean elevated `--card` sheet with hairline-separated sections instead of stacked slabs. */
+.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"] { position: relative; }
 .app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"],
-[data-slot="sheet-content"].niu-workspace-sidebar-mobile {
-  position: relative;
+.niu-workspace-sidebar-mobile {
   isolation: isolate;
   overflow: hidden;
   background: var(--background);
 }
-[data-slot="sheet-content"].niu-workspace-sidebar-mobile > *,
 .app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"] > * {
   position: relative;
   z-index: 1;
 }
 @media not print {
   .app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"]::before,
-  [data-slot="sheet-content"].niu-workspace-sidebar-mobile::before {
+  .niu-workspace-sidebar-mobile::before {
     content: "";
     position: absolute;
-    left: -126px;
-    bottom: -108px;
-    width: 340px;
-    height: 340px;
+    left: -214px;
+    bottom: -196px;
+    width: 500px;
+    aspect-ratio: 1;
     pointer-events: none;
-    z-index: 0;
+    z-index: -1;
     background-color: var(--canvas-motif-ink-subtle);
     transform: rotate(-14deg);
     -webkit-mask-image: url('../assets/canvas-swirl-motif.svg');

@@ -1,3 +1,4 @@
+import manifest from "./toolsets.json" with { type: "json" };
 import {
   ALL_TOOLSET_GROUPS,
   DEFAULT_TOOLSETS,
@@ -64,7 +65,7 @@ export type ToolContentItem =
 export type ToolResult = { content: ToolContentItem[]; isError?: boolean };
 
 const MAX_ARGUMENTS = 1_000_000;
-const MAX_MULTIMODAL_ARGUMENTS = 20 * 1024 * 1024;
+const MAX_MULTIMODAL_ARGUMENTS = 32 * 1024 * 1024;
 const MAX_INLINE_IMAGE_ARGUMENTS = MAX_MULTIMODAL_ARGUMENTS;
 const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -74,6 +75,12 @@ export async function callTool(
   raw: unknown,
 ): Promise<ToolResult> {
   try {
+    if (!getToolDefinitions(client.toolsets).some((tool) => tool.name === name)) {
+      if (Object.hasOwn(TOOL_TOOLSETS, name)) {
+        throw new Error("Tool is disabled. Enable toolsets " + TOOL_TOOLSETS[name].join(" or "));
+      }
+      throw new Error("Unknown tool");
+    }
     if (evaluationToolDefinitions.some(tool => tool.name === name)) {
       return text(JSON.stringify(await callEvaluationTool(client, name, raw)));
     }
@@ -363,7 +370,7 @@ function attachMeta(value: unknown, meta: GatewayMeta): unknown {
 }
 
 function enforceMaxArguments(raw: unknown, toolName: string, limit = MAX_ARGUMENTS): void {
-  if (JSON.stringify(raw ?? {}).length > limit) {
+  if (new TextEncoder().encode(JSON.stringify(raw ?? {})).byteLength > limit) {
     throw new Error(`${toolName} arguments exceed size limit`);
   }
 }
@@ -1514,27 +1521,10 @@ function validateOutputPath(outputPath: string): string {
 }
 
 async function handleCreateImage(client: GatewayClient, raw: unknown): Promise<ToolResult> {
-  const input = parseObjectArgs(
-    raw,
-    [
-      "model",
-      "prompt",
-      "n",
-      "size",
-      "aspect_ratio",
-      "quality",
-      "style",
-      "response_format",
-      "output_format",
-      "background",
-      "user",
-      "output_path",
-      "include_base64_image",
-      "log_payloads",
-      "task_id",
-    ],
-    "create_image",
-  );
+  enforceMaxArguments(raw, "create_image", MAX_MULTIMODAL_ARGUMENTS);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("create_image requires an object");
+  const input = raw as Record<string, unknown>;
+  if (Object.keys(input).some(key => PROTO_KEYS.has(key))) throw new Error("Invalid image request field");
   const model = assertModelName(input.model, "model");
   const prompt = optionalString(input.prompt, "prompt");
   if (!prompt || !prompt.trim()) {
@@ -1545,20 +1535,8 @@ async function handleCreateImage(client: GatewayClient, raw: unknown): Promise<T
   const includeBase64Image =
     optionalBoolean(input.include_base64_image, "include_base64_image") ?? !outputPath;
 
-  const body: Record<string, unknown> = { model, prompt };
-  for (const key of [
-    "n",
-    "size",
-    "aspect_ratio",
-    "quality",
-    "style",
-    "response_format",
-    "output_format",
-    "background",
-    "user",
-  ] as const) {
-    if (input[key] !== undefined) body[key] = input[key];
-  }
+  const body: Record<string, unknown> = { ...input, model, prompt };
+  for (const key of ["output_path", "include_base64_image", "log_payloads", "task_id"]) delete body[key];
   const options: GatewayRequestOptions = {
     logPayloads: optionalBoolean(input.log_payloads, "log_payloads"),
     taskId: optionalString(input.task_id, "task_id"),
@@ -2386,7 +2364,7 @@ export const toolDefinitions = [
   {
     name: "create_chat_completion",
     description:
-      "Send an OpenAI/OpenRouter-compatible chat completion to Niu using a model id returned by list_models. The model is required and is sent unchanged. Passes through OpenAI and OpenRouter parameters (sampling, response_format, reasoning/reasoning_effort, provider, transforms, metadata, logprobs, top_logprobs, n, modalities, plugins, tools, extra_body), plus Niu headers (log_payloads, evaluation, routing_context, task_id). Supports up to 20 MiB multimodal payloads.",
+      "Send an OpenAI/OpenRouter-compatible chat completion to Niu using a model id returned by list_models. The model is required and is sent unchanged. Passes through OpenAI and OpenRouter parameters (sampling, response_format, reasoning/reasoning_effort, provider, transforms, metadata, logprobs, top_logprobs, n, modalities, plugins, tools, extra_body), plus Niu headers (log_payloads, evaluation, routing_context, task_id). Supports up to 32 MiB of serialized JSON, including base64 data.",
     inputSchema: {
       type: "object",
       additionalProperties: true,
@@ -2514,7 +2492,7 @@ export const toolDefinitions = [
   {
     name: "compare_models",
     description:
-      "Send the same chat messages concurrently to 1-5 explicit Niu models and return each model's completion, latency (duration_ms), usage, and attempt_id side-by-side. Every model is required to be explicitly listed; the server never chooses or substitutes a model. Passes through OpenAI/OpenRouter parameters and supports up to 20 MiB multimodal payloads.",
+      "Send the same chat messages concurrently to 1-5 explicit Niu models and return each model's completion, latency (duration_ms), usage, and attempt_id side-by-side. Every model is required to be explicitly listed; the server never chooses or substitutes a model. Passes through OpenAI/OpenRouter parameters and supports up to 32 MiB of serialized JSON, including base64 data.",
     inputSchema: {
       type: "object",
       additionalProperties: true,
@@ -2765,7 +2743,7 @@ export const toolDefinitions = [
       "Generate an image via Niu's OpenAI-compatible /v1/images/generations endpoint using an explicit image-capable model ID from list_models (with capabilities.image_generation === true). Supports both OpenRouter chat-image models (transparently bridged) and direct OpenAI-compatible image routes. Pass output_path to save decoded image bytes to disk cleanly without bloating context.",
     inputSchema: {
       type: "object",
-      additionalProperties: false,
+      additionalProperties: true,
       required: ["model", "prompt"],
       properties: {
         model: { type: "string", minLength: 1 },
@@ -2779,14 +2757,11 @@ export const toolDefinitions = [
           type: "string",
           description: "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'.",
         },
-        quality: {
-          type: "string",
-          enum: ["low", "medium", "high", "auto", "standard", "hd"],
-        },
-        style: { type: "string", enum: ["vivid", "natural"] },
-        response_format: { type: "string", enum: ["b64_json", "url"] },
-        output_format: { type: "string", enum: ["png", "jpeg", "webp"] },
-        background: { type: "string", enum: ["transparent", "opaque", "auto"] },
+        quality: { type: "string" },
+        style: { type: "string" },
+        response_format: { type: "string" },
+        output_format: { type: "string" },
+        background: { type: "string" },
         user: { type: "string", maxLength: 512 },
         output_path: {
           type: "string",
@@ -3176,66 +3151,7 @@ export const toolDefinitions = [
 
 export type ToolDefinition = (typeof toolDefinitions)[number];
 
-const TOOL_TOOLSETS: Readonly<Record<string, readonly ToolsetGroup[]>> = {
-  connect_guide: ["core"],
-  list_profiles: ["core"],
-  switch_profile: ["core"],
-  inspect_key: ["core"],
-  get_credits: ["core"],
-  list_models: ["core"],
-  list_catalog_models: ["core"],
-  create_chat_completion: ["core"],
-  compare_models: ["core"],
-  list_recent_requests: ["core"],
-  get_generation: ["core"],
-  list_pools: ["core", "pools"],
-  get_pool: ["core", "pools"],
-  set_pool: ["core", "pools"],
-  preview_pool: ["pools"],
-  get_pool_history: ["pools"],
-  get_pool_selections: ["pools"],
-  create_response: ["native_protocols"],
-  create_message: ["native_protocols"],
-  generate_content: ["native_protocols"],
-  create_systemone: ["native_protocols"],
-  create_embeddings: ["native_protocols"],
-  create_image: ["native_protocols", "media"],
-  list_video_models: ["video"],
-  estimate_video: ["video"],
-  create_video_job: ["video"],
-  list_video_jobs: ["video"],
-  get_video_job: ["video"],
-  refresh_video_job: ["video"],
-  wait_for_video_job: ["video"],
-  get_video_job_billing: ["video"],
-  get_video_job_diagnostics: ["video"],
-  get_video_job_results: ["video"],
-  download_video_result: ["video"],
-  delete_video_results: ["video"],
-  list_media_capabilities: ["media"],
-  media_asset_groups: ["media"],
-  media_assets: ["media"],
-  media_asset_operations: ["media"],
-  media_verification_sessions: ["media"],
-  media_image_ingestions: ["media"],
-  list_evaluations: ["evaluations"],
-  get_evaluation: ["evaluations"],
-  set_evaluation: ["evaluations"],
-  fingerprint_evaluation_request: ["evaluations"],
-  list_evaluation_attempts: ["evaluations"],
-  list_evaluation_runs: ["evaluations"],
-  record_evaluation_run: ["evaluations"],
-  get_evaluation_run: ["evaluations"],
-  compare_evaluation_runs: ["evaluations"],
-  list_event_subscriptions: ["events"],
-  get_event_subscription: ["events"],
-  set_event_subscription: ["events"],
-  get_workspace_incident: ["events"],
-  list_workspace_events: ["events"],
-  get_event_subscription_history: ["events"],
-  get_event_deliveries: ["events"],
-  test_event_subscription: ["events"],
-};
+const TOOL_TOOLSETS: Readonly<Record<string, readonly string[]>> = manifest.groups;
 
 export function getToolDefinitions(
   toolsets?: readonly ToolsetGroup[],
@@ -3245,8 +3161,8 @@ export function getToolDefinitions(
   );
   return toolDefinitions.filter((tool) => {
     const groups = TOOL_TOOLSETS[tool.name];
-    if (!groups) return active.has("core");
-    return groups.some((group) => active.has(group));
+    if (!groups) return false;
+    return groups.some((group) => active.has(group as ToolsetGroup));
   });
 }
 

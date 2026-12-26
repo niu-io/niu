@@ -7,7 +7,7 @@ description: "POST /api/v1/organizations/{organization}/billing/topups/{order}/r
 
 `POST /api/v1/organizations/{organization}/billing/topups/{order}/reconcile`
 
-Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.
+Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. For an unbound Stripe creation claim a platform administrator may supply the Checkout Session identifier from the merchant dashboard in Stripe-Checkout-Session. It is only a lookup hint. The original configuration and an independent merchant response must match before binding. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.
 
 Operation: `reconcileCustomerTopup`.
 
@@ -33,6 +33,17 @@ curl --fail-with-body -X POST "$NIU_ORIGIN/api/v1/organizations/{organization}/b
 ```
 
 ## Parameters
+
+### Stripe-Checkout-Session
+
+Location: **header**. Optional. Platform administrator recovery hint for an unbound Stripe order. Never used as evidence of payment.
+
+```json
+{
+  "type": "string",
+  "maxLength": 255
+}
+```
 
 ### organization
 
@@ -112,6 +123,10 @@ Content type: `application/json`.
             "paid",
             "closed"
           ]
+        },
+        "creation_unconfirmed": {
+          "type": "boolean",
+          "description": "A Stripe checkout creation was claimed without a confirmed merchant reference."
         },
         "checkout_url": {
           "type": [
@@ -202,6 +217,6 @@ Durable storage unavailable
 
 ## Behavior and supported scope
 
-Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.
+Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. For an unbound Stripe creation claim a platform administrator may supply the Checkout Session identifier from the merchant dashboard in Stripe-Checkout-Session. It is only a lookup hint. The original configuration and an independent merchant response must match before binding. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.
 
 **Supported scope:** implemented

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from promotion_evidence import verify_promotion
+
 
 EVIDENCE_KINDS = {'hosted-e2e', 'native-packaged-e2e', 'linux-packaged-e2e'}
 
@@ -20,6 +22,8 @@ def main():
     parser.add_argument('--parent', help='Explicit Beads acceptance scope; no historical gate is selected by default')
     parser.add_argument('--output', type=Path, help='Optional generated snapshot; the permanent checklist is never overwritten by default')
     parser.add_argument('--check', action='store_true', help='Exit 0 for eligible, 1 for recorded blockers, 2 for incomplete assessment')
+    parser.add_argument('--evidence-dir', type=Path, help='Private deployment and four-client artifact directory')
+    parser.add_argument('--image-digest', help='Expected staging OCI digest from the release build')
     args = parser.parse_args()
 
     def incomplete(reason):
@@ -79,7 +83,8 @@ def main():
         and type(inventory.get('repository_count')) is int and inventory['repository_count'] > 0
         and bool(inventory.get('checked_at')) and inventory.get('candidate') == candidate
     )
-    eligible = all(r == 'GREEN' for _, r, _ in rows) and not extra and inventory_ready
+    evidence_error = verify_promotion(gate, rows, args.evidence_dir, args.image_digest)
+    eligible = not evidence_error and all(r == 'GREEN' for _, r, _ in rows) and not extra and inventory_ready
     decision = 'ELIGIBLE' if eligible else ('BLOCKED' if any(r in {'RED', 'BLOCKED'} for _, r, _ in rows) else 'ASSESSMENT_INCOMPLETE')
     counts = Counter(r for _, r, _ in rows)
     now = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -92,7 +97,7 @@ def main():
         '4. Search existing findings before publishing a reproducible defect in the owning GitHub repository. Link the finding to the bead. Keep credentials, private identifiers and customer information out of public evidence.',
         '5. Mark GREEN and close a case only when its entire acceptance scope is verified for the candidate. Record partial progress in Beads notes; partial success remains non-green. Fixes require deployed regression verification.',
         '6. Evaluate the explicitly agreed gate with the command below. Exit 0 requires qualifying GREEN evidence for every case and any explicit issue-closure requirement. Exit 1 means recorded RED/BLOCKED cases; exit 2 means an incomplete assessment. Neither nonzero result authorizes promotion, but missing evidence is not a product defect. This command only validates records; it does not execute journeys or fetch GitHub state.', '',
-        '```sh', f'python3 scripts/release-checklist.py --parent {args.parent} --check', '```', '',
+        '```sh', f'python3 scripts/release-checklist.py --parent {args.parent} --evidence-dir "$EVIDENCE_DIR" --image-digest "$IMAGE_DIGEST" --check', '```', '',
         'For a new release, preserve historical evidence in Beads, update the candidate and re-execute required cases. Use `--parent` for a replacement release-gate epic; never shrink scope merely to obtain GREEN.', '',
         '## Current execution', '',
         'Last generated: '+now+'.', '',
@@ -102,6 +107,8 @@ def main():
         'Candidate: '+', '.join(f'{k} `{v}`' for k,v in candidate.items())+'.', '',
         'Counts: '+', '.join(f'{k} {v}' for k,v in sorted(counts.items()))+f'; required {len(required)}.', '',
         '| Check | Result | Journey | Bead |', '| --- | --- | --- | --- |']
+    if evidence_error:
+        text.insert(text.index('## Current execution') + 2, 'Four-client verification incomplete. ' + evidence_error + '\n')
     for code,result,child in rows:
         text.append(f'| {"[x]" if result == "GREEN" else "[ ]"} {code} | {result} | {child["title"].removeprefix(code+" ") if child else "Missing evidence"} | {child["id"] if child else "—"} |')
     if extra: text += ['', 'Unexpected checklist cases also block release: '+', '.join(sorted(extra))]
@@ -128,7 +135,7 @@ def main():
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(content)
-    print(json.dumps({'decision': decision, 'release_eligible': eligible, 'required': len(required), 'counts': dict(counts), 'snapshot': str(args.output) if args.output else None}))
+    print(json.dumps({'decision': decision, 'release_eligible': eligible, 'evidence_error': evidence_error, 'required': len(required), 'counts': dict(counts), 'snapshot': str(args.output) if args.output else None}))
     if args.check and not eligible: raise SystemExit(1 if decision == 'BLOCKED' else 2)
 
 

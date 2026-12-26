@@ -18,14 +18,14 @@ Usage:
 Commands:
   install     Initialize configuration, secrets, and start Niu
   upgrade     Back up PostgreSQL, verify encryption, and upgrade Niu to a target version (with auto-rollback)
-  rollback    Restore the previous Niu image version from .env (restores the pre-upgrade dump if the image cannot start)
+  rollback    Switch to a previous or explicitly selected Niu image after a read-only schema check
   status      Show installed version, container state, and gateway readiness
 
 Options:
-  --version <vX.Y.Z>   Target Niu release tag (default: ${DEFAULT_VERSION})
+  --version <vX.Y.Z>   Target release for install/upgrade (default: ${DEFAULT_VERSION}) or verified rollback image
   --dir <path>         Installation directory (default: /opt/niu, or current directory if compose.yaml with .env or VERSION exists)
   --port <port>        Host port to bind (default: 2555)
-  --keep-data          rollback only: do not restore NIU_PREVIOUS_BACKUP
+  --keep-data          Retained for compatibility. Rollback always preserves the database.
   --help               Show this help message
 EOF
 }
@@ -83,15 +83,6 @@ resolve_install_dir() {
     printf '%s' "$(pwd)"
   else
     printf '%s' "$DEFAULT_DIR"
-  fi
-}
-
-canonicalize_file_path() {
-  local path="$1"
-  if [[ "$path" == /* ]]; then
-    printf '%s' "$path"
-  else
-    printf '%s/%s' "$(cd "$(dirname "$path")" && pwd)" "$(basename "$path")"
   fi
 }
 
@@ -378,56 +369,24 @@ cmd_install() {
   echo "  Documentation:  http://127.0.0.1:${port}/docs/"
 }
 
-wait_for_postgres() {
+check_rollback_schema() {
   local dir="$1"
   local env_file="$2"
-  local elapsed=0
-  while (( elapsed < 30 )); do
-    if (cd "$dir" && docker compose --env-file "$env_file" exec -T postgres pg_isready -U niu -d niu >/dev/null 2>&1); then
-      return 0
-    fi
-    sleep 1
-    elapsed=$(( elapsed + 1 ))
-  done
-  return 1
-}
-
-# Restore the dump taken immediately before an upgrade. This is intentionally
-# destructive: it is the only consistent database state a pre-upgrade binary
-# can open after the schema baseline has changed. The service stays stopped
-# until the restored database is ready.
-restore_database() {
-  local dir="$1"
-  local env_file="$2"
-  local backup="$3"
-  require_cmd gzip
-  if [[ ! -s "$backup" ]]; then
-    echo "error: pre-upgrade database backup is missing or empty: ${backup}" >&2
-    return 1
-  fi
-  backup="$(canonicalize_file_path "$backup")"
-  env_file="$(canonicalize_file_path "$env_file")"
-  dir="$(cd "$dir" && pwd)"
-  echo "Restoring PostgreSQL from ${backup}." >&2
-  echo "WARNING: records written after this backup will be lost." >&2
-  (cd "$dir" && docker compose --env-file "$env_file" stop niu >/dev/null 2>&1 || true)
-  (cd "$dir" && docker compose --env-file "$env_file" up -d postgres)
-  if ! wait_for_postgres "$dir" "$env_file"; then
-    echo "error: PostgreSQL did not become ready for restore." >&2
-    return 1
-  fi
-  # Send COMMIT only after gzip has verified the complete stream. Closing the
-  # connection on a decompression or SQL error rolls back the schema reset too.
-  if ! (cd "$dir" && {
-    printf '%s\n' 'BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;' &&
-      gzip -dc "$backup" &&
-      printf '%s\n' 'COMMIT;'
-  } | docker compose --env-file "$env_file" exec -T postgres \
-      psql -X -v ON_ERROR_STOP=1 -U niu -d niu >/dev/null); then
-    echo "error: PostgreSQL restore failed." >&2
-    return 1
-  fi
-  echo "PostgreSQL restore completed." >&2
+  local image="$3"
+  (
+    cd "$dir" || exit 1
+    docker compose --env-file "$env_file" up -d postgres || exit 1
+    local elapsed=0
+    until docker compose --env-file "$env_file" exec -T postgres pg_isready -U niu -d niu >/dev/null 2>&1; do
+      if (( elapsed >= 30 )); then
+        echo "error: PostgreSQL did not become ready for schema verification." >&2
+        exit 1
+      fi
+      sleep 1
+      elapsed=$(( elapsed + 1 ))
+    done
+    NIU_IMAGE="$image" docker compose --env-file "$env_file" run --rm --no-deps niu --check-schema
+  )
 }
 
 cmd_upgrade() {
@@ -513,36 +472,33 @@ cmd_upgrade() {
     return 0
   fi
 
-  echo "error: Niu ${target_tag} could not start or become ready. Rolling back to ${current_image:-previous image} ..." >&2
-  if [[ -n "$current_image" ]]; then
+  echo "error: Niu ${target_tag} could not start or become ready." >&2
+  if [[ -n "$current_image" ]] && check_rollback_schema "$dir" "$env_file" "$current_image"; then
+    echo "Rolling back the container to ${current_image} ..." >&2
     set_env_var "$env_file" NIU_IMAGE "$current_image"
-    [[ -n "$current_version" ]] && set_env_var "$env_file" NIU_VERSION "$current_version"
-    (
-      cd "$dir"
-      docker compose --env-file "$env_file" up -d niu
-    )
-    if wait_for_ready "$port" 60; then
-      echo "Image rollback completed; the database was left unchanged." >&2
-    elif restore_database "$dir" "$env_file" "$backup_file"; then
-      (cd "$dir" && docker compose --env-file "$env_file" up -d niu)
-      if ! wait_for_ready "$port" 60; then
-        echo "error: rollback container (${current_image}) failed readiness after database restore." >&2
-      fi
+    set_env_var "$env_file" NIU_VERSION "$current_version"
+    if (cd "$dir" && docker compose --env-file "$env_file" up -d niu) && wait_for_ready "$port" 60; then
+      echo "Image rollback completed with the database unchanged." >&2
+      exit 1
     fi
+    set_env_var "$env_file" NIU_IMAGE "$target_image"
+    set_env_var "$env_file" NIU_VERSION "$target_tag"
+    (cd "$dir" && docker compose --env-file "$env_file" up -d niu) || true
+    echo "error: the rollback image also failed to become ready. Restored the upgrade image selection." >&2
+  else
+    echo "error: the prior image could not verify the current schema. Choose a compatible image with rollback --version." >&2
   fi
+  echo "The PostgreSQL database and pre-upgrade backup remain unchanged by rollback." >&2
   exit 1
 }
 
 cmd_rollback() {
   local dir="$1"
-  local keep_data="${2:-0}"
+  local requested_tag="${2:-}"
 
   require_cmd docker
   require_docker_compose
   require_cmd curl
-  if [[ "$keep_data" != "1" ]]; then
-    require_cmd gzip
-  fi
 
   if [[ ! -d "$dir" || ! -f "${dir}/.env" || ! -f "${dir}/compose.yaml" ]]; then
     echo "error: no existing Niu installation found in ${dir} (missing .env or compose.yaml)." >&2
@@ -550,53 +506,49 @@ cmd_rollback() {
   fi
   dir="$(cd "$dir" && pwd)"
   local env_file="${dir}/.env"
-
-  local prev_image
-  prev_image="$(get_env_var "$env_file" NIU_PREVIOUS_IMAGE)"
-  if [[ -z "$prev_image" ]]; then
-    echo "error: NIU_PREVIOUS_IMAGE is not recorded in ${env_file}" >&2
-    exit 1
-  fi
-  local port
+  local port current_image current_version rollback_image rollback_tag
   port="$(get_env_var "$env_file" NIU_HOST_PORT)"
   port="${port:-$DEFAULT_PORT}"
+  current_image="$(get_env_var "$env_file" NIU_IMAGE)"
+  current_version="$(get_env_var "$env_file" NIU_VERSION)"
 
-  echo "Rolling back Niu to ${prev_image} ..."
-  set_env_var "$env_file" NIU_IMAGE "$prev_image"
-  local prev_version
-  prev_version="$(get_env_var "$env_file" NIU_PREVIOUS_VERSION)"
-  if [[ -z "$prev_version" && "$prev_image" != *@* ]]; then
-    prev_version="${prev_image##*:}"
+  if [[ -n "$requested_tag" ]]; then
+    rollback_tag="$requested_tag"
+    rollback_image="$(release_image "$rollback_tag")"
+    prepare_image "$dir" "$rollback_tag" "$rollback_image"
+  else
+    rollback_image="$(get_env_var "$env_file" NIU_PREVIOUS_IMAGE)"
+    rollback_tag="$(get_env_var "$env_file" NIU_PREVIOUS_VERSION)"
+    if [[ -z "$rollback_image" ]]; then
+      echo "error: NIU_PREVIOUS_IMAGE is not recorded. Choose a compatible image with rollback --version." >&2
+      exit 1
+    fi
+    if [[ -z "$rollback_tag" && "$rollback_image" != *@* ]]; then
+      rollback_tag="${rollback_image##*:}"
+    fi
   fi
-  set_env_var "$env_file" NIU_VERSION "$prev_version"
-  (
-    cd "$dir"
-    docker compose --env-file "$env_file" up -d niu
-  )
-  if wait_for_ready "$port" 60; then
-    echo "Rollback to ${prev_image} completed; the database was left unchanged."
+
+  if ! check_rollback_schema "$dir" "$env_file" "$rollback_image"; then
+    echo "error: rollback image could not verify the current schema. The configured image and database were left in place." >&2
+    exit 1
+  fi
+
+  echo "Rolling back Niu to ${rollback_image} ..."
+  set_env_var "$env_file" NIU_IMAGE "$rollback_image"
+  set_env_var "$env_file" NIU_VERSION "$rollback_tag"
+  if (cd "$dir" && docker compose --env-file "$env_file" up -d niu) && wait_for_ready "$port" 60; then
+    echo "Rollback to ${rollback_image} completed with the database unchanged."
     return 0
   fi
-  if [[ "$keep_data" == "1" ]]; then
-    echo "error: previous image cannot start against the current schema; rerun without --keep-data to restore the pre-upgrade backup." >&2
-    exit 1
+
+  set_env_var "$env_file" NIU_IMAGE "$current_image"
+  set_env_var "$env_file" NIU_VERSION "$current_version"
+  if (cd "$dir" && docker compose --env-file "$env_file" up -d niu) && wait_for_ready "$port" 60; then
+    echo "error: rollback failed readiness. Restored the original image with the database unchanged." >&2
+  else
+    echo "error: neither image became ready. Restored the original image selection and preserved the database." >&2
   fi
-  local backup
-  backup="$(get_env_var "$env_file" NIU_PREVIOUS_BACKUP)"
-  if [[ -z "$backup" ]]; then
-    echo "error: previous image cannot start and NIU_PREVIOUS_BACKUP is not recorded; restore a pre-upgrade dump manually." >&2
-    exit 1
-  fi
-  if ! restore_database "$dir" "$env_file" "$backup"; then
-    echo "error: database restore failed; the installation remains stopped." >&2
-    exit 1
-  fi
-  (cd "$dir" && docker compose --env-file "$env_file" up -d niu)
-  if ! wait_for_ready "$port" 60; then
-    echo "error: previous image (${prev_image}) failed readiness after database restore." >&2
-    exit 1
-  fi
-  echo "Rollback to ${prev_image} completed with the pre-upgrade database restored."
+  exit 1
 }
 
 cmd_status() {
@@ -651,7 +603,7 @@ main() {
   local version="$DEFAULT_VERSION"
   local requested_dir=""
   local port="$DEFAULT_PORT"
-  local keep_data=0
+  local rollback_tag=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -663,6 +615,7 @@ main() {
           exit 1
         fi
         version="$(normalize_tag "$2")"
+        rollback_tag="$version"
         shift 2
         ;;
       --dir)
@@ -685,7 +638,6 @@ main() {
         shift 2
         ;;
       --keep-data)
-        keep_data=1
         shift
         ;;
       -h|--help)
@@ -712,7 +664,7 @@ main() {
       cmd_upgrade "$dir" "$version"
       ;;
     rollback)
-      cmd_rollback "$dir" "$keep_data"
+      cmd_rollback "$dir" "$rollback_tag"
       ;;
     status)
       cmd_status "$dir"

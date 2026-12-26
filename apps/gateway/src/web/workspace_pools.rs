@@ -1635,6 +1635,8 @@ pub(super) async fn select_for_request(
     let catalog = crate::vendors::generation_catalog_with_pools(
         state,
         Some(principal.scope().organization_id),
+        Some(principal.scope().project_id),
+        None,
     )
     .await?;
     let models = &catalog.models;

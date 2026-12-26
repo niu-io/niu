@@ -60,6 +60,22 @@ node /absolute/path/to/niu/sdks/mcp/bin/niu-mcp.mjs
 
 ## Exposed MCP capabilities
 
+Hosted and stdio discovery and invocation share the versioned
+[`toolsets.json`](src/toolsets.json) manifest. Hosted core exposes twelve
+tools. Local core adds `list_profiles` and `switch_profile`. Selecting a group
+does not grant permissions. Listing, reading and previewing routing policies
+require `pools:read`. Saving through `set_pool` requires `pools:write` and an
+expected revision. Both servers accept `configuration` and optional `context`
+for `preview_pool`. Enable `native_protocols` for Gemini `generate_content`,
+Messages, Responses, embeddings and image generation. Calls to disabled groups
+are rejected before dispatch.
+
+Use up to 32 MiB of serialized JSON for multimodal requests, including Base64
+and all fields. The hosted transport allows one additional MiB for MCP framing.
+The same JSON budget accommodates a 20 MiB binary image encoded as Base64.
+Model and provider limits still apply. Dedicated image endpoints forward native
+extensions. A bridge rejects options it cannot translate before dispatch.
+
 By default, `tools/list` exposes the lean **core** toolset (14 tools) to power the full connect-once → inspect credits/models → invoke/compare → configure routing → spot-check usage loop without bloating agent context (`connect_guide`, `list_profiles`, `switch_profile`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `create_chat_completion`, `compare_models`, `list_recent_requests`, `get_generation`, `list_pools`, `get_pool`, `set_pool`). Set `NIU_MCP_TOOLSETS=all` (or `--toolsets=all`, or specific groups such as `--toolsets=core,video,media`) to expose Tier-2 toolsets in `tools/list`.
 
 ### 1. Onboarding, profiles, credits, key introspection, model discovery & generation telemetry

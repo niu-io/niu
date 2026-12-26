@@ -13,7 +13,7 @@ SELECT EXISTS (
         AND a.execution='confirmed_not_executed'
         AND a.usage_confidence='unknown'
         AND (
-            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 403, 404, 429, 502, 503, 504, 529))
+            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 403, 404, 429))
             OR f.kind IN (
                 'upstream_connection_error',
                 'upstream_account_restricted'

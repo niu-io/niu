@@ -16,6 +16,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # HTTP drain, background workers, terminal evidence and writer flush.
+    stop_grace_period: 6m
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:2555/readyz"]
