@@ -21,11 +21,11 @@ peers = {name: '0.2.1-rc.5' for name in ['@deepseek-ai/dsh-mcp-client','@deepsee
 package = {
     'name':'@niu-io/dsh-plugin','version':version,'type':'module','main':'index.mjs',
     'description':'Connect DeepSeek Harness to Niu model management and task evidence.',
-    'license':'MIT','homepage':'https://niu.io/docs/install.md',
+    'license':'AGPL-3.0-only','homepage':'https://niu.io/docs/install.md',
     'repository':{'type':'git','url':'https://github.com/niu-io/niu'},
     'engines':{'node':'>=24.9.0','dsh':'0.2.1-rc.5'},
     'exports':{'.':'./index.mjs','./package.json':'./package.json','./icon':'./icon.png'},
-    'files':['index.mjs','cordis.patch.yml','skills','runtime','icon.png','README.md','LICENSE'],
+    'files':['index.mjs','cordis.patch.yml','skills','runtime','icon.png','README.md','LICENSE','NOTICE','LICENSING.md'],
     'peerDependencies':peers,'devDependencies':peers,
     'dsh':{'bundle':{'patch':'./cordis.patch.yml'}},
 }

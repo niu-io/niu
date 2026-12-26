@@ -282,40 +282,27 @@ export default function VideoSchemaEditor({ modelAlias, upstreamModel, schema, o
   }
 
   const form = <form onSubmit={apply} className="grid min-w-0 gap-4">
-      {!advanced && <div className="grid gap-5">
-        <section className="grid gap-3 rounded-xl bg-muted/55 p-3.5">
-          <div className="grid gap-1">
-            <h3 className="text-sm font-semibold">{uiT("Start from a template")}</h3>
-            <p className="text-sm text-muted-foreground">{uiT("Templates prefill channel, request limits, MIME types and pixel mappings. They are starting points, not verified model capabilities. Review every value against the Provider contract.")}</p>
-          </div>
+      <div className="grid gap-5">
+        <p className="text-xs text-muted-foreground">
+          {uiT("Saved with this model. Live routing is verified separately.", "随此模型保存，实际路由需单独验证。")}
+        </p>
+        <section className="grid gap-3 border-b border-border/60 pb-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
             <div className="grid min-w-0 flex-1 gap-2">
               <Label htmlFor="video-preset">{uiT("Template")}</Label>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild><Button id="video-preset" type="button" variant="outline" className="w-full justify-between"><span className="truncate">{selectedPreset ? uiT(selectedPreset.name) : uiT("Choose a template")}</span><ChevronDown size={16}/></Button></DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]"><DropdownMenuRadioGroup value={presetId} onValueChange={value => setPresetId(value as VideoPresetId)}>{videoPresets.map(preset => <DropdownMenuRadioItem key={preset.id} value={preset.id}><span className="grid min-w-0"><strong className="truncate">{uiT(preset.name)}</strong><small className="truncate text-muted-foreground">{preset.channel}</small></span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent>
+                <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]"><DropdownMenuRadioGroup value={presetId} onValueChange={value => setPresetId(value as VideoPresetId)}>{videoPresets.map(preset => <DropdownMenuRadioItem key={preset.id} value={preset.id}><span className="truncate">{uiT(preset.name)}</span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent>
               </DropdownMenu>
             </div>
             <Button type="button" variant="secondary" disabled={!selectedPreset} onClick={loadPreset}>{uiT("Use template")}</Button>
           </div>
-          <p className="text-xs text-muted-foreground">{uiT("Using a template replaces this dialog’s draft. Review the advanced overrides before applying; nothing is saved until you apply the configuration and save the model mapping.")}</p>
-        </section>
-
-        <section className="grid gap-3">
-          <div className="grid gap-1"><h3 className="text-sm font-semibold">{uiT("Request limits")}</h3><p className="text-sm text-muted-foreground">{uiT("Enter contracted limits for this exact model and channel. A template is a starting point, not a verified limit.")}</p></div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Label className="grid gap-2" htmlFor="video-channel">{uiT("Channel")}<Input id="video-channel" value={channel} onChange={event => setChannel(event.target.value)} maxLength={256} placeholder={uiT("Exact adapter channel")} /></Label>
-            <Label className="grid gap-2" htmlFor="video-body-bytes">{uiT("Maximum request bytes")}<Input id="video-body-bytes" inputMode="numeric" value={bodyBytes} onChange={event => setBodyBytes(event.target.value)} /></Label>
-            <Label className="grid gap-2" htmlFor="video-content-items">{uiT("Maximum content items")}<Input id="video-content-items" inputMode="numeric" value={contentItems} onChange={event => setContentItems(event.target.value)} /></Label>
-          </div>
-          <p className="text-sm text-muted-foreground">{uiT("Saving these limits does not qualify a live route; they apply only to this model and channel.")}</p>
         </section>
 
         <fieldset className="grid gap-3">
           <legend className="text-sm font-semibold">{uiT("Supported inputs")}</legend>
-          <p className="text-sm text-muted-foreground">{uiT("Choose the input kinds in the exact model and channel contract. Declaring a media input does not enable dispatch until transport, inspection and the exact contract are qualified.")}</p>
           <div className="grid gap-2 sm:grid-cols-2">
-            {(Object.keys(inputLabels) as InputName[]).map(name => <Label key={name} className="flex items-start gap-2 rounded-xl bg-muted/55 p-3 font-normal"><Checkbox checked={inputs[name].enabled} onCheckedChange={value => toggleInput(name, value === true)} /><span className="grid gap-0.5"><strong>{uiT(inputLabels[name])}</strong><small className="text-muted-foreground">{uiT(inputHelp[name])}</small></span></Label>)}
+            {(Object.keys(inputLabels) as InputName[]).map(name => <Label key={name} className="flex items-start gap-2 rounded-lg border border-border/60 p-3 font-normal"><Checkbox checked={inputs[name].enabled} onCheckedChange={value => toggleInput(name, value === true)} /><span className="grid gap-0.5"><strong>{uiT(inputLabels[name])}</strong><small className="text-muted-foreground">{uiT(inputHelp[name])}</small></span></Label>)}
           </div>
         </fieldset>
 
@@ -359,10 +346,10 @@ export default function VideoSchemaEditor({ modelAlias, upstreamModel, schema, o
             ? <p className="text-sm text-muted-foreground">{uiF("Output estimates map {0} resolution and aspect ratio pairs to pixels. Review the estimator and dimensions in advanced overrides.", [String(outputMappings.length)])}</p>
             : <p className="text-sm text-muted-foreground">{uiT("Output estimates are not configured. Enable and review them in advanced overrides.")}</p>}
         </section>
-      </div>}
+      </div>
 
-      <Collapsible open={advanced} onOpenChange={setAdvanced} className="grid gap-3 rounded-xl bg-muted/55 p-3.5">
-        <CollapsibleTrigger asChild><Button type="button" variant="ghost" className="h-auto w-full justify-between px-0"><span className="grid gap-1 text-left"><span className="font-semibold">{uiT("Advanced schema overrides")}</span><span className="text-sm font-normal text-muted-foreground">{uiT("Edit raw byte limits, MIME types, control bounds and pixel mappings. These values are validated on apply.")}</span></span><ChevronDown size={16} className={advanced ? 'rotate-180 transition-transform' : 'transition-transform'}/></Button></CollapsibleTrigger>
+      <Collapsible open={advanced} onOpenChange={setAdvanced} className="grid gap-3 border-t border-border/60 pt-3">
+        <CollapsibleTrigger asChild><Button type="button" variant="ghost" className="h-auto w-full justify-between px-0"><span className="grid gap-0.5 text-left"><span className="text-sm font-medium">{uiT("Advanced schema overrides")}</span><span className="text-xs font-normal text-muted-foreground">{uiT("Channel, byte limits, MIME types, and pixel mappings.", "渠道名、大小上限、MIME 类型与像素映射。")}</span></span><ChevronDown size={16} className={advanced ? 'rotate-180 transition-transform' : 'transition-transform'}/></Button></CollapsibleTrigger>
         <CollapsibleContent className="pt-1">
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList className="grid w-full grid-cols-3 group-data-[orientation=horizontal]/tabs:h-auto sm:grid-cols-5" aria-label={uiT("Video configuration sections")}><TabsTrigger value="general" className="h-9">{uiT("General")}</TabsTrigger><TabsTrigger value="inputs" className="h-9">{uiT("Inputs")}</TabsTrigger><TabsTrigger value="controls" className="h-9">{uiT("Controls")}</TabsTrigger><TabsTrigger value="output" className="h-9">{uiT("Output")}</TabsTrigger><TabsTrigger value="rules" className="h-9">{uiT("Rules")}</TabsTrigger></TabsList>
@@ -373,7 +360,7 @@ export default function VideoSchemaEditor({ modelAlias, upstreamModel, schema, o
             </TabsContent>
             <TabsContent value="inputs" className="grid gap-4 pt-3">
               <Label className="grid gap-2" htmlFor="video-input-choice">{uiT("Input type")}</Label><DropdownMenu><DropdownMenuTrigger asChild><Button id="video-input-choice" type="button" variant="outline" className="w-full justify-between">{uiT(inputLabels[inputName])}<ChevronDown size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]"><DropdownMenuRadioGroup value={inputName} onValueChange={value => setInputName(value as InputName)}>{(Object.keys(inputLabels) as InputName[]).map(name => <DropdownMenuRadioItem key={name} value={name}>{uiT(inputLabels[name])}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu>
-              <Label className="flex items-center gap-2"><Checkbox checked={input.enabled} onCheckedChange={value => updateInput({enabled:value === true})} />{uiT("Configure")}{" "}{inputLabels[inputName].toLowerCase()}{" "}{uiT("input")}</Label>
+              <Label className="flex items-center gap-2"><Checkbox checked={input.enabled} onCheckedChange={value => updateInput({enabled:value === true})} />{uiT(`Configure ${inputLabels[inputName].toLowerCase()} input`, `配置${uiT(inputLabels[inputName])}`)}</Label>
               {input.enabled && <>
                 <div className="grid gap-4 sm:grid-cols-2"><Label className="grid gap-2" htmlFor="video-input-items">{uiT("Maximum items")}<Input id="video-input-items" inputMode="numeric" value={input.items} onChange={event => updateInput({items:event.target.value})} /></Label><Label className="grid gap-2" htmlFor="video-input-bytes">{uiT("Maximum bytes per item")}<Input id="video-input-bytes" inputMode="numeric" value={input.bytes} onChange={event => updateInput({bytes:event.target.value})} /></Label></div>
                 {inputName !== 'text' && <><Label className="flex items-center gap-2"><Checkbox checked={input.https} onCheckedChange={value => updateInput({https:value === true})} />{uiT("Allow HTTPS URLs")}</Label><Label className="grid gap-2" htmlFor="video-input-mime">{uiT("Allowed Base64 MIME types")}<Input id="video-input-mime" value={input.mime} onChange={event => updateInput({mime:event.target.value})} placeholder={uiT("Comma-separated MIME types")} /></Label></>}

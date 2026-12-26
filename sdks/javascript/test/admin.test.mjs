@@ -1837,3 +1837,114 @@ test('records settled customer top-up with validation and idempotent reference',
     /payment reference/,
   );
 });
+
+test('manages platform bank payment details, admin workspace limits, request evidence, and credential alias', async () => {
+  const calls = [];
+  const client = new NiuAdminClient({
+    adminToken: 'test',
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith('/admin/payments/bank') && (!init.method || init.method === 'GET')) {
+        return Response.json({ data: { revision: '0', details: null } });
+      }
+      if (url.endsWith('/admin/payments/bank') && init.method === 'PUT') {
+        return Response.json({ data: { revision: '1', details: JSON.parse(init.body).details } });
+      }
+      if (url.endsWith(`/organizations/${id}/billing/bank`)) {
+        return Response.json({ data: { beneficiary: 'Niu Inc', bank: 'Example Bank', account: '12345', currency: 'USD', memo: 'NIU-ORG' } });
+      }
+      return Response.json({ data: [] });
+    },
+  });
+
+  const initial = await client.getBankPaymentDetails();
+  assert.equal(initial.data.revision, '0');
+  assert.equal(initial.data.details, null);
+  const saved = await client.saveBankPaymentDetails({
+    revision: '0',
+    details: { beneficiary: 'Niu Inc', bank: 'Example Bank', account: '12345', currency: 'USD' },
+  });
+  assert.equal(saved.data.revision, '1');
+  assert.equal(calls[1].init.method, 'PUT');
+  assert.equal(JSON.parse(calls[1].init.body).revision, '0');
+  assert.throws(() => client.saveBankPaymentDetails({ revision: 'bad', details: null }), /revision/);
+
+  const customerBank = await client.getCustomerBankPaymentDetails(id);
+  assert.equal(customerBank.data?.memo, 'NIU-ORG');
+
+  await client.adminListWorkspaceSpendingLimits(id, { timezone: 'Asia/Shanghai' });
+  assert.ok(calls[3].url.endsWith(`/admin/workspaces/${id}/limits?timezone=Asia%2FShanghai`));
+  await client.adminSetWorkspaceSpendingLimit(id, 'USD', {
+    monthly_limit_nanos: '1100000000',
+    monthly_timezone: 'Asia/Shanghai',
+    expected_revision: '0',
+  });
+  assert.equal(calls[4].init.method, 'PUT');
+  assert.deepEqual(JSON.parse(calls[4].init.body), {
+    monthly_limit_nanos: '1100000000',
+    monthly_timezone: 'Asia/Shanghai',
+    expected_revision: '0',
+  });
+  await client.setWorkspaceSpendingLimit(scope, 'USD', {
+    monthly_limit_nanos: '2000000000',
+    monthly_timezone: 'Asia/Shanghai',
+    expected_revision: '1',
+  });
+  assert.deepEqual(JSON.parse(calls[5].init.body), {
+    expected_revision: '1',
+    monthly_limit_nanos: '2000000000',
+    monthly_timezone: 'Asia/Shanghai',
+  });
+  await client.listWorkspaceSpendingLimits(scope, { timezone: 'Asia/Shanghai' });
+  assert.ok(calls[6].url.endsWith(`/workspaces/${id}/spending-limit?timezone=Asia%2FShanghai`));
+
+  await client.listAdminRequests({ workspace: 'default-workspace-2', outcome: 'direct_success', limit: 25 });
+  assert.ok(calls[7].url.includes('/admin/requests?workspace=default-workspace-2&outcome=direct_success&limit=25'));
+  await client.getAdminRequestEvidence('run-1000');
+  assert.ok(calls[8].url.endsWith('/admin/requests/run-1000'));
+  await client.renameProviderCredentialAlias(id, 'Local Primary');
+  assert.ok(calls[9].url.endsWith(`/admin/providers/connections/${id}`));
+  assert.equal(calls[9].init.method, 'PATCH');
+  assert.deepEqual(JSON.parse(calls[9].init.body), { key_alias: 'Local Primary' });
+  await client.recordProviderSettlement(id, {
+    currency: 'USD',
+    cutoff_ms: 1797379200000,
+    amount_nanos: '500000000',
+    payment_reference: 'WIRE-01',
+    idempotency_key: id,
+  });
+  assert.deepEqual(JSON.parse(calls[10].init.body).amount_nanos, '500000000');
+  await client.qualifyProviderModelProtocols(id, {
+    alias: 'openai/qwen3-local',
+    protocols: ['messages', 'responses'],
+    apply_verified: true,
+    expected_revision: 1,
+    probe_budget_authorized: true,
+    probe_budget_cap_nanos: 2_000_000,
+    idempotency_key: id,
+  });
+  assert.ok(calls[11].url.endsWith(`/admin/providers/connections/${id}/protocols`));
+  assert.equal(calls[11].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[11].init.body), {
+    alias: 'openai/qwen3-local',
+    protocols: ['messages', 'responses'],
+    apply_verified: true,
+    expected_revision: 1,
+    probe_budget_authorized: true,
+    probe_budget_cap_nanos: 2_000_000,
+    idempotency_key: id,
+  });
+  assert.throws(
+    () => client.qualifyProviderModelProtocols(id, { alias: '  ', probe_budget_authorized: true, idempotency_key: id }),
+    /model alias/,
+  );
+  assert.throws(
+    () => client.qualifyProviderModelProtocols(id, { alias: 'openai/qwen3-local', probe_budget_authorized: false, idempotency_key: id }),
+    /probe_budget_authorized/,
+  );
+  assert.throws(
+    () => client.qualifyProviderModelProtocols(id, { alias: 'openai/qwen3-local', probe_budget_authorized: true, idempotency_key: 'not-a-uuid' }),
+    /UUID/,
+  );
+  assert.throws(() => client.rejectRegistration(id, { expected_revision: '1', note: '   ' }), /non-empty rejection reason/);
+});

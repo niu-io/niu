@@ -19,12 +19,56 @@ export type CapabilityGroup = typeof capabilityGroups[number]['id'];
 export type CapabilitySelection = Record<CapabilityGroup, string[]>;
 export const emptyCapabilities = (): CapabilitySelection => ({ input: [], output: [], features: [] });
 
+function nonEmptyStrings(values?: string[] | null): string[] | null {
+  return values && values.length > 0 ? values : null;
+}
+
 export function capabilityValues(model: Model, group: CapabilityGroup): string[] {
-  if (group === 'input') return model.catalog?.input_modalities ?? [];
-  if (group === 'output') return model.generation_capabilities?.video === true && model.generation_capabilities.chat === false ? ['video'] : model.catalog?.output_modalities ?? [];
-  const parameters = model.catalog?.supported_parameters ?? [];
+  if (group === 'input') {
+    return (
+      nonEmptyStrings(model.catalog?.input_modalities) ??
+      nonEmptyStrings(model.capabilities?.input_modalities) ??
+      nonEmptyStrings(model.architecture?.input_modalities) ??
+      []
+    );
+  }
+  if (group === 'output') {
+    const hasNativeGenerateContent =
+      model.capabilities?.generate_content === true ||
+      model.capabilities?.supports_generate_content === true;
+    if (
+      model.generation_capabilities?.video === true &&
+      model.generation_capabilities.chat === false &&
+      !hasNativeGenerateContent
+    ) {
+      return ['video'];
+    }
+    return (
+      nonEmptyStrings(model.catalog?.output_modalities) ??
+      nonEmptyStrings(model.capabilities?.output_modalities) ??
+      nonEmptyStrings(model.architecture?.output_modalities) ??
+      []
+    );
+  }
+  const parameters = [...(model.catalog?.supported_parameters ?? [])];
+  const caps = model.capabilities;
+  if (caps) {
+    if ((caps.tool_calls === true || caps.supports_tool_calls === true) && !parameters.includes('tools')) {
+      parameters.push('tools');
+    }
+    if (
+      (caps.structured_output === true || caps.supports_structured_output === true) &&
+      !parameters.includes('structured_outputs')
+    ) {
+      parameters.push('structured_outputs');
+    }
+    if (caps.reasoning === true && !parameters.includes('reasoning')) {
+      parameters.push('reasoning');
+    }
+  }
   return parameters.some(value => ['reasoning', 'include_reasoning', 'reasoning_effort'].includes(value))
-    ? [...parameters, 'reasoning'] : parameters;
+    ? [...new Set([...parameters, 'reasoning'])]
+    : parameters;
 }
 
 export function matchesCapabilities(model: Model, selected: CapabilitySelection): boolean {

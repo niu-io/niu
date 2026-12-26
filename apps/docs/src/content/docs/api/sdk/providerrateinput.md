@@ -10,6 +10,7 @@ description: "Generated TypeScript declaration for ProviderRateInput"
 ```typescript
 /** Agreed Provider rates in currency nanounits per million tokens. */
 export type ProviderRateInput = {
+    purchase_request_fee_nanos?: string;
     context_tiers?: ContextPriceTier[];
     model_alias: string;
     currency: string;

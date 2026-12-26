@@ -285,8 +285,8 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
     let failover_op = headers["x-niu-operation-id"].to_str().unwrap().to_owned();
     let attempt_id = headers["x-niu-attempt-id"].to_str().unwrap().to_owned();
 
-    // 5. Verify the failing key entered active cooldown (policy_revision = gateway-safe-cooldown-v2)
-    //    and shows cooling_down = true in the connections list.
+    // 5. Verify HTTP 429 isolated only (failing_chat_id, dual/chat) in per-model health
+    //    (rate_limited with active Retry-After) without tripping connection-wide cooldown!
     let (status, _, cooldown) = json_call(
         &app,
         Method::GET,
@@ -300,27 +300,34 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         cooldown["data"]["policy_revision"],
         "gateway-safe-cooldown-v2"
     );
-    assert_eq!(cooldown["data"]["active"], true);
-    assert!(cooldown["data"]["cooldown_until"].is_string());
+    assert_eq!(cooldown["data"]["active"], false);
 
-    let (status, _, list_conns) = json_call(
+    let (status, _, health_list) = json_call(
         &app,
         Method::GET,
-        "/api/v1/admin/providers/connections",
+        &format!("/api/v1/admin/providers/connections/{failing_chat_id}/health"),
         Some(ADMIN),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{list_conns}");
-    let failing_row = list_conns["data"]
+    assert_eq!(status, StatusCode::OK, "{health_list}");
+    let rate_limited_entry = health_list["data"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == failing_chat_id)
-        .unwrap();
-    assert_eq!(failing_row["cooling_down"], true);
+        .find(|row| row["model_alias"] == "dual/chat")
+        .expect("429 must record per-model rate_limited health entry");
+    assert_eq!(rate_limited_entry["status"], "rate_limited");
+    assert_eq!(rate_limited_entry["http_status"], 429);
+    assert_eq!(rate_limited_entry["active_unhealthy"], true);
+    assert!(
+        rate_limited_entry["retry_after_remaining_seconds"]
+            .as_i64()
+            .unwrap_or(0)
+            > 0
+    );
 
-    // 6. Clear cooldown via DELETE and verify immediate recovery.
+    // 6. Manual DELETE /cooldown without execution evidence must be rejected (409).
     let (status, _, cleared) = json_call(
         &app,
         Method::DELETE,
@@ -329,9 +336,8 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{cleared}");
-    assert_eq!(cleared["data"]["active"], false);
-    assert!(cleared["data"]["cooldown_until"].is_null());
+    assert_eq!(status, StatusCode::CONFLICT, "{cleared}");
+    assert_eq!(cleared["error"]["code"], "verification_evidence_required");
 
     // 7. Verify Anthropic native /v1/messages failover across two keys on HTTP 503.
     let (_, _, msg_prov) = json_call(
@@ -1610,8 +1616,10 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
 
     // 6. Active credential cooldown removes models from /v1/models and reports credential_cooling_down.
     sqlx::query(
-        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until) VALUES($1, now() + interval '5 minutes') \
-         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until",
+        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until, tripped_at, recovery_required) \
+         VALUES($1, now() + interval '5 minutes', now() - interval '2 seconds', TRUE) \
+         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until, \
+         tripped_at = EXCLUDED.tripped_at, recovery_required = TRUE",
     )
     .bind(conn_uuid)
     .execute(&pool)
@@ -1657,7 +1665,7 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
         "expected credential_cooling_down issue: {cooling_entry}"
     );
 
-    // Clear cooldown via admin API and verify immediate restoration.
+    // Manual DELETE /cooldown without new execution evidence MUST be rejected (409).
     let (status, _, clear_res) = json_call(
         &app,
         Method::DELETE,
@@ -1666,7 +1674,25 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{clear_res}");
+    assert_eq!(status, StatusCode::CONFLICT, "{clear_res}");
+    assert_eq!(clear_res["error"]["code"], "verification_evidence_required");
+
+    // Recover legitimately via an explicitly budgeted live verification probe.
+    let (status, _, probe_res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/health"),
+        Some(ADMIN),
+        Some(json!({
+            "aliases": ["dropin/reasoning-ok"],
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": Uuid::new_v4()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{probe_res}");
+    assert_eq!(probe_res["data"]["healthy"], 1, "{probe_res}");
 
     // 7. OpenRouter / OpenAI drop-in Chat requests on reasoning-capable & non-reasoning routes.
     seen_chat.lock().unwrap().clear();
@@ -2232,6 +2258,530 @@ async fn image_generation_chat_bridge_direct_openai_and_discovery_suite(pool: Pg
     )
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{direct_denied}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn native_gemini_image_generation_and_isolated_probe_recovery_suite(pool: PgPool) {
+    let seen_gemini = Arc::new(Mutex::new(Vec::<(Option<String>, Value)>::new()));
+    let seen_or = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_gemini_clone = seen_gemini.clone();
+    let seen_or_clone = seen_or.clone();
+
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    let upstream = Router::new()
+        .route(
+            "/v1beta/models/{model_action}",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let log = seen_gemini_clone.clone();
+                async move {
+                    let api_key = headers
+                        .get("x-goog-api-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    log.lock().unwrap().push((api_key, body.clone()));
+                    let modalities = body
+                        .pointer("/generationConfig/responseModalities")
+                        .and_then(Value::as_array);
+                    let text_only = modalities
+                        .is_some_and(|arr| arr.len() == 1 && arr[0].as_str() == Some("TEXT"));
+                    if text_only {
+                        Json(json!({
+                            "modelVersion": "gemini-2.5-flash-image",
+                            "candidates": [{
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{ "text": "OK" }]
+                                },
+                                "finishReason": "STOP"
+                            }],
+                            "usageMetadata": {
+                                "promptTokenCount": 6,
+                                "candidatesTokenCount": 2,
+                                "totalTokenCount": 8
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "modelVersion": "gemini-2.5-flash-image",
+                            "candidates": [{
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [
+                                        { "text": "planning strokes", "thought": true },
+                                        { "text": "Minimalist cobalt square on white" },
+                                        {
+                                            "inlineData": {
+                                                "mimeType": "image/png",
+                                                "data": TINY_PNG_B64
+                                            }
+                                        }
+                                    ]
+                                },
+                                "finishReason": "STOP"
+                            }],
+                            "usageMetadata": {
+                                "promptTokenCount": 14,
+                                "candidatesTokenCount": 1290,
+                                "totalTokenCount": 1304,
+                                "cachedContentTokenCount": 0
+                            }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let log = seen_or_clone.clone();
+                async move {
+                    log.lock().unwrap().push(body.clone());
+                    Json(json!({
+                        "id": "chatcmpl-or-probe-1",
+                        "object": "chat.completion",
+                        "created": 1700000300,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "OK" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 8,
+                            "completion_tokens": 2,
+                            "total_tokens": 10
+                        }
+                    }))
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_addr = listener.local_addr().unwrap();
+    let gemini_base = format!("http://{base_addr}/v1beta");
+    let openrouter_base = format!("http://{base_addr}/v1");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "gemini-image-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency, unlimited_credit) \
+         VALUES($1, $2, 'USD', true) \
+         ON CONFLICT (organization_id, currency) DO UPDATE SET unlimited_credit = true",
+    )
+    .bind(Uuid::new_v4())
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1. Native Gemini image provider + connection + offer + retail price
+    let (_, _, g_supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Native Gemini Image Provider" })),
+    )
+    .await;
+    let g_provider_id = g_supplier["data"]["id"].as_str().unwrap().to_owned();
+    let (_, _, g_conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Gemini Image Key",
+            "adapter": "gemini",
+            "api_base": gemini_base,
+            "api_key": "AIza-test-native-image",
+            "enabled": true,
+            "supplier_id": g_provider_id
+        })),
+    )
+    .await;
+    let g_conn_id: Uuid = g_conn["data"]["id"].as_str().unwrap().parse().unwrap();
+    let g_conn_rev = g_conn["data"]["revision"].as_i64().unwrap();
+
+    let (status, _, res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{g_conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "google/gemini-2.5-flash-image",
+            "upstream_model": "gemini-2.5-flash-image",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "supports_generate_content": true,
+                "supports_generate_content_streaming": true,
+                "catalog": {
+                    "context_length": 32768,
+                    "max_completion_tokens": 32768
+                }
+            }
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{res}"
+    );
+
+    let (status, _, offer) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{g_provider_id}/offers"),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "google/gemini-2.5-flash-image",
+            "currency": "USD",
+            "prompt_rate": "300000000",
+            "completion_rate": "30000000000",
+            "activate": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{offer}"
+    );
+
+    let (status, _, retail) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "google/gemini-2.5-flash-image",
+            "currency": "USD",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "400000000",
+                "completion_rate": "35000000000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "request_fee_nanos": "0",
+                "minimum_charge_nanos": "0",
+                "context_tiers": []
+            },
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "USD retail price for native Gemini image model"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{retail}"
+    );
+
+    // 2. Verify /v1/models and /catalog/v1/models advertise image_generation: true
+    let (status, _, models) = json_call(
+        &app,
+        Method::GET,
+        "/v1/models",
+        Some(&workspace_key.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let m = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "google/gemini-2.5-flash-image")
+        .expect("native Gemini image model listed in /v1/models");
+    assert_eq!(m["capabilities"]["image_generation"], true);
+    assert_eq!(m["capabilities"]["generate_content"], true);
+
+    let (status, _, catalog) = json_call(&app, Method::GET, "/catalog/v1/models", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let cm = catalog["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "google/gemini-2.5-flash-image")
+        .expect("native Gemini image model listed in /catalog/v1/models");
+    assert_eq!(cm["capabilities"]["image_generation"], true);
+
+    // 3. POST /v1/images/generations bridges onto native Gemini :generateContent
+    let (status, headers, generated) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "google/gemini-2.5-flash-image",
+            "prompt": "A minimalist cobalt square on a white background",
+            "size": "1792x1024",
+            "n": 1
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "native Gemini image generation failed: {generated}"
+    );
+    assert!(headers.get("x-niu-attempt-id").is_some());
+    assert_eq!(generated["model"], "google/gemini-2.5-flash-image");
+    assert_eq!(generated["data"][0]["b64_json"], TINY_PNG_B64);
+    assert_eq!(
+        generated["data"][0]["revised_prompt"],
+        "Minimalist cobalt square on white"
+    );
+    assert_eq!(generated["usage"]["input_tokens"], 14);
+    assert_eq!(generated["usage"]["output_tokens"], 1290);
+    {
+        let calls = seen_gemini.lock().unwrap();
+        let (key_hdr, payload) = calls.last().unwrap();
+        assert_eq!(key_hdr.as_deref(), Some("AIza-test-native-image"));
+        assert_eq!(
+            payload.pointer("/generationConfig/responseModalities"),
+            Some(&json!(["IMAGE", "TEXT"]))
+        );
+        assert_eq!(
+            payload.pointer("/generationConfig/imageConfig"),
+            Some(&json!({ "aspectRatio": "16:9", "imageSize": "2K" }))
+        );
+    }
+
+    // 4. Isolate the native Gemini image route -> 503 on traffic -> recover via bounded text-only /health probe
+    state
+        .store
+        .record_vendor_model_unhealthy_for_revision(
+            g_conn_id,
+            Some(g_conn_rev),
+            "google/gemini-2.5-flash-image",
+            "refused",
+            Some(403),
+            30,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (status, _, blocked) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "google/gemini-2.5-flash-image",
+            "prompt": "Blocked while isolated"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{blocked}");
+
+    seen_gemini.lock().unwrap().clear();
+    let (status, _, probe) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{g_conn_id}/health"),
+        Some(ADMIN),
+        Some(json!({
+            "aliases": ["google/gemini-2.5-flash-image"],
+            "limit": 1,
+            "expected_revision": g_conn_rev,
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 50_000_000,
+            "probe_budget_currency": "USD",
+            "idempotency_key": Uuid::new_v4()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "health probe failed: {probe}");
+    assert_eq!(probe["data"]["healthy"], 1, "{probe}");
+    assert_eq!(probe["data"]["results"][0]["status"], "healthy", "{probe}");
+    {
+        let calls = seen_gemini.lock().unwrap();
+        let (_, payload) = calls
+            .last()
+            .expect("expected bounded Gemini recovery probe");
+        assert_eq!(
+            payload.pointer("/generationConfig/responseModalities"),
+            Some(&json!(["TEXT"]))
+        );
+        assert_eq!(
+            payload.pointer("/generationConfig/maxOutputTokens"),
+            Some(&json!(16))
+        );
+    }
+
+    // After recovery, live image generation succeeds again
+    let (status, _, recovered_gen) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "google/gemini-2.5-flash-image",
+            "prompt": "Recovered image generation"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered_gen}");
+
+    // 5. OpenRouter chat-image isolated route also recovers via bounded text-only modalities: ["text"] probe
+    let (_, _, or_supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "OpenRouter Image Recovery Provider" })),
+    )
+    .await;
+    let or_provider_id = or_supplier["data"]["id"].as_str().unwrap().to_owned();
+    let (_, _, or_conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "OpenRouter Image Key",
+            "adapter": "openrouter",
+            "api_base": openrouter_base,
+            "api_key": "sk-or-test-image",
+            "enabled": true,
+            "supplier_id": or_provider_id
+        })),
+    )
+    .await;
+    let or_conn_id: Uuid = or_conn["data"]["id"].as_str().unwrap().parse().unwrap();
+    let or_conn_rev = or_conn["data"]["revision"].as_i64().unwrap();
+
+    let (status, _, res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{or_conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "or/gemini-2.5-flash-image",
+            "upstream_model": "google/gemini-2.5-flash-image",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "catalog": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text", "image"]
+                }
+            }
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{res}"
+    );
+
+    let (status, _, offer) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{or_provider_id}/offers"),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "or/gemini-2.5-flash-image",
+            "currency": "USD",
+            "prompt_rate": "300000000",
+            "completion_rate": "2500000000",
+            "activate": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{offer}"
+    );
+
+    state
+        .store
+        .record_vendor_model_unhealthy_for_revision(
+            or_conn_id,
+            Some(or_conn_rev),
+            "or/gemini-2.5-flash-image",
+            "refused",
+            Some(403),
+            30,
+            None,
+        )
+        .await
+        .unwrap();
+
+    seen_or.lock().unwrap().clear();
+    let (status, _, or_probe) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{or_conn_id}/health"),
+        Some(ADMIN),
+        Some(json!({
+            "aliases": ["or/gemini-2.5-flash-image"],
+            "limit": 1,
+            "expected_revision": or_conn_rev,
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 50_000_000,
+            "probe_budget_currency": "USD",
+            "idempotency_key": Uuid::new_v4()
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "OpenRouter health probe failed: {or_probe}"
+    );
+    assert_eq!(or_probe["data"]["healthy"], 1, "{or_probe}");
+    assert_eq!(
+        or_probe["data"]["results"][0]["status"], "healthy",
+        "{or_probe}"
+    );
+    {
+        let calls = seen_or.lock().unwrap();
+        let payload = calls
+            .last()
+            .expect("expected bounded OpenRouter recovery probe");
+        assert_eq!(payload["modalities"], json!(["text"]));
+        assert_eq!(payload["max_tokens"], json!(16));
+    }
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

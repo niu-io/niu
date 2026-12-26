@@ -1,7 +1,7 @@
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState } from 'react';
-import { IconChevronDown } from '@tabler/icons-react';
+import { IconChevronDown, IconLoader2 } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -283,7 +283,7 @@ export default function KeySettingsEditor({ token, projectKey, models, canWrite,
         <Label htmlFor="key-edit-guardrail">{uiT("Key policy")}</Label>
         <DropdownMenu><DropdownMenuTrigger asChild><Button id="key-edit-guardrail" type="button" variant="outline" className="justify-between" disabled={saving || conflict || guardrailLoading || !guardrailLoaded} aria-label={uiT("Key Guardrails")}>{guardrailLoaded ? guardrailLabel : uiT("Loading saved versions…")}<IconChevronDown size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="max-h-72 max-w-[calc(100vw-2rem)] overflow-y-auto"><DropdownMenuRadioGroup value={choice} onValueChange={setChoice}><DropdownMenuRadioItem value="follow">{uiT("Follow workspace policy")}</DropdownMenuRadioItem>{versions.map(version => <DropdownMenuRadioItem key={version.revision} value={String(version.revision)}>{version.policy_name}{" "}{uiT("· Version")}{" "}{version.revision}{version.active ? " " + uiT("(workspace current)") : ''}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu>
       </div>
-      {guardrailLoading && <p role="status" className="text-sm text-muted-foreground">{uiT("Loading saved versions…")}</p>}
+      {guardrailLoading && <div role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground"><IconLoader2 size={14} className="animate-spin" aria-hidden="true" /><span>{uiT("Loading saved versions…")}</span></div>}
       {guardrailError && <div className="grid justify-items-start gap-2"><p role="alert" className="text-sm text-destructive">{guardrailError}</p><Button type="button" variant="outline" onClick={() => setGuardrailReload(value => value + 1)}>{uiT("Retry")}</Button></div>}
       {choice === 'follow' && <p className="text-sm text-muted-foreground">{workspaceVersion ? uiT("This key uses the workspace's active policy. Later workspace edits apply without re-pinning the key.") : uiT("No workspace policy is active yet. The key will use the first active policy when one is saved.")}</p>}
       {choice !== 'follow' && <p className="text-sm text-muted-foreground">{uiT("Pinned versions add fixed restrictions. Later workspace edits do not update this pin.")}</p>}

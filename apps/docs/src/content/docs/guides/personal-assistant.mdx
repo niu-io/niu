@@ -7,7 +7,7 @@ description: Give your coding agent one setup prompt, authorize access in Niu an
 
 Tell Claude Code, Codex or DeepSeek Harness what you want to accomplish. Niu gives your agent model information, authorized management and execution evidence. You set the goal and spending authority, sign in when needed, and review the results.
 
-This guide accompanies **Niu 0.3**. The agent must check [installation availability](/docs/install.md) before setup; self-hosted or older deployments may not enable every 0.3 package or authorization endpoint yet.
+This guide accompanies **Niu 0.4**. The agent must check [installation availability](/docs/install.md) before setup; self-hosted or older deployments may not enable every 0.4 package or authorization endpoint yet.
 
 ## Connect your agent
 
@@ -19,12 +19,12 @@ Do not carry passwords, session cookies, API keys or tool output through the con
 
 ## Start from a runnable example
 
-The 0.3 source includes `examples/personal-assistant`: a WebApp that turns meeting notes into an action plan and an editable follow-up draft. It saves results on its backend so you can reopen them. Nothing is sent on your behalf.
+The 0.4 source includes `examples/personal-assistant`: a WebApp that turns meeting notes into an action plan and an editable follow-up draft. It saves results on its backend so you can reopen them. Nothing is sent on your behalf.
 
 Give your agent this task after connecting:
 
 ```text
-Run the personal-assistant source example from the Niu 0.3 checkout.
+Run the personal-assistant source example from the Niu 0.4 checkout.
 Read its README, install dependencies and start the app. Give me its URL.
 Use the included sample notes and acceptance reference to demonstrate it.
 Before paid testing, agree with me on candidate models, acceptance criteria,
@@ -80,24 +80,24 @@ Your agent can consult the [capability map](/docs/agents.md), [routing workflow]
 
 告诉 Claude Code、Codex 或 DeepSeek Harness 你想要完成什么。Niu 为你的 Agent 提供模型能力与价格信息、受控的管理权限以及真实的请求诊断证据；你负责设定目标与预算权限、在浏览器中完成登录授权，并审阅最终结果。
 
-本指南对应 **Niu 0.3**。Agent 在配置前必须先检查[接入可用性说明](/docs/install.md)；自托管或较早部署版本可能尚未启用全部 0.3 接入包或授权端点。
+本指南对应 **Niu 0.4**。Agent 在配置前必须先检查[接入可用性说明](/docs/install.md)；自托管或较早部署版本可能尚未启用全部 0.4 接入包或授权端点。
 
 ## 连接你的 Agent
 
 打开当前部署的[文档首页](/docs/)，复制其中的接入提示词并粘贴给你的 coding agent。提示词中包含当前部署地址，便于 Agent 在浏览器授权过程中核验目标来源。
 
-Agent 会识别当前宿主环境、安装对应的接入包并打开 Niu 的浏览器核验页面。登录账号并核对显示的验证码，选择你的工作空间并审阅申请的管理权限范围与有效期（模型调用权限默认关闭）。Agent 会私密接收受限凭证，并自行核验当前授权范围与可用模型。仅完成软件包安装或浏览器登录本身并不代表连接已就绪。
+Agent 会识别当前宿主环境、安装对应的接入包并打开 Niu 的浏览器核验页面。登录账号并核对显示的验证码，选择你的工作空间并审阅申请的管理权限范围与有效期（模型调用权限默认开启）。Agent 会私密接收受限凭证，并自行核验当前授权范围与可用模型。仅完成软件包安装或浏览器登录本身并不代表连接已就绪。
 
 请勿在对话中手动粘贴密码、会话 Cookie、API 密钥或原始工具输出。若当前部署尚未支持该流程，Agent 应明确说明缺失的前置条件。使用工作空间 API 密钥的手动配置方式仍保留在[可选手动参考](/docs/guides/mcp/)中。
 
 ## 从可运行示例开始
 
-0.3 源码包含 `examples/personal-assistant`：一个将会议纪要转化为行动计划与可编辑跟进草稿的 WebApp。它会将结果持久化保存在后端，方便你随时重新打开；未经你确认，应用不会代你对外发送任何内容。
+0.4 源码包含 `examples/personal-assistant`：一个将会议纪要转化为行动计划与可编辑跟进草稿的 WebApp。它会将结果持久化保存在后端，方便你随时重新打开；未经你确认，应用不会代你对外发送任何内容。
 
 连接完成后，可以将以下任务交给你的 Agent：
 
 ```text
-Run the personal-assistant source example from the Niu 0.3 checkout.
+Run the personal-assistant source example from the Niu 0.4 checkout.
 Read its README, install dependencies and start the app. Give me its URL.
 Use the included sample notes and acceptance reference to demonstrate it.
 Before paid testing, agree with me on candidate models, acceptance criteria,

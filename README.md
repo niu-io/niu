@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/niu-io/niu?label=release)](https://github.com/niu-io/niu/releases)
 [![Qualification CI](https://github.com/niu-io/niu/actions/workflows/ci.yml/badge.svg)](https://github.com/niu-io/niu/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSING.md)
 [![Documentation](https://img.shields.io/badge/docs-niu.io%2Fdocs-0f172a)](https://niu.io/docs/)
 
 **Niu** (牛元) — **The Model Platform for Agents**.
@@ -50,10 +50,10 @@ Release acceptance is maintained in the [release checklist](docs/release-checkli
 
 ### 1. Self-Hosted Installation (Docker Compose)
 
-The installer generates `.env` secrets (`NIU_ADMIN_TOKENS`, `NIU_VENDOR_ENCRYPTION_KEY`, and PostgreSQL credentials), pulls the checksum-verified versioned image (`ghcr.io/niu-io/niu:v0.4.13`), starts PostgreSQL and the gateway, and verifies `/readyz`:
+The installer generates `.env` secrets (`NIU_ADMIN_TOKENS`, `NIU_VENDOR_ENCRYPTION_KEY`, and PostgreSQL credentials), pulls the checksum-verified versioned image (`ghcr.io/niu-io/niu:v0.4.14`), starts PostgreSQL and the gateway, and verifies `/readyz`:
 
 ```sh
-./scripts/install.sh install --version v0.4.13 --dir /opt/niu
+./scripts/install.sh install --version v0.4.14 --dir /opt/niu
 ```
 
 For the 0.3 source line, deployment policy is selected with `NIU_OPERATING_MODE`: omitted or `internal` starts Internal use; only explicit `resale` enables commercial operation. There is no dashboard switch. New Internal use installations start with an empty model list: sign in as installation administrator, choose a preset Provider and enter its key to import models. No customer pricing, currency setup or simulated recharge is required. End-user BYOK is a separate future capability. Hosted Niu Cloud explicitly uses `resale`.
@@ -110,7 +110,7 @@ curl http://localhost:2555/v1/chat/completions \
 
 ```sh
 # Upgrade an existing installation to a pinned release
-./scripts/install.sh upgrade --version v0.4.13 --dir /opt/niu
+./scripts/install.sh upgrade --version v0.4.14 --dir /opt/niu
 
 # Roll back to the previous image version or inspect deployment health
 ./scripts/install.sh rollback --dir /opt/niu
@@ -195,6 +195,6 @@ Release versions are synchronized across [`VERSION`](VERSION), [`Cargo.toml`](Ca
 
 ## License
 
-Niu is released under the [MIT License](LICENSE). Selectively reused third-party modules retain their original copyright, license, pinned commit, and SHA-256 checksums in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and [`vendor/litellm-rust/SOURCE-MANIFEST.json`](vendor/litellm-rust/SOURCE-MANIFEST.json).
+Niu is released under a dual-licensing model: [AGPL-3.0-only](LICENSE) for the public distribution and a **Niu Commercial License** for deployments requiring different terms. See [`LICENSING.md`](LICENSING.md) for the terms, prior-release coverage, and contribution terms. Selectively reused third-party modules retain their original copyright, license, pinned commit, and SHA-256 checksums in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and [`vendor/litellm-rust/SOURCE-MANIFEST.json`](vendor/litellm-rust/SOURCE-MANIFEST.json).
 
 Release operators and contributors must follow [Releasing Niu](RELEASING.md), including staging isolation, continuous availability and compatible rollback.

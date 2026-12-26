@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 export type Locale = 'en' | 'zh-CN';
 
 const STORAGE_KEY = 'niu-dashboard-locale';
+const EMPTY_MESSAGES: Readonly<Record<string, string>> = Object.freeze({});
 
 export function normalizeLocale(value: unknown): Locale | null {
   if (typeof value !== 'string') return null;
@@ -81,7 +82,7 @@ export function formatLocalizedMessage(pattern: string, values: readonly unknown
   return message.replace(/\{(\d+)\}/g, (placeholder, index: string) => Number(index) < values.length ? String(values[Number(index)] ?? '') : placeholder);
 }
 
-export function useLocale(messages: Readonly<Record<string, string>> = {}) {
+export function useLocale(messages: Readonly<Record<string, string>> = EMPTY_MESSAGES) {
   // Read saved localStorage locale synchronously when present so SPA routes do not flash English.
   // When no saved preference exists, start with 'en' to match public SSR output and sync in useEffect.
   const [locale, setLocaleState] = useState<Locale>(() => {
@@ -102,14 +103,30 @@ export function useLocale(messages: Readonly<Record<string, string>> = {}) {
     return subscribeLocale(sync);
   }, []);
   const isZh = locale === 'zh-CN';
-  return {
-    locale,
-    isZh,
-    format: (pattern: string, values: readonly unknown[]) => formatLocalizedMessage(pattern, values, locale, messages),
-    setLocale: (next: Locale) => {
-      setLocaleState(next);
-      saveLocale(next);
-    },
-    t: <T,>(enText: T, zhText?: T): T => (isZh ? (zhText ?? (typeof enText === 'string' ? messages[enText] as T : undefined) ?? enText) : enText),
-  };
+  const format = useCallback(
+    (pattern: string, values: readonly unknown[]) =>
+      formatLocalizedMessage(pattern, values, locale, messages),
+    [locale, messages],
+  );
+  const setLocale = useCallback((next: Locale) => {
+    setLocaleState(next);
+    saveLocale(next);
+  }, []);
+  const t = useCallback(
+    <T,>(enText: T, zhText?: T): T =>
+      isZh
+        ? (zhText ?? (typeof enText === 'string' ? (messages[enText] as T) : undefined) ?? enText)
+        : enText,
+    [isZh, messages],
+  );
+  return useMemo(
+    () => ({
+      locale,
+      isZh,
+      format,
+      setLocale,
+      t,
+    }),
+    [locale, isZh, format, setLocale, t],
+  );
 }

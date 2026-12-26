@@ -208,7 +208,9 @@ export function AdminProviderTabs({
   }, [location.pathname, gatewayStatus]);
 
   const rawSection = location.pathname.split('/')[4] || 'config';
-  const activeTab = rawSection === 'usage' || rawSection === 'settlements' ? 'usage' : 'config';
+  const activeTab = rawSection==='usage'||rawSection==='settlements' ? 'usage'
+    : rawSection==='settings' ? 'settings'
+    : rawSection==='keys'||new URLSearchParams(location.search).get('manage')==='keys' ? 'keys' : 'config';
 
   return (
     <Tabs
@@ -225,8 +227,10 @@ export function AdminProviderTabs({
       <div ref={supplierTabsRef} className="max-w-full overflow-x-auto overflow-y-hidden">
         <TabsList variant="line" aria-label={t('Provider sections', '供应商详情分区')}>
           {[
-            ['config', t('Configuration', '配置')],
-            ['usage', t('Analytics', '统计')],
+            ['config', t('Models and costs', '模型与成本')],
+            ['keys', t('API keys & health', '密钥与健康')],
+            ['usage', t('Usage & settlements', '用量与结算')],
+            ['settings', t('Settings', '设置')],
           ].map(([value, label]) => {
             const tabPath = `/admin/providers/${encodeURIComponent(adminSupplierId)}${
               value === 'config' ? '' : '/' + value

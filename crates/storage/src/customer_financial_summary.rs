@@ -45,8 +45,8 @@ impl Store {
             _ => return Err(StoreError::InvalidPrice),
         };
         // Provenance helpers used by insert triggers are VOLATILE. Keep their
-        // reads and the posting aggregates on the same bounded snapshot.
-        let mut tx = self.begin_bounded_financial_snapshot().await?;
+        // reads and the posting aggregates on the same bounded report snapshot.
+        let mut tx = self.begin_bounded_report_snapshot().await?;
         let (known, summary): (bool, Value) =
             sqlx::query_as(include_str!("customer_financial_summary.sql"))
                 .bind(currency)

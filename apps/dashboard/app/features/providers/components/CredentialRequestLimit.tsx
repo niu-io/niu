@@ -1,6 +1,7 @@
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState } from 'react';
+import { IconLoader2 } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -64,28 +65,34 @@ export default function CredentialRequestLimit({ token, vendorId, withinDialog =
       </div>
       {parsed === undefined && <p role="alert" className="text-sm text-destructive">{uiT("Enter a whole number from 0 to 1,000,000, or leave blank.")}</p>}
       {editError && <p role="alert" className="text-sm text-destructive">{uiT(editError)}</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
-        {conflict || error ? <Button type="button" disabled={loading} onClick={() => setReload(value => value + 1)}>{uiT("Reload limit")}</Button> : <Button type="submit" disabled={!changed || saving || loading}>{uiT("Save limit")}</Button>}
-      </DialogFooter>
+      {error && !withinDialog && <p role="alert" className="text-sm text-destructive">{uiT(error)}</p>}
+      {withinDialog ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
+          {conflict || error ? <Button type="button" disabled={loading} onClick={() => setReload(value => value + 1)}>{uiT("Reload limit")}</Button> : <Button type="submit" disabled={!changed || saving || loading}>{uiT("Save limit")}</Button>}
+        </div>
+      ) : (
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
+          {conflict || error ? <Button type="button" disabled={loading} onClick={() => setReload(value => value + 1)}>{uiT("Reload limit")}</Button> : <Button type="submit" disabled={!changed || saving || loading}>{uiT("Save limit")}</Button>}
+        </DialogFooter>
+      )}
     </form>
   );
-  return <div className="rounded-xl bg-muted/55 p-3.5">
-    <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-medium">{uiT("Requests per minute")}</h3><p className="mt-1 text-sm text-muted-foreground">{loading ? uiT("Loading…") : error || !policy ? uiT("Unavailable") : policy.requests_per_minute === null ? uiT("Unlimited") : policy.requests_per_minute === 0 ? uiT("0 · New requests blocked") : policy.requests_per_minute.toLocaleString(readUILocale())}</p></div><div className="flex flex-wrap items-center gap-1">{withinDialog ? <KeyPolicyHistory withinDialog triggerOnly inlineOpen={historyOpen} onInlineOpenChange={setHistoryOpen} token={token} endpoint={endpoint} label={uiT("Requests per minute")} field="requests_per_minute" /> : <KeyPolicyHistory token={token} endpoint={endpoint} label={uiT("Requests per minute")} field="requests_per_minute" />}{policy && !loading && !error && !open && <Button size="sm" variant="outline" onClick={() => {setDraft(policy.requests_per_minute === null ? '' : String(policy.requests_per_minute));if (!conflict) setEditError('');setOpen(true);}}>{uiT("Edit limit")}</Button>}{error && <Button size="sm" variant="outline" onClick={() => setReload(value => value + 1)}>{uiT("Retry limit")}</Button>}</div></div>
+  return <div className="pt-1">
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-medium">{uiT("Requests per minute")}</h3>{loading ? <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" role="status"><IconLoader2 size={13} className="animate-spin" aria-hidden="true" /><span>{uiT("Checking limit…", "正在读取限额…")}</span></div> : <p className="mt-1 text-sm text-muted-foreground">{error || !policy ? uiT("Unavailable") : policy.requests_per_minute === null ? uiT("Unlimited") : policy.requests_per_minute === 0 ? uiT("0 · New requests blocked") : policy.requests_per_minute.toLocaleString(readUILocale())}</p>}</div><div className="flex flex-wrap items-center gap-1">{withinDialog ? <KeyPolicyHistory withinDialog triggerOnly inlineOpen={historyOpen} onInlineOpenChange={setHistoryOpen} token={token} endpoint={endpoint} label={uiT("Requests per minute")} field="requests_per_minute" /> : <KeyPolicyHistory token={token} endpoint={endpoint} label={uiT("Requests per minute")} field="requests_per_minute" />}{policy && !loading && !error && !open && <Button size="sm" variant="outline" onClick={() => {setDraft(policy.requests_per_minute === null ? '' : String(policy.requests_per_minute));if (!conflict) setEditError('');setOpen(true);}}>{uiT("Edit limit")}</Button>}{error && <Button size="sm" variant="outline" onClick={() => setReload(value => value + 1)}>{uiT("Retry limit")}</Button>}</div></div>
     {withinDialog && (
       <KeyPolicyHistory withinDialog contentOnly inlineOpen={historyOpen} onInlineOpenChange={setHistoryOpen} token={token} endpoint={endpoint} label={uiT("Requests per minute")} field="requests_per_minute" />
     )}
     {error && <p role="alert" className="mt-2 text-sm text-destructive">{uiT(error)}</p>}
     {withinDialog ? (
       open && (
-        <div className="mt-4 space-y-3 border-t pt-4">
-          <p className="text-xs text-muted-foreground">{uiT("Counts dispatched requests through this Provider API key across workspaces in a rolling 60-second window, including failed requests.")}</p>
+        <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
           {editorForm}
         </div>
       )
     ) : (
-      <Dialog open={open} onOpenChange={next => {if (!saving) setOpen(next);}}><DialogContent><DialogHeader><DialogTitle>{uiT("Requests per minute")}</DialogTitle><DialogDescription>{uiT("Counts dispatched requests through this Provider API key across workspaces in a rolling 60-second window, including failed requests.")}</DialogDescription></DialogHeader>{editorForm}</DialogContent></Dialog>
+      <Dialog open={open} onOpenChange={next => {if (!saving) setOpen(next);}}><DialogContent><DialogHeader><DialogTitle>{uiT("Requests per minute")}</DialogTitle><DialogDescription>{uiT("Shared across all workspaces.", "跨所有工作空间共享。")}</DialogDescription></DialogHeader>{editorForm}</DialogContent></Dialog>
     )}
   </div>;
 }

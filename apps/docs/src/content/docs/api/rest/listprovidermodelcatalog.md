@@ -78,6 +78,158 @@ Content type: `application/json`.
           "catalog"
         ],
         "properties": {
+          "public_text_price": {
+            "type": "object",
+            "description": "Published synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
+            "required": [
+              "source",
+              "currency",
+              "bands",
+              "write_ceiling"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "format": "uri"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "effective_until_epoch": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Exclusive end of this price in Unix seconds, if scheduled."
+              },
+              "write_ceiling": {
+                "type": "boolean"
+              },
+              "bands": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "minimum_input_tokens",
+                    "prompt_rate",
+                    "completion_rate"
+                  ],
+                  "properties": {
+                    "cached_prompt_rate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "cache_write_prompt_rate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "reasoning_completion_rate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "minimum_input_tokens": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "prompt_rate": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "completion_rate": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "openrouter_text_price": {
+            "type": "object",
+            "description": "Published synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
+            "required": [
+              "source",
+              "currency",
+              "bands",
+              "write_ceiling"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "format": "uri"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "effective_until_epoch": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Exclusive end of this price in Unix seconds, if scheduled."
+              },
+              "write_ceiling": {
+                "type": "boolean"
+              },
+              "bands": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "minimum_input_tokens",
+                    "prompt_rate",
+                    "completion_rate"
+                  ],
+                  "properties": {
+                    "cached_prompt_rate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "cache_write_prompt_rate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "reasoning_completion_rate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "minimum_input_tokens": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "prompt_rate": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "completion_rate": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "catalog": {
             "type": "object",
             "additionalProperties": false,
@@ -89,6 +241,11 @@ Content type: `application/json`.
                   "null"
                 ],
                 "maxLength": 300
+              },
+              "name_pinned": {
+                "type": "boolean",
+                "readOnly": true,
+                "description": "On administrator mappings, an edited name is retained across upstream catalog syncs. Clear the name to follow the upstream name again. The server derives this flag."
               },
               "description": {
                 "type": [

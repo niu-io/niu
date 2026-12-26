@@ -1,5 +1,5 @@
 /* Developer payment mode must not imply that inference is free. */
-.mock-payment-warning { width: auto; margin: 16px clamp(16px, 3cqw, 32px) 0; border: 0; background: color-mix(in srgb, var(--warning) 9%, var(--card)); color: var(--foreground); }
+.mock-payment-warning { width: auto; margin: 16px var(--page-gutter) 0; padding-block: 0.45rem; border: 0; background: color-mix(in srgb, var(--warning) 9%, var(--card)); color: var(--foreground); }
 [data-slot="card-content"] .mock-payment-warning, [data-slot="dialog-content"] .mock-payment-warning { margin: 0; }
 .mock-payment-warning [data-slot="alert-description"] { color: var(--foreground); }
 
@@ -9,10 +9,11 @@
 .lifecycle-badge[data-tone="active"] { border-color: transparent; color: var(--success); background: color-mix(in srgb, var(--success) 10%, transparent); }
 .lifecycle-badge[data-tone="active"] .status-dot { background: var(--success); }
 
-/* Workspace billing: group spending and limits as quiet solid-tone sections. */
-.billing-content .billing-balance-content { gap: 16px; }
-.billing-content .billing-balance-content > section { margin-top: 0; padding: 20px 22px; border-radius: var(--radius-panel); background: var(--card); }
-.billing-content .billing-balance-content > section:has(> .billing-empty) { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding-inline: 0; }
+/* Workspace billing: group spending and limits as quiet hairline-separated sections on the main sheet. */
+.billing-content .billing-balance-content { gap: 0; }
+.billing-content .billing-balance-content > section { margin-top: 0; padding: 20px 0; border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent); border-radius: 0; background: transparent; }
+.billing-content .billing-balance-content > section:first-child { border-top: 0; padding-top: 4px; }
+.billing-content .billing-balance-content > section:has(> .billing-empty) { background: transparent; border-radius: 0; box-shadow: none; padding-inline: 0; }
 .billing-content .billing-balance-content > section h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .billing-content .billing-balance-content > section p { font-size: 14px; }
 .billing-content .billing-spending { margin-top: 14px; font-size: 28px; letter-spacing: -.03em; }
@@ -37,7 +38,6 @@
   .dashboard-login-topbar { gap: 4px; flex-wrap: wrap; }
   .dashboard-login-nav { flex-wrap: wrap; }
   .dashboard-login-nav [data-slot="button"] { padding-inline: 5px; }}
-.provider-empty-state { flex: 1; }
 
 .operator-detail:has(> .operator-detail-empty) { display: flex; flex-direction: column; }
 
@@ -50,8 +50,6 @@
 
 .operator-activity-empty { padding-block: 12px; }
 
-/* The staging payment notice stays one line. The longer explanation opens on demand. */
-.mock-payment-warning { padding-block: 0.45rem; }
-.mock-payment-warning [data-slot="alert-title"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+/* Keep payment warnings legible and wrapping cleanly on narrow screens. */
+.mock-payment-warning [data-slot="alert-title"] { font-size: 13px; font-weight: 600; line-height: 1.4; }
 .billing-topups .mock-payment-warning { margin-inline: 0; }
-:is(.billing-topups, .billing-topup-dialog) .mock-payment-warning [data-slot="alert-title"] { white-space: normal; }

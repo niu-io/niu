@@ -1,18 +1,20 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { IconChevronDown, IconLanguage } from '@tabler/icons-react';
 import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronsUpDown,
-  ExternalLink,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  UserRoundCog,
-} from 'lucide-react';
+  IconAlertTriangle as AlertTriangle,
+  IconCheck as Check,
+  IconChevronDown,
+  IconSelector as ChevronsUpDown,
+  IconExternalLink as ExternalLink,
+  IconLanguage,
+  IconLoader2,
+  IconRefresh as RefreshCw,
+  IconShieldCheck as ShieldCheck,
+  IconSparkles as Sparkles,
+  IconUserCog as UserRoundCog,
+  IconX,
+} from '@tabler/icons-react';
 import { canManagePlatform, useDashboardContext } from '@/shell/dashboard-context';
 import { organizationDisplayName, resolveWorkspacePathSegment, workspacePathSegment } from '@/shell/workspace-route';
 import { authJourneyHref } from '@/shell/login-return';
@@ -43,7 +45,7 @@ import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import { catalogTitle } from '@/lib/providers';
 import { money } from '@/lib/money';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { request } from '@/lib/api-client';
+import { cachedGet, request } from '@/lib/api-client';
 
 type Grant = { client_name: string; state: string; capabilities?: string[]; task?: string | null };
 type ModelScopeMode = 'all' | 'specific';
@@ -92,7 +94,7 @@ type OrgBalanceAccount = {
 };
 
 type OrgBalanceSummary =
-  | { status: 'ready'; label: string; funded: boolean }
+  | { status: 'ready'; kind: 'unfunded' | 'unlimited' | 'amount'; amount?: string; currency?: string; funded: boolean }
   | { status: 'unavailable' };
 
 type BlockerAction = {
@@ -115,7 +117,7 @@ export default function ConnectAgent() {
   const context = useDashboardContext();
   const { settings, logo } = useBranding();
   const { currency: platformCurrency } = usePlatformCurrency();
-  const { locale, setLocale, t, isZh } = useLocale();
+  const { locale, setLocale, t } = useLocale();
   const location = useLocation();
   const navigate = useNavigate();
   const [query, setQuery] = useSearchParams();
@@ -150,7 +152,9 @@ export default function ConnectAgent() {
   const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
+  const grantRequestRef = useRef<AbortController | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const validCode = /^[0-9A-F]{12}$/.test(code);
   const capabilityLabels: Record<string, string> = {
@@ -160,6 +164,7 @@ export default function ConnectAgent() {
     'events:write': t('Create and change workspace event subscriptions', '创建和修改工作空间事件订阅'),
     'evaluations:read': t('Read workspace evaluation evidence', '读取工作空间评估证据'),
     'evaluations:write': t('Record workspace evaluation evidence', '记录工作空间评估证据'),
+    'activity:read': t('Read workspace request activity and charges', '读取工作空间请求活动与费用'),
   };
   const unsupported = Boolean(grant?.capabilities?.some(capability => !capabilityLabels[capability]));
   const protocolLabels: Record<string, string> = {
@@ -206,8 +211,10 @@ export default function ConnectAgent() {
   const configureModelsHref = isPlatformAdmin ? '/admin/providers' : workspaceModelsHref;
 
   // Load authorization request metadata.
-  useEffect(() => {
+  const loadGrant = useCallback(() => {
+    grantRequestRef.current?.abort();
     const controller = new AbortController();
+    grantRequestRef.current = controller;
     setGrant(null);
     setError('');
     setLoading(true);
@@ -225,7 +232,7 @@ export default function ConnectAgent() {
       return;
     }
     if (!validCode) {
-      setError(t('Enter the 12-character verification code supplied by your agent.', '请输入 Agent 提供的 12 位验证码。'));
+      setError(tRef.current('Enter the 12-character verification code supplied by your agent.', '请输入 Agent 提供的 12 位验证码。'));
       setLoading(false);
       return;
     }
@@ -237,10 +244,10 @@ export default function ConnectAgent() {
         if (!response.ok) {
           throw new RequestLoadError(
             response.status === 401
-              ? t('Sign in again to review this connection.', '请重新登录以审核连接。')
+              ? tRef.current('Sign in again to review this connection.', '请重新登录以审核连接。')
               : response.status === 404
-                ? t('This request is unavailable or expired. Ask your agent to start again.', '请求不可用或已过期，请让 Agent 重新发起。')
-                : t('Could not load the request. Try again.', '无法加载请求，请重试。'),
+                ? tRef.current('This request is unavailable or expired. Ask your agent to start again.', '请求不可用或已过期，请让 Agent 重新发起。')
+                : tRef.current('Could not load the request. Try again.', '无法加载请求，请重试。'),
           );
         }
         return response.json();
@@ -253,14 +260,18 @@ export default function ConnectAgent() {
       })
       .catch(cause => {
         if (!controller.signal.aborted) {
-          setError(cause instanceof RequestLoadError ? cause.message : t('Could not load the request. Try again.', '无法加载请求，请重试。'));
+          setError(cause instanceof RequestLoadError ? cause.message : tRef.current('Could not load the request. Try again.', '无法加载请求，请重试。'));
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
-    return () => controller.abort();
-  }, [code, validCode, context.token, retry, isZh]);
+  }, [code, validCode, context.token]);
+
+  useEffect(() => {
+    loadGrant();
+    return () => grantRequestRef.current?.abort();
+  }, [loadGrant]);
 
   // Upfront model availability probe for the currently selected workspace.
   useEffect(() => {
@@ -311,7 +322,7 @@ export default function ConnectAgent() {
         organization_id: item.organization_id,
         project_id: item.id,
       });
-      void request<{ data: { id: string }[] }>(context.token, `/api/v1/models?${params}`, 'GET', undefined, controller.signal)
+      void cachedGet<{ data: { id: string }[] }>(context.token, `/api/v1/models?${params}`, { signal: controller.signal, force: modelRetry > 0 })
         .then(result => {
           if (controller.signal.aborted || !Array.isArray(result?.data)) return;
           const validIds = result.data.filter(m => m && typeof m.id === 'string' && m.id.trim() && m.id !== '*');
@@ -338,12 +349,10 @@ export default function ConnectAgent() {
     if (distinctOrgIds.length === 0) return;
     const controller = new AbortController();
     for (const orgId of distinctOrgIds) {
-      void request<{ data: OrgBalanceAccount[] }>(
+      void cachedGet<{ data: OrgBalanceAccount[] }>(
         context.token,
         `/api/v1/organizations/${encodeURIComponent(orgId)}/billing/balance`,
-        'GET',
-        undefined,
-        controller.signal,
+        { signal: controller.signal, force: modelRetry > 0 },
       )
         .then(result => {
           if (controller.signal.aborted || !Array.isArray(result?.data)) return;
@@ -354,14 +363,14 @@ export default function ConnectAgent() {
           if (!primary) {
             setOrgBalances(prev => ({
               ...prev,
-              [orgId]: { status: 'ready', label: isZh ? '未入账' : 'Unfunded', funded: false },
+              [orgId]: { status: 'ready', kind: 'unfunded', funded: false },
             }));
             return;
           }
           if (primary.unlimited_credit) {
             setOrgBalances(prev => ({
               ...prev,
-              [orgId]: { status: 'ready', label: isZh ? '无限授信' : 'Unlimited credit', funded: true },
+              [orgId]: { status: 'ready', kind: 'unlimited', funded: true },
             }));
             return;
           }
@@ -372,10 +381,9 @@ export default function ConnectAgent() {
             available = 0n;
           }
           const funded = available > 0n;
-          const formatted = money(primary.available_nanos, primary.currency);
           setOrgBalances(prev => ({
             ...prev,
-            [orgId]: { status: 'ready', label: formatted, funded },
+            [orgId]: { status: 'ready', kind: 'amount', amount: primary.available_nanos, currency: primary.currency, funded },
           }));
         })
         .catch(() => {
@@ -385,22 +393,35 @@ export default function ConnectAgent() {
         });
     }
     return () => controller.abort();
-  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry, isZh]);
+  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry]);
 
-  // Preselect hinted workspace or the sole workspace automatically.
+  const formatBalanceLabel = (bal: Extract<OrgBalanceSummary, { status: 'ready' }>) => {
+    if (bal.kind === 'unfunded') return t('Unfunded', '未入账');
+    if (bal.kind === 'unlimited') return t('Unlimited credit', '无限授信');
+    return money(bal.amount ?? '0', bal.currency ?? platformCurrency ?? 'USD');
+  };
+
+  const hintedWorkspace = workspaceHint
+    ? resolveWorkspacePathSegment(workspaceHint, context.workspaces)
+    : null;
+  const requestedWorkspaceUnauthorized = Boolean(
+    workspaceHint && context.session && !hintedWorkspace,
+  );
+
+  // Preselect hinted workspace ONLY if the signed-in user actually holds access to it.
+  // NEVER fall back to another workspace when an explicit `?workspace=` hint is unauthorized!
   useEffect(() => {
     if (grant?.state !== 'pending' || workspaceId) return;
     if (workspaceHint) {
-      const hinted = resolveWorkspacePathSegment(workspaceHint, context.workspaces);
-      if (hinted) {
-        setWorkspaceId(hinted.id);
-        return;
+      if (hintedWorkspace) {
+        setWorkspaceId(hintedWorkspace.id);
       }
+      return;
     }
     if (context.workspaces.length === 1) {
       setWorkspaceId(context.workspaces[0].id);
     }
-  }, [grant?.state, workspaceId, workspaceHint, context.workspaces]);
+  }, [grant?.state, workspaceId, workspaceHint, hintedWorkspace, context.workspaces]);
 
   async function switchAccount() {
     const returnTo = `${location.pathname}${location.search}`;
@@ -489,6 +510,23 @@ export default function ConnectAgent() {
   const canApprove = context.session?.kind === 'operator' && context.session.permissions.write;
 
   const blockers: BlockerItem[] = [];
+  if (requestedWorkspaceUnauthorized) {
+    blockers.push({
+      id: 'unauthorized-requested-workspace',
+      testId: 'connect-unauthorized-workspace-alert',
+      message: t(
+        `Your current account is not an authorized member of workspace "/${workspaceHint}". Agent delegation must be approved by a member of that workspace — Niu will not switch to another billing workspace automatically.`,
+        `当前登录账号不是工作空间「/${workspaceHint}」的有权成员。委托必须由该工作空间成员本人批准，牛元不会自动切换到您名下的其他付费工作空间。`,
+      ),
+      actions: [
+        {
+          label: t('Switch to workspace owner account', '切换为工作空间负责人账号'),
+          onClick: () => void switchAccount(),
+          variant: 'default',
+        },
+      ],
+    });
+  }
   if (grant && !terminal) {
     if (!canApprove) {
       blockers.push({
@@ -515,7 +553,7 @@ export default function ConnectAgent() {
         actions: [
           {
             label: t('Open Dashboard', '前往控制台'),
-            href: '/workspaces/default/',
+            href: '/workspaces',
             external: true,
             icon: 'external',
             variant: 'default',
@@ -645,8 +683,8 @@ export default function ConnectAgent() {
         blockers.push({
           id: 'protocols',
           message: t(
-            'Select at least one model interface under Advanced options, or disable model calls.',
-            '请在高级选项中至少选择一个模型接口，或关闭模型调用。',
+            'Select at least one model interface under Customize permissions, or disable model calls.',
+            '请在“自定义权限”中至少选择一个模型接口，或关闭模型调用。',
           ),
           actions: [
             {
@@ -741,7 +779,7 @@ export default function ConnectAgent() {
           )}
 
           <section
-            className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm"
+            className="overflow-hidden rounded-[20px] border border-border/70 bg-card shadow-[var(--shadow-subtle)]"
             aria-labelledby="connect-title"
           >
             {/* Unified panel header */}
@@ -793,6 +831,38 @@ export default function ConnectAgent() {
 
             {!loading && !error && !grant && !code && (
               <div className="space-y-4 px-6 py-6 text-sm">
+                {requestedWorkspaceUnauthorized && (
+                  <Alert variant="destructive" data-testid="connect-unauthorized-workspace-alert">
+                    <AlertTriangle className="size-4" aria-hidden="true" />
+                    <AlertTitle>{t('Workspace authorization required', '需要目标工作空间成员权限')}</AlertTitle>
+                    <AlertDescription className="space-y-3">
+                      <p>
+                        {t(
+                          `Your current account is not an authorized member of workspace "/${workspaceHint}". Agent delegation must be approved by a member of that workspace — Niu will not switch to another billing workspace automatically.`,
+                          `当前登录账号不是工作空间「/${workspaceHint}」的有权成员。委托必须由该工作空间成员本人批准，牛元不会自动切换到您名下的其他付费工作空间。`,
+                        )}
+                      </p>
+                      <div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="bg-background/90 text-foreground hover:bg-background"
+                          onClick={() => void switchAccount()}
+                        >
+                          {t('Switch to workspace owner account', '切换为工作空间负责人账号')}
+                        </Button>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {hintedWorkspace && (
+                  <div className="rounded-lg border border-border/60 bg-muted/35 px-3.5 py-2.5 text-xs">
+                    <span className="text-muted-foreground">{t('Target workspace:', '目标工作空间：')}</span>{' '}
+                    <span className="font-medium text-foreground">{hintedWorkspace.name}</span>{' '}
+                    <span className="font-mono text-muted-foreground">(/{workspaceHint})</span>
+                  </div>
+                )}
                 <p className="text-muted-foreground">
                   {t(
                     'Enter the 12-character verification code shown by your coding agent, or open the verification link it provided.',
@@ -805,12 +875,13 @@ export default function ConnectAgent() {
                     <Input
                       id="agent-verification-code"
                       value={manualCode}
+                      disabled={requestedWorkspaceUnauthorized}
                       onChange={event => setManualCode(event.target.value)}
                       placeholder={t('ABCD-1234-EF56', 'ABCD-1234-EF56')}
                       className="flex-1 font-mono uppercase"
                       maxLength={20}
                     />
-                    <Button type="submit" disabled={!manualCode.trim()} className="sm:min-w-[112px]">
+                    <Button type="submit" disabled={requestedWorkspaceUnauthorized || !manualCode.trim()} className="sm:min-w-[112px]">
                       {t('Continue', '继续')}
                     </Button>
                   </div>
@@ -832,7 +903,7 @@ export default function ConnectAgent() {
                           size="sm"
                           className="bg-background/90 text-foreground hover:bg-background"
                           disabled={pending}
-                          onClick={() => setRetry(value => value + 1)}
+                          onClick={loadGrant}
                         >
                           <RefreshCw className="size-3.5" aria-hidden="true" />
                           {t('Reload request', '重新加载请求')}
@@ -866,8 +937,10 @@ export default function ConnectAgent() {
             {terminal && (
               <div role="status" className="divide-y divide-border/70">
                 <div className="flex items-start gap-3 px-6 py-5">
-                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                    <Check className="size-4" aria-hidden="true" />
+                  <div className={grant.state === 'denied'
+                    ? 'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground'
+                    : 'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary'}>
+                    {grant.state === 'denied' ? <IconX className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
                   </div>
                   <div className="space-y-1">
                     <h2 className="text-base font-semibold">
@@ -1011,17 +1084,28 @@ export default function ConnectAgent() {
                           {context.workspaces.map(item => {
                             const countText = workspaceCountLabel(item.id);
                             const bal = orgBalances[item.organization_id];
+                            const hasMultipleOrgs = new Set(context.workspaces.map(w => w.organization_id)).size > 1;
+                            const orgName = organizationDisplayName(item.organization_name);
                             return (
                               <DropdownMenuRadioItem key={item.id} value={item.id} className="items-start py-2">
                                 <span className="flex min-w-0 flex-col gap-0.5 pr-4">
-                                  <span className="truncate font-medium">{item.name}</span>
+                                  <span className="truncate font-medium">
+                                    {item.name}
+                                    {hasMultipleOrgs && orgName && (
+                                      <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                                        {orgName}
+                                      </span>
+                                    )}
+                                  </span>
                                   {(countText || bal?.status === 'ready') && (
                                     <span className="flex flex-wrap items-center gap-x-1.5 text-xs tabular-nums text-muted-foreground">
                                       {countText && <span>{countText}</span>}
                                       {countText && bal?.status === 'ready' && <span aria-hidden="true">·</span>}
                                       {bal?.status === 'ready' && (
                                         <span className={bal.funded ? 'text-muted-foreground' : 'text-destructive'}>
-                                          {bal.funded ? bal.label : `${bal.label}（${t('Unfunded', '余额不足')}）`}
+                                          {bal.funded
+                                            ? formatBalanceLabel(bal)
+                                            : `${formatBalanceLabel(bal)} (${t('Unfunded', '余额不足')})`}
                                         </span>
                                       )}
                                     </span>
@@ -1054,7 +1138,7 @@ export default function ConnectAgent() {
                             </span>
                             {activeBalance?.status === 'ready' && (
                               <span className={activeBalance.funded ? 'tabular-nums text-foreground/80' : 'tabular-nums text-destructive'}>
-                                · {t('Balance', '余额')}: {activeBalance.label}
+                                · {t('Balance', '余额')}: {formatBalanceLabel(activeBalance)}
                                 {!activeBalance.funded && ` (${t('Unfunded', '余额不足')})`}
                               </span>
                             )}
@@ -1182,12 +1266,7 @@ export default function ConnectAgent() {
                             className="h-auto min-h-9 w-full justify-center px-3 py-1.5 whitespace-normal text-center leading-snug"
                             aria-pressed={modelScopeMode === 'specific'}
                             disabled={pending}
-                            onClick={() => {
-                              setModelScopeMode('specific');
-                              if (selectedModels.length === 0 && catalog.models.length > 0) {
-                                setSelectedModels(catalog.models);
-                              }
-                            }}
+                            onClick={() => setModelScopeMode('specific')}
                           >
                             {t('Specific models only', '仅限指定模型')}
                           </Button>
@@ -1346,8 +1425,8 @@ export default function ConnectAgent() {
                       className="h-auto w-full justify-between rounded-none px-6 py-3.5 text-sm font-medium text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                       aria-expanded={advancedOpen}
                     >
-                      <span>{advancedOpen ? t('Hide advanced options', '隐藏高级选项') : t('Advanced options', '高级选项')}</span>
-                      <ChevronDown
+                      <span>{advancedOpen ? t('Hide permission details', '收起权限明细') : t('Customize permissions', '自定义权限')}</span>
+                      <IconChevronDown
                         className={advancedOpen ? 'size-4 rotate-180 transition-transform' : 'size-4 transition-transform'}
                         aria-hidden="true"
                       />
@@ -1436,7 +1515,11 @@ export default function ConnectAgent() {
                       variant={blockers.every(b => b.id === 'loading-models') ? 'default' : 'destructive'}
                       data-testid="connect-submit-blockers"
                     >
-                      <AlertTriangle className="size-4" aria-hidden="true" />
+                      {blockers.every(b => b.id === 'loading-models') ? (
+                        <IconLoader2 className="size-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <AlertTriangle className="size-4" aria-hidden="true" />
+                      )}
                       <AlertTitle>
                         {blockers.every(b => b.id === 'loading-models')
                           ? t('Preparing workspace…', '正在准备授权信息…')

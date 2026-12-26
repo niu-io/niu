@@ -1,6 +1,6 @@
 import type { VideoSchema } from './video-schema';
 import type { CatalogMetadata } from '@/shell/dashboard-context';
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'typesafe' | 'openai' | 'anthropic' | 'qwen' | 'qwen-intl' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
   effective_type: ProviderIntegrationType;
@@ -8,11 +8,32 @@ export type ProviderIntegration = {
   revision: number;
 };
 export const integrationLabels: Record<ProviderIntegrationType, string> = {
-  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark',
+  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', typesafe: 'TypeSafe', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen (Qianwen AI)', 'qwen-intl': 'Qwen (QwenCloud)', glm: 'GLM', volcengine: 'Volcengine Ark', minimax: 'MiniMax (minimax.io)', 'minimax-cn': 'MiniMax (minimax.cn)',
 };
-export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'babelark', 'fastrouter'] as const;
+export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'typesafe', 'openai', 'anthropic', 'qwen', 'qwen-intl', 'glm', 'volcengine', 'minimax', 'minimax-cn', 'babelark', 'fastrouter'] as const;
 export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[number];
+const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
+  'google-ai-studio': 'google',
+  'google-gemini': 'google',
+  'typesafe-ai': 'typesafe',
+  'typesafeai': 'typesafe',
+  'qwen-qianwen-ai': 'qwen',
+  'qwen-qwencloud': 'qwen-intl',
+  'qwen-alibaba-cloud-model-studio': 'qwen',
+  'glm-zhipu-ai': 'glm',
+  'volcengine-ark': 'volcengine',
+  'minimax-minimax-io': 'minimax',
+  'minimax-minimax-cn': 'minimax-cn',
+};
 export const gatewayIntegrationTypes: ProviderIntegrationType[] = ['custom', 'newapi', 'litellm'];
+export function resolveBuiltinBrandSlug(value: string | null | undefined): BuiltinBrandIntegrationType | null {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return null;
+  if ((builtinBrandIntegrations as readonly string[]).includes(normalized)) {
+    return normalized as BuiltinBrandIntegrationType;
+  }
+  return builtinBrandSlugAliases[normalized] ?? null;
+}
 export function isBuiltinBrandIntegration(value: string | null | undefined): value is BuiltinBrandIntegrationType {
   return Boolean(value && (builtinBrandIntegrations as readonly string[]).includes(value));
 }
@@ -31,6 +52,26 @@ export const providerAdapterApiLabels: Record<ProviderAdapter, string> = {
 };
 export const vendorAdapterApiLabels = providerAdapterApiLabels;
 
+import type {
+  OnboardProviderCredentialResult,
+  PlatformProbeExpenseRecord,
+  ProviderCredentialOnboardingState,
+  ProviderCredentialPauseImpact,
+  VendorCredentialIdentity,
+  VendorModelReadinessRecord,
+  VendorOnboardingJob,
+} from '@niu-io/sdk/admin';
+
+export type {
+  OnboardProviderCredentialResult,
+  PlatformProbeExpenseRecord,
+  ProviderCredentialOnboardingState,
+  ProviderCredentialPauseImpact,
+  VendorCredentialIdentity,
+  VendorModelReadinessRecord,
+  VendorOnboardingJob,
+};
+
 export type ProviderConnection = {
   id: string;
   name: string;
@@ -39,14 +80,34 @@ export type ProviderConnection = {
   enabled: boolean;
   revision: number;
   has_credential: boolean;
+  rotation_pending?: boolean;
   cooling_down?: boolean;
+  cooldown_awaiting_verification?: boolean;
   cooldown_until?: string | null;
+  unhealthy_model_count?: number;
+  served_models_count?: number;
+  healthy_served_models_count?: number;
   owner_funded?: boolean;
   access_scope?: 'commercial' | 'personal' | 'internal';
   provider?: { id: string; name: string } | null;
   supplier?: { id: string; name: string } | null;
+  identity?: VendorCredentialIdentity | null;
 };
 export type Vendor = ProviderConnection;
+
+/** Format stable human-readable credential identity without ever exposing UUIDs. */
+export function formatCredentialBadge(identity?: VendorCredentialIdentity | null): {
+  shortLabel: string | null;
+  maskedLast4: string | null;
+  disambiguator: string | null;
+} {
+  if (!identity) return { shortLabel: null, maskedLast4: null, disambiguator: null };
+  return {
+    shortLabel: identity.short_label || null,
+    maskedLast4: identity.key_last4 ? `••••${identity.key_last4}` : null,
+    disambiguator: identity.same_last4_disambiguator > 1 ? `#${identity.same_last4_disambiguator}` : null,
+  };
+}
 
 export type ModelCapabilities = {
   catalog?: CatalogMetadata;
@@ -75,6 +136,9 @@ export type ProviderModel = {
   enabled: boolean;
   capabilities: ModelCapabilities;
   available?: boolean;
+  configured_enabled?: boolean;
+  upstream_isolated?: boolean;
+  health_issue?: string | null;
   has_text_offer?: boolean;
   owner_funded?: boolean;
   pricing: Record<string, unknown> | null;
@@ -83,6 +147,8 @@ export type ProviderModel = {
 export type VendorModel = ProviderModel;
 
 export type ProviderCatalogModel = {
+  openrouter_text_price?: import('@niu-io/sdk/admin').ProviderCatalogModel['openrouter_text_price'];
+  public_text_price?: import('@niu-io/sdk/admin').ProviderCatalogModel['public_text_price'];
   catalog?: CatalogMetadata;
   id: string;
   name: string;

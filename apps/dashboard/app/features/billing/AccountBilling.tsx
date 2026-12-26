@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { money, amountToNanos, formatUnitAtoms } from '@/lib/money';
 import { FormSectionSkeleton, MetricStripSkeleton, TableSkeleton } from '@/components/PageSkeletons';
+import { useDashboardContext } from '@/shell/dashboard-context';
 import { cachedGet, markCachedStale, peekCachedGet, request, VendorRequestError } from '@/features/providers/api';
 import TopupFunding, { type UnitBalanceSnapshot } from './TopupFunding';
 type Balance = {
@@ -67,6 +68,8 @@ export default function AccountBilling({
   canConfigure?: boolean;
   section?: 'all' | 'billing' | 'payments';
 }) {
+ const dashboardContext = useDashboardContext() as { organizations?: { id: string; slug?: string }[] } | null;
+ const orgSlug = dashboardContext?.organizations?.find(item => item.id === organization)?.slug || organization;
  const { t, format: uiF } = useLocale();
  const {currency:platformCurrency, billingMode:platformBillingMode, unit:platformUnit}=usePlatformCurrency();
  const [onlineTopupAvailable, setOnlineTopupAvailable] = useState<boolean | null>(null);
@@ -259,19 +262,42 @@ export default function AccountBilling({
               </dl>
             </div>;
           })()}
+          {(unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' && platformCurrency && accounts && accounts.length > 0 && !accounts.some(acc => acc.currency === platformCurrency) && (
+            <Alert variant="destructive" className="w-full" data-testid="account-billing-currency-mismatch">
+              <AlertTitle>{t(`No ${platformCurrency} account configured yet`, `当前组织尚未开通 ${platformCurrency} 账本`)}</AlertTitle>
+              <AlertDescription>
+                {t(
+                  `This platform currently bills in ${platformCurrency}. Existing accounts (${accounts.map(a => a.currency).join(', ')}) cannot pay for ${platformCurrency} model calls.`,
+                  `当前平台按 ${platformCurrency} 计费，现有币种账户（${accounts.map(a => a.currency).join('、')}）无法用于抵扣 ${platformCurrency} 调用。`,
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
           {(unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' && accounts?.map(account => {
             const unlimited = Boolean(account.unlimited_credit);
+            const isPlatformCurrencyAccount = !platformCurrency || account.currency === platformCurrency;
             return <div className="billing-account" key={account.currency}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-muted-foreground">{(unitSnapshot?.billing_mode ?? platformBillingMode) === 'credits' ? t(`Preserved monetary balance (${account.currency})`, `保留的货币余额（${account.currency}）`) : account.currency === platformCurrency ? (unlimited ? t("Balance", "账面余额") : t("Available to spend", "可用余额")) : t("Recorded balance (original currency)")}</span>
-              {unlimited && <Badge variant="secondary">{t("Unlimited credit", "无限授信")}</Badge>}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {platformCurrency && (
+                  <Badge variant={isPlatformCurrencyAccount ? 'secondary' : 'outline'} className="font-normal">
+                    {isPlatformCurrencyAccount
+                      ? t(`Billing currency: ${account.currency}`, `当前计费币种：${account.currency}`)
+                      : t(`Not spendable in ${platformCurrency}`, `不可用于 ${platformCurrency} 扣费`)}
+                  </Badge>
+                )}
+                {unlimited && <Badge variant="secondary">{t("Unlimited credit", "无限授信")}</Badge>}
+              </div>
             </div>
             <strong className="billing-available">{money(unlimited ? account.balance_nanos : account.available_nanos, account.currency)}</strong>
-            {(unlimited || account.balance_nanos !== account.available_nanos || BigInt(account.credit_limit_nanos) > 0n || BigInt(account.reserved_nanos) > 0n) && <dl className="billing-account-details">
-              {!unlimited && account.balance_nanos !== account.available_nanos && <div><dt>{t("Balance", "账面余额")}</dt><dd>{money(account.balance_nanos, account.currency)}</dd></div>}
-              {unlimited ? <div><dt>{t("Approved credit")}</dt><dd>{t("Unlimited", "无限授信")}</dd></div> : BigInt(account.credit_limit_nanos) > 0n && <div><dt>{t("Approved credit")}</dt><dd>{money(account.credit_limit_nanos, account.currency)}</dd></div>}
-              {BigInt(account.reserved_nanos) > 0n && <div><dt>{t("Reserved for requests", "请求预留")}</dt><dd>{money(account.reserved_nanos, account.currency)}</dd></div>}
-            </dl>}
+            <dl className="billing-account-details">
+              <div><dt>{t("Balance", "账面余额")}</dt><dd className="tabular-nums">{money(account.balance_nanos, account.currency)}</dd></div>
+              {unlimited
+                ? <div><dt>{t("Approved credit", "信用额度")}</dt><dd>{t("Unlimited", "无限授信")}</dd></div>
+                : <div><dt>{t("Approved credit", "信用额度")}</dt><dd className="tabular-nums">{money(account.credit_limit_nanos, account.currency)}</dd></div>}
+              <div><dt>{t("Reserved for requests", "请求预留")}</dt><dd className="tabular-nums">{money(account.reserved_nanos, account.currency)}</dd></div>
+            </dl>
             <div className="flex items-center justify-between gap-3 py-3">
               <div><h3 className="font-medium">{t("Low balance warning", "余额提醒")}</h3><p className="text-sm text-muted-foreground">{account.warning_threshold_nanos === null ? t("Disabled", "已关闭") : t(`Below ${money(account.warning_threshold_nanos,account.currency)} · In app`, `低于 ${money(account.warning_threshold_nanos,account.currency)}`)}</p></div>
               {canConfigure && account.currency === platformCurrency && <Button variant="outline" size="sm" className="shrink-0" aria-label={t(`Configure ${account.currency} low balance warning`, `设置 ${account.currency} 余额提醒`)} onClick={event=>{warningOpener.current=event.currentTarget;editWarning(account);}}>{t("Configure")}</Button>}
@@ -310,11 +336,11 @@ export default function AccountBilling({
                             : t("Paid requests are paused until funds are added.")
                           : t("Paid requests are paused. Contact your billing administrator to add funds.")}
                     </p>
-                    {section === 'billing' && (isPlatformAdmin || workspaceBillingHref) && (
+                    {(section === 'billing' || section === 'all') && (isPlatformAdmin || workspaceBillingHref) && (
                       <div className="flex flex-wrap items-center gap-2">
                         {isPlatformAdmin && (
                           <Button asChild size="sm" variant="default">
-                            <Link to={`/admin/customers/${encodeURIComponent(organization)}`}>
+                            <Link to={`/admin/customers/${encodeURIComponent(orgSlug)}`}>
                               {t("Arrange funding / grants", "去入账 / 授信")}
                             </Link>
                           </Button>
@@ -342,7 +368,7 @@ export default function AccountBilling({
                 : !unlimited && BigInt(account.balance_nanos) < 0n && BigInt(account.credit_limit_nanos) > 0n && <Alert className="w-full"><AlertTitle>{t("Using approved credit")}</AlertTitle><AlertDescription>{t("Your posted balance is negative, and paid requests continue using your remaining approved credit limit.")}</AlertDescription></Alert>)}
           </div>;
           })}
-          {!accountError && accounts?.length === 0 && (unitSnapshot?.balances.length ?? 0) === 0 && <div className="w-full rounded-lg border border-dashed border-border/70"><Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconCoins size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{canConfigure ? t("No prepaid account configured.") : t("No prepaid account configured. Contact your billing administrator.")}</EmptyDescription></EmptyHeader></Empty></div>}
+          {!accountError && accounts?.length === 0 && (unitSnapshot?.balances.length ?? 0) === 0 && <Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconCoins size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{canConfigure ? t("No prepaid account configured.") : t("No prepaid account configured. Contact your billing administrator.")}</EmptyDescription></EmptyHeader></Empty>}
         </section>}
         {accounts && section !== 'billing' && (
           <TopupFunding
@@ -356,12 +382,17 @@ export default function AccountBilling({
             canCreate={canConfigure}
             currencies={accounts.map(account => account.currency)}
             unitSnapshot={unitSnapshot}
+            hideUnavailableNotice={
+              section === 'all' &&
+              (unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' &&
+              accounts.some(acc => acc.currency === platformCurrency && !acc.unlimited_credit && BigInt(acc.available_nanos) <= 0n)
+            }
             onAvailabilityChange={setOnlineTopupAvailable}
             onPaid={() => setRevision(value => value + 1)}
           />
         )}
         {companyAccess && section !== 'payments' && ((accounts?.length ?? 0) > 0 || (transactions?.length ?? 0) > 0 || transactionError) && <section aria-label={t("Recent balance transactions")} className={section === 'all' ? 'grid w-full min-w-0 gap-3 border-t border-border/70 pt-6' : 'grid w-full min-w-0 gap-3'}>
-          <div className="flex items-center justify-between gap-3"><h2>{t("Balance activity", "余额明细")}</h2>{nextCursor && <Button variant="ghost" size="sm" disabled={loadingOlder || transactionsLoading || transactionFailure === 'latest'} onClick={() => void loadOlder()}>{loadingOlder ? t('Loading…', '正在加载…') : t("History", "更多")}</Button>}</div>
+          <div className="flex items-center justify-between gap-3"><h2>{t("Balance activity", "余额明细")}</h2>{nextCursor && <Button variant="ghost" size="sm" disabled={loadingOlder || transactionsLoading || transactionFailure === 'latest'} onClick={() => void loadOlder()}>{loadingOlder ? t('Loading…', '正在加载…') : t("Load more", "加载更多")}</Button>}</div>
           {transactionError && <Alert variant="destructive"><AlertTitle>{t("Transactions unavailable")}</AlertTitle><AlertDescription>{t(transactionError)}<Button variant="outline" onClick={() => transactionFailure === 'older' ? void loadOlder() : setRevision(value => value + 1)}>{t("Retry transactions")}</Button></AlertDescription></Alert>}
           {transactions?.length ? <>
             <Table className="billing-transactions"><TableHeader><TableRow><TableHead>{t("Date (UTC)")}</TableHead><TableHead>{t("Type")}</TableHead><TableHead className="text-right">{t("Amount")}</TableHead></TableRow></TableHeader>
@@ -370,7 +401,7 @@ export default function AccountBilling({
                 <TableCell>{t(transactionNames[entry.kind])}</TableCell><TableCell className="text-right tabular-nums">{money(entry.amount_nanos, entry.currency)}</TableCell>
               </TableRow>)}</TableBody>
             </Table>
-          </> : !transactionError && (transactionsLoading ? <TableSkeleton columns={3} rows={3} label={t("Loading transactions…")} /> : <div className="w-full rounded-lg border border-dashed border-border/70"><Empty className="py-8"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{t("No transactions yet.")}</EmptyDescription></EmptyHeader></Empty></div>)}
+          </> : !transactionError && (transactionsLoading ? <TableSkeleton columns={3} rows={3} label={t("Loading transactions…")} /> : <Empty className="py-8"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{t("No transactions yet.")}</EmptyDescription></EmptyHeader></Empty>)}
         </section>}
  </div>
  {editing !== null && <section

@@ -1,8 +1,29 @@
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
 import { createPortal } from 'react-dom';
+
+export type RouteTitleOverride = {
+  ownerId: string;
+  pathname: string;
+  title: string;
+};
+
+export type RouteTitleController = {
+  pathname: string;
+  setOverride: Dispatch<SetStateAction<RouteTitleOverride | null>>;
+};
 
 export const PageHeaderActionsTargetContext = createContext('dashboard-page-actions');
 export const PageHeaderTabsTargetContext = createContext('dashboard-page-tabs');
+export const PageHeaderRouteTitleContext = createContext<RouteTitleController | null>(null);
 
 export default function PageHeader({ title, syncRouteTitle, routeTitleKey, tabs, action, className }: {
   title: string;
@@ -15,6 +36,8 @@ export default function PageHeader({ title, syncRouteTitle, routeTitleKey, tabs,
 }) {
   const actionsTargetId = useContext(PageHeaderActionsTargetContext);
   const tabsTargetId = useContext(PageHeaderTabsTargetContext);
+  const routeTitle = useContext(PageHeaderRouteTitleContext);
+  const ownerId = useId();
   // Resolve portal hosts only after hydration so the server and first client render
   // agree on the inline fallback; layout effects move controls into the shell before paint.
   const [actionsTarget, setActionsTarget] = useState<HTMLElement | null>(null);
@@ -24,14 +47,17 @@ export default function PageHeader({ title, syncRouteTitle, routeTitleKey, tabs,
     setTabsTarget(tabsTargetId ? document.getElementById(tabsTargetId) : null);
   }, [actionsTargetId, tabsTargetId]);
   useLayoutEffect(() => {
-    if (!syncRouteTitle || !title) return;
-    const headerTitle = document.querySelector<HTMLElement>('.dashboard-page-header .dashboard-route-title');
-    if (!headerTitle) return;
-    // ShellHeader keys this node by pathname, so cleanup cannot overwrite the next route.
-    const previous = headerTitle.textContent;
-    headerTitle.textContent = title;
-    return () => { headerTitle.textContent = previous; };
-  }, [routeTitleKey, syncRouteTitle, title]);
+    if (!syncRouteTitle || !title || !routeTitle) return;
+    const owner = routeTitleKey ? `${ownerId}:${routeTitleKey}` : ownerId;
+    routeTitle.setOverride(current =>
+      current?.ownerId === owner && current.pathname === routeTitle.pathname && current.title === title
+        ? current
+        : { ownerId: owner, pathname: routeTitle.pathname, title },
+    );
+    return () => {
+      routeTitle.setOverride(current => (current?.ownerId === owner ? null : current));
+    };
+  }, [ownerId, routeTitle, routeTitleKey, syncRouteTitle, title]);
 
   const renderedTabs = tabs
     ? tabsTarget

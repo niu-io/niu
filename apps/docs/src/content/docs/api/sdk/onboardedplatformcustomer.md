@@ -21,5 +21,8 @@ export type OnboardedPlatformCustomer = {
     owner_name: string | null;
     owner_email: string | null;
     trial_credit_nanos: string | null;
+    password_setup_path?: string | null;
+    password_setup_expires_at_unix?: number | null;
+    password_setup_email_sent?: boolean;
 };
 ```

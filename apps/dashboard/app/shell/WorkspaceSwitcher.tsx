@@ -1,7 +1,7 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { currencySymbol } from '@/lib/money';
 import { createPath, Link } from 'react-router';
-import { IconArrowLeft, IconFolder, IconList } from '@tabler/icons-react';
+import { IconArrowLeft, IconFolder, IconList, IconLoader2 } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { IconSelector as ChevronsUpDown } from "@tabler/icons-react";
 import { IconPlus as Plus } from "@tabler/icons-react";
@@ -196,7 +196,7 @@ export function WorkspaceCreateDialog({ context, open, onOpenChange, withinSetti
             {t('Setting a limit prevents workspace deletion.', '设置限额后将无法删除此工作空间。')}
           </p>}
           {currencyError && <p className="text-sm text-muted-foreground">{uiT(currencyError)}</p>}
-          {!currency && !currencyError && <p className="text-sm text-muted-foreground" role="status">{t('Loading platform currency…', '正在加载平台币种…')}</p>}
+          {!currency && !currencyError && <div className="flex items-center gap-1.5 text-sm text-muted-foreground" role="status"><IconLoader2 size={14} className="animate-spin" aria-hidden="true" /><span>{t('Loading platform currency…', '正在加载平台币种…')}</span></div>}
         </div>}
         {createError && <p className="error-text" role="alert">{uiT(createError)}</p>}
         <DialogFooter className="workspace-create-actions"><Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>{t('Cancel', '取消')}</Button><Button type="submit" disabled={saving || !name.trim() || !slug || slug === 'default'}>{saving ? t('Creating…', '创建中…') : t('Create workspace', '创建工作空间')}</Button></DialogFooter>

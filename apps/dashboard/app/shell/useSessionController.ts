@@ -384,6 +384,7 @@ export function useSessionController(gateway: ReturnType<typeof useGatewayConnec
             callbacksRef.current?.resetWorkspacesForPrincipalChange(nextPrincipalKey);
             try {
               window.localStorage.removeItem('niu.active-workspace');
+              window.localStorage.removeItem('niu.explicit-workspace');
               window.localStorage.removeItem('niu.navigation.workspace-path');
             } catch {
               /* Storage is optional. */

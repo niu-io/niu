@@ -22,6 +22,7 @@ use crate::{error::ApiError, state::AppState};
 
 use super::inference::{
     chat, embeddings, generate_content, images, messages, messages_count_tokens, responses,
+    systemone,
 };
 
 const INFERENCE_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -275,6 +276,40 @@ fn guardrail_and_codex_routes(app: Router<AppState>) -> Router<AppState> {
             get(crate::admin::guardrails::workspace_detectors),
         )
         .route(
+            "/api/v1/admin/filters",
+            get(crate::admin::filters::list_admin)
+                .post(crate::admin::filters::upsert_admin)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/filters/basic",
+            axum::routing::put(crate::admin::filters::set_basic_admin)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/filters/observations",
+            get(crate::admin::filters::observations_admin),
+        )
+        .route(
+            "/api/v1/admin/filters/{filter}",
+            axum::routing::delete(crate::admin::filters::delete_admin),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/filters",
+            get(crate::admin::filters::list_workspace),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/filters/basic",
+            axum::routing::put(crate::admin::filters::set_basic_workspace)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/filters/{filter}",
+            axum::routing::put(crate::admin::filters::bind_workspace)
+                .delete(crate::admin::filters::unbind_workspace)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/api/v1/workspaces/{workspace}/guardrails/media-detectors",
             get(crate::admin::media_detectors::list),
         )
@@ -467,8 +502,15 @@ fn billing_and_pricing_routes(app: Router<AppState>) -> Router<AppState> {
             .post(crate::billing::platform_accounts::onboard_customer)
             .layer(axum::extract::DefaultBodyLimit::max(8192)),
     )
+    .route("/api/v1/admin/customers/availability",
+        get(crate::billing::platform_accounts::check_customer_email_availability),
+    )
     .route("/api/v1/admin/customers/{customer}",
         get(crate::billing::platform_accounts::get_customer),
+    )
+    .route("/api/v1/admin/customers/{customer}/status",
+        axum::routing::put(crate::billing::platform_accounts::set_customer_status)
+            .layer(axum::extract::DefaultBodyLimit::max(4096)),
     )
     .route("/api/v1/admin/customers/{customer}/pricing",
         get(crate::billing::platform_accounts::get_customer_pricing)
@@ -687,6 +729,16 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
             .layer(DefaultBodyLimit::max(4096)),
     )
     .route(
+        "/api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/receipt",
+        post(crate::customer_units::record_purchase_refund_receipt)
+            .layer(DefaultBodyLimit::max(4096)),
+    )
+    .route(
+        "/api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/unfreeze",
+        post(crate::customer_units::unfreeze_failed_purchase_refund)
+            .layer(DefaultBodyLimit::max(4096)),
+    )
+    .route(
         "/api/v1/organizations/{organization}/billing/quotes/{quote}",
         get(crate::customer_units::read_quote),
     )
@@ -740,6 +792,10 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
     .route(
         "/api/v1/admin/providers/{provider}/metadata",
         get(crate::providers::adapter_metadata),
+    )
+    .route(
+        "/api/v1/admin/providers/{provider}/prices",
+        get(crate::vendors::price_sources::get).post(crate::vendors::price_sources::save),
     )
     .route(
         "/api/v1/admin/providers/{provider}/pricing",
@@ -1036,6 +1092,10 @@ fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
         get(crate::admin::workspace_route)
             .patch(crate::admin::workspace_aliases::rename)
             .delete(crate::admin::workspace_aliases::delete),
+    )
+    .route(
+        "/api/v1/workspaces/{workspace}/status",
+        axum::routing::put(crate::admin::set_workspace_status).layer(DefaultBodyLimit::max(4096)),
     )
     .route("/api/v1/credits", get(admin_credits))
     .route(
@@ -1352,6 +1412,10 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
         axum::routing::post(embeddings).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
     .route(
+        "/v1/systemone",
+        axum::routing::post(systemone).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
+    )
+    .route(
         "/v1/images/generations",
         post(images).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
@@ -1413,8 +1477,65 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
             get(crate::admin::vendor_request_rate::history),
         )
         .route(
+            "/api/v1/admin/overview",
+            get(crate::admin::overview::get),
+        )
+        .route(
+            "/api/v1/admin/requests",
+            get(crate::admin::overview::list_requests),
+        )
+        .route(
+            "/api/v1/admin/requests/{reference}",
+            get(crate::admin::overview::request_evidence),
+        )
+        .route(
+            "/api/v1/admin/workspaces/{workspace}/limits",
+            get(crate::admin::workspace_spending::admin_list),
+        )
+        .route(
+            "/api/v1/admin/workspaces/{workspace}/limits/{currency}",
+            axum::routing::put(crate::admin::workspace_spending::admin_write)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/v1/admin/providers/connections",
             get(crate::vendors::list).post(crate::vendors::create),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/onboard",
+            post(crate::vendors::onboard),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/onboarding",
+            get(crate::vendors::onboarding_state),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/verify",
+            post(crate::vendors::start_verify_credential),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/rotate",
+            post(crate::vendors::start_rotate_candidate),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/rotate/{job_id}/confirm",
+            post(crate::vendors::confirm_rotate_candidate),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/rotate/{job_id}/cancel",
+            post(crate::vendors::cancel_rotate_candidate),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/impact",
+            get(crate::vendors::pause_impact),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/pause",
+            post(crate::vendors::pause_credential),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/resume",
+            post(crate::vendors::resume_credential),
         )
         .route(
             "/api/v1/admin/routing",
@@ -1450,8 +1571,38 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
             get(crate::vendors::publication::status),
         )
         .route(
+            "/api/v1/admin/providers/agreements/parse",
+            axum::routing::post(crate::vendors::agreements::parse_expression)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/providers/{id}/agreements",
+            get(crate::vendors::agreements::list)
+                .post(crate::vendors::agreements::upsert)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/providers/{id}/agreements/{agreement_id}/cancel",
+            axum::routing::post(crate::vendors::agreements::cancel)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/admin/providers/{id}/breakdowns",
+            get(crate::vendors::agreements::settlement_breakdowns),
+        )
+        .route(
+            "/api/v1/admin/providers/attempts/{attempt_id}/reconcile",
+            axum::routing::post(crate::vendors::agreements::reconcile_attempt)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/admin/providers/openrouter/endpoints",
+            get(crate::vendors::agreements::openrouter_endpoints),
+        )
+        .route(
             "/api/v1/admin/providers/connections/{id}",
-            axum::routing::put(crate::vendors::update),
+            axum::routing::put(crate::vendors::update)
+                .patch(crate::vendors::rename_connection_alias),
         )
         .route(
             "/api/v1/admin/providers/connections/{id}/retire",
@@ -1572,10 +1723,18 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
             axum::routing::post(crate::vendors::check_model),
         )
         .route(
+            "/api/v1/admin/providers/connections/{id}/recovery",
+            axum::routing::put(crate::vendors::set_rate_recovery),
+        )
+        .route(
             "/api/v1/admin/providers/connections/{id}/health",
             get(crate::vendors::list_model_health)
                 .post(crate::vendors::probe_model_health)
                 .delete(crate::vendors::clear_model_health),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/protocols",
+            axum::routing::post(crate::vendors::qualify_model_protocols),
         )
         .route(
             "/api/v1/workspaces/{workspace}/spending-limit",
@@ -2393,12 +2552,33 @@ async fn enterprise_ready(
 ///           "type": "string",
 ///           "pattern": "^[0-9]+$"
 ///         },
+///         "prompt_per_million": {
+///           "type": "string",
+///           "description": "Human-readable decimal price per million input tokens."
+///         },
+///         "completion_per_million": {
+///           "type": "string",
+///           "description": "Human-readable decimal price per million output tokens."
+///         },
 ///         "cached_prompt_rate": {
 ///           "type": [
 ///             "string",
 ///             "null"
 ///           ],
-///           "pattern": "^[0-9]+$"
+///           "pattern": "^[0-9]+$",
+///           "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+///         },
+///         "cached_prompt_per_million": {
+///           "type": "string",
+///           "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+///         },
+///         "cached_prompt_rate_source": {
+///           "type": "string",
+///           "enum": [
+///             "explicit",
+///             "inherits_prompt"
+///           ],
+///           "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
 ///         },
 ///         "reasoning_completion_rate": {
 ///           "type": [
@@ -2406,7 +2586,19 @@ async fn enterprise_ready(
 ///             "null"
 ///           ],
 ///           "pattern": "^[0-9]+$",
-///           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+///           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+///         },
+///         "reasoning_completion_per_million": {
+///           "type": "string",
+///           "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+///         },
+///         "reasoning_completion_rate_source": {
+///           "type": "string",
+///           "enum": [
+///             "explicit",
+///             "inherits_completion"
+///           ],
+///           "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
 ///         },
 ///         "cache_write_prompt_rate": {
 ///           "type": [
@@ -2414,7 +2606,27 @@ async fn enterprise_ready(
 ///             "null"
 ///           ],
 ///           "pattern": "^[0-9]+$",
-///           "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+///           "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+///         },
+///         "cache_write_prompt_per_million": {
+///           "type": "string",
+///           "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+///         },
+///         "cache_write_prompt_rate_source": {
+///           "type": "string",
+///           "enum": [
+///             "explicit",
+///             "inherits_prompt"
+///           ],
+///           "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+///         },
+///         "minimum_charge": {
+///           "type": "string",
+///           "description": "Human-readable decimal minimum charge per completed request."
+///         },
+///         "request_fee": {
+///           "type": "string",
+///           "description": "Human-readable decimal fixed fee per completed request."
 ///         },
 ///         "context_tiers": {
 ///           "type": "array",
@@ -2466,10 +2678,46 @@ async fn enterprise_ready(
 ///                 ],
 ///                 "pattern": "^[0-9]+$",
 ///                 "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+///               },
+///               "prompt_per_million": {
+///                 "type": "string"
+///               },
+///               "completion_per_million": {
+///                 "type": "string"
+///               },
+///               "cached_prompt_per_million": {
+///                 "type": "string"
+///               },
+///               "cached_prompt_rate_source": {
+///                 "type": "string",
+///                 "enum": [
+///                   "explicit",
+///                   "inherits_prompt"
+///                 ]
+///               },
+///               "cache_write_prompt_per_million": {
+///                 "type": "string"
+///               },
+///               "cache_write_prompt_rate_source": {
+///                 "type": "string",
+///                 "enum": [
+///                   "explicit",
+///                   "inherits_prompt"
+///                 ]
+///               },
+///               "reasoning_completion_per_million": {
+///                 "type": "string"
+///               },
+///               "reasoning_completion_rate_source": {
+///                 "type": "string",
+///                 "enum": [
+///                   "explicit",
+///                   "inherits_completion"
+///                 ]
 ///               }
 ///             }
 ///           },
-///           "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+///           "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
 ///         },
 ///         "pricing_source": {
 ///           "type": "string",
@@ -2512,20 +2760,64 @@ fn parse_rate_i64(obj: &serde_json::Map<String, Value>, key: &str) -> Option<i64
 }
 
 fn enrich_tier_decimals(obj: &mut serde_json::Map<String, Value>) {
-    for (src, dst) in [
-        ("prompt_rate", "prompt_per_million"),
-        ("completion_rate", "completion_per_million"),
-        ("cached_prompt_rate", "cached_prompt_per_million"),
-        ("cache_write_prompt_rate", "cache_write_prompt_per_million"),
+    let prompt_nanos = parse_rate_i64(obj, "prompt_rate");
+    let completion_nanos = parse_rate_i64(obj, "completion_rate");
+    if let Some(nanos) = prompt_nanos {
+        obj.insert(
+            "prompt_per_million".to_owned(),
+            Value::String(crate::customer_response::format_nanos_decimal(nanos)),
+        );
+    }
+    if let Some(nanos) = completion_nanos {
+        obj.insert(
+            "completion_per_million".to_owned(),
+            Value::String(crate::customer_response::format_nanos_decimal(nanos)),
+        );
+    }
+    // Preserve raw nullable stored category rates untouched (`null` stays `null`,
+    // explicit `"0"` stays `"0"`). Expose effective per-million decimals and explicit
+    // inheritance semantics matching actual settlement (`TokenRates::charge_with_cache_write`),
+    // where an unspecified category falls back to this schedule/tier's own ordinary
+    // prompt or completion rate. Never invent rates when the base rate itself is unknown.
+    for (src, dst, source_key, fallback_base, inherited_label) in [
+        (
+            "cached_prompt_rate",
+            "cached_prompt_per_million",
+            "cached_prompt_rate_source",
+            prompt_nanos,
+            "inherits_prompt",
+        ),
+        (
+            "cache_write_prompt_rate",
+            "cache_write_prompt_per_million",
+            "cache_write_prompt_rate_source",
+            prompt_nanos,
+            "inherits_prompt",
+        ),
         (
             "reasoning_completion_rate",
             "reasoning_completion_per_million",
+            "reasoning_completion_rate_source",
+            completion_nanos,
+            "inherits_completion",
         ),
     ] {
-        if let Some(nanos) = parse_rate_i64(obj, src) {
+        if let Some(explicit_nanos) = parse_rate_i64(obj, src) {
             obj.insert(
                 dst.to_owned(),
-                Value::String(crate::customer_response::format_nanos_decimal(nanos)),
+                Value::String(crate::customer_response::format_nanos_decimal(
+                    explicit_nanos,
+                )),
+            );
+            obj.insert(source_key.to_owned(), Value::String("explicit".to_owned()));
+        } else if let Some(base_nanos) = fallback_base {
+            obj.insert(
+                dst.to_owned(),
+                Value::String(crate::customer_response::format_nanos_decimal(base_nanos)),
+            );
+            obj.insert(
+                source_key.to_owned(),
+                Value::String(inherited_label.to_owned()),
             );
         }
     }
@@ -2696,12 +2988,7 @@ async fn build_public_model_list(
             };
             let created = route.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
             let capabilities = full_model_capabilities(model, route, is_video);
-            let chat_completions = capabilities["chat_completions"].as_bool().unwrap_or(false);
-            let max_output_tokens = if is_video || route.supports_embeddings || !chat_completions {
-                Value::Null
-            } else {
-                json!(crate::vendors::effective_max_output_tokens(route))
-            };
+            let max_output_tokens = public_model_max_output_tokens(route, &capabilities, is_video);
             let architecture = model_architecture(model, route, is_video);
             let pricing = openrouter_compatible_pricing(customer_pricing.as_ref());
             let display_name = route.catalog.name.as_deref().unwrap_or(model.as_str());
@@ -3066,18 +3353,20 @@ fn openrouter_compatible_pricing(customer_pricing: Option<&Value>) -> Value {
             Value::String(crate::customer_response::format_nanos_decimal(request_fee)),
         );
     }
-    if let Some(cached) = parse_rate_i64(obj, "cached_prompt_rate") {
-        pricing.insert(
-            "input_cache_read".to_owned(),
-            Value::String(format_nanos_per_million_as_per_token(cached)),
-        );
-    }
-    if let Some(cache_write) = parse_rate_i64(obj, "cache_write_prompt_rate") {
-        pricing.insert(
-            "input_cache_write".to_owned(),
-            Value::String(format_nanos_per_million_as_per_token(cache_write)),
-        );
-    }
+    // When no separate cached/cache-write override is configured, settlement bills those
+    // subsets at the ordinary prompt_rate; expose the effective per-token rate so
+    // OpenRouter/OpenAI-compatible clients do not misestimate cached reads as free ($0).
+    let effective_cached = parse_rate_i64(obj, "cached_prompt_rate").unwrap_or(prompt_rate);
+    pricing.insert(
+        "input_cache_read".to_owned(),
+        Value::String(format_nanos_per_million_as_per_token(effective_cached)),
+    );
+    let effective_cache_write =
+        parse_rate_i64(obj, "cache_write_prompt_rate").unwrap_or(prompt_rate);
+    pricing.insert(
+        "input_cache_write".to_owned(),
+        Value::String(format_nanos_per_million_as_per_token(effective_cache_write)),
+    );
     Value::Object(pricing)
 }
 
@@ -3128,6 +3417,22 @@ fn model_supports_reasoning(model: &crate::config::ModelConfig, is_video: bool) 
         })
 }
 
+fn public_model_max_output_tokens(
+    route: &crate::config::ModelConfig,
+    capabilities: &Value,
+    is_video: bool,
+) -> Value {
+    let text_generation = capabilities["chat_completions"].as_bool().unwrap_or(false)
+        || capabilities["messages"].as_bool().unwrap_or(false)
+        || capabilities["responses"].as_bool().unwrap_or(false)
+        || capabilities["generate_content"].as_bool().unwrap_or(false);
+    if is_video || route.supports_embeddings || !text_generation {
+        Value::Null
+    } else {
+        json!(crate::vendors::effective_max_output_tokens(route))
+    }
+}
+
 fn full_model_capabilities(
     alias: &str,
     model: &crate::config::ModelConfig,
@@ -3138,14 +3443,18 @@ fn full_model_capabilities(
         && !model.supports_embeddings
         && model.protocol().supports_chat_completions()
         && !niu_media::has_non_chat_modality_token(&model.upstream_model);
+    let generate_content = !is_video && model.supports_generate_content;
+    let generate_content_streaming = !is_video && model.supports_generate_content_streaming;
+    let gemini_native = model.provider == "gemini" && generate_content;
     let streaming =
         !is_video && !model.supports_embeddings && model.protocol().supports_streaming();
-    let tools =
-        chat_completions && model.protocol().is_openai_compatible() && model.supports_tool_calls;
-    let streaming_tool_calls = tools && streaming && model.supports_streaming_tool_calls;
-    let structured_output = chat_completions
-        && model.protocol().is_openai_compatible()
-        && model.supports_structured_output;
+    let openai_chat_tools = chat_completions && model.protocol().is_openai_compatible();
+    let tools = (openai_chat_tools || gemini_native) && model.supports_tool_calls;
+    let streaming_tool_calls = tools
+        && ((openai_chat_tools && streaming) || (gemini_native && generate_content_streaming))
+        && model.supports_streaming_tool_calls;
+    let structured_output =
+        (openai_chat_tools || gemini_native) && model.supports_structured_output;
     let image_generation =
         !is_video && super::inference::model_supports_image_output_for_alias(alias, model);
     let reasoning = model_supports_reasoning(model, is_video);
@@ -3162,8 +3471,8 @@ fn full_model_capabilities(
         "messages_tools": !is_video && model.supports_messages_tools,
         "messages_streaming_tools": !is_video && model.supports_messages_streaming_tools,
         "responses": !is_video && model.supports_responses,
-        "generate_content": !is_video && model.supports_generate_content,
-        "generate_content_streaming": !is_video && model.supports_generate_content_streaming,
+        "generate_content": generate_content,
+        "generate_content_streaming": generate_content_streaming,
         "video": is_video,
         "reasoning": reasoning,
         "input_modalities": input_modalities,
@@ -3254,6 +3563,7 @@ fn commercial_model_readiness(
     }
     if let Some(health) = ctx.unhealthy_models.get(name) {
         let issue = match health.status.as_str() {
+            "rate_limited" => "upstream_rate_limited",
             "region_unavailable" => "upstream_region_unavailable",
             "not_found" => "upstream_model_not_found",
             _ => "upstream_refused",
@@ -4499,12 +4809,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
             let created = model.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
             let is_video = video_configuration.is_some();
             let base_caps = full_model_capabilities(name, model, is_video);
-            let chat_completions = base_caps["chat_completions"].as_bool().unwrap_or(false);
-            let max_output_tokens = if is_video || model.supports_embeddings || !chat_completions {
-                Value::Null
-            } else {
-                json!(crate::vendors::effective_max_output_tokens(model))
-            };
+            let max_output_tokens = public_model_max_output_tokens(model, &base_caps, is_video);
             let architecture = model_architecture(name, model, is_video);
             let pricing = openrouter_compatible_pricing(customer_pricing.as_ref());
             let display_name = model.catalog.name.as_deref().unwrap_or(name.as_str());
@@ -5041,5 +5346,189 @@ mod tests {
         assert!(!media.contains_key("revision"));
         assert!(!media.contains_key("definition_revision"));
         assert_eq!(media["channel"], "default");
+    }
+
+    #[test]
+    fn enrich_customer_pricing_exposes_effective_fallbacks_preserves_null_zero_tiers_and_unknown() {
+        // 1. Unspecified category rates inherit ordinary prompt/completion while keeping raw null.
+        let mut fallback = json!({
+            "currency": "USD",
+            "prompt_rate": "1000000000",
+            "completion_rate": "2000000000",
+            "cached_prompt_rate": null,
+            "cache_write_prompt_rate": null,
+            "reasoning_completion_rate": null,
+            "context_tiers": [
+                {
+                    "minimum_input_tokens": "200000",
+                    "prompt_rate": "3000000000",
+                    "completion_rate": "6000000000",
+                    "cached_prompt_rate": null,
+                    "cache_write_prompt_rate": "0",
+                    "reasoning_completion_rate": null
+                }
+            ]
+        });
+        enrich_customer_pricing_decimals(&mut fallback);
+        assert!(fallback["cached_prompt_rate"].is_null());
+        assert!(fallback["cache_write_prompt_rate"].is_null());
+        assert!(fallback["reasoning_completion_rate"].is_null());
+        assert_eq!(fallback["prompt_per_million"], "1");
+        assert_eq!(fallback["completion_per_million"], "2");
+        assert_eq!(fallback["cached_prompt_per_million"], "1");
+        assert_eq!(fallback["cached_prompt_rate_source"], "inherits_prompt");
+        assert_eq!(fallback["cache_write_prompt_per_million"], "1");
+        assert_eq!(
+            fallback["cache_write_prompt_rate_source"],
+            "inherits_prompt"
+        );
+        assert_eq!(fallback["reasoning_completion_per_million"], "2");
+        assert_eq!(
+            fallback["reasoning_completion_rate_source"],
+            "inherits_completion"
+        );
+        // Context tier inherits its OWN prompt/completion rates (not base schedule), and preserves explicit 0.
+        let tier = &fallback["context_tiers"][0];
+        assert!(tier["cached_prompt_rate"].is_null());
+        assert_eq!(tier["cached_prompt_per_million"], "3");
+        assert_eq!(tier["cached_prompt_rate_source"], "inherits_prompt");
+        assert_eq!(tier["cache_write_prompt_rate"], "0");
+        assert_eq!(tier["cache_write_prompt_per_million"], "0");
+        assert_eq!(tier["cache_write_prompt_rate_source"], "explicit");
+        assert_eq!(tier["reasoning_completion_per_million"], "6");
+        assert_eq!(
+            tier["reasoning_completion_rate_source"],
+            "inherits_completion"
+        );
+        // OpenRouter-compatible pricing mirrors effective per-token cache read/write rates.
+        let or_pricing = openrouter_compatible_pricing(Some(&fallback));
+        assert_eq!(or_pricing["prompt"], "0.000001");
+        assert_eq!(or_pricing["completion"], "0.000002");
+        assert_eq!(or_pricing["input_cache_read"], "0.000001");
+        assert_eq!(or_pricing["input_cache_write"], "0.000001");
+
+        // 2. Explicit zero cached rate stays explicit 0 (never overwritten by prompt_rate).
+        let mut explicit_zero = json!({
+            "currency": "USD",
+            "prompt_rate": "1000000000",
+            "completion_rate": "2000000000",
+            "cached_prompt_rate": "0",
+            "cache_write_prompt_rate": "250000000",
+            "reasoning_completion_rate": "0",
+            "context_tiers": []
+        });
+        enrich_customer_pricing_decimals(&mut explicit_zero);
+        assert_eq!(explicit_zero["cached_prompt_rate"], "0");
+        assert_eq!(explicit_zero["cached_prompt_per_million"], "0");
+        assert_eq!(explicit_zero["cached_prompt_rate_source"], "explicit");
+        assert_eq!(explicit_zero["cache_write_prompt_per_million"], "0.25");
+        assert_eq!(explicit_zero["cache_write_prompt_rate_source"], "explicit");
+        assert_eq!(explicit_zero["reasoning_completion_per_million"], "0");
+        assert_eq!(
+            explicit_zero["reasoning_completion_rate_source"],
+            "explicit"
+        );
+        let or_zero = openrouter_compatible_pricing(Some(&explicit_zero));
+        assert_eq!(or_zero["input_cache_read"], "0");
+        assert_eq!(or_zero["input_cache_write"], "0.00000025");
+
+        // 3. Unknown base rates never fabricate effective cached/reasoning rates.
+        let mut unknown = json!({
+            "currency": "USD",
+            "cached_prompt_rate": null,
+            "cache_write_prompt_rate": null,
+            "reasoning_completion_rate": null
+        });
+        enrich_customer_pricing_decimals(&mut unknown);
+        assert!(unknown.get("cached_prompt_per_million").is_none());
+        assert!(unknown.get("cached_prompt_rate_source").is_none());
+        assert!(unknown.get("cache_write_prompt_per_million").is_none());
+        assert!(unknown.get("reasoning_completion_per_million").is_none());
+        assert!(openrouter_compatible_pricing(Some(&unknown)).is_null());
+    }
+
+    #[test]
+    fn native_gemini_projects_max_output_tokens_and_capabilities_without_claiming_chat() {
+        let mut gemini = crate::config::ModelConfig {
+            catalog: crate::catalog_metadata::CatalogMetadata {
+                context_length: Some(1_048_576),
+                max_completion_tokens: Some(65_536),
+                ..Default::default()
+            },
+            provider: "gemini".to_owned(),
+            upstream_model: "gemini-4-neon".to_owned(),
+            api_key_env: "NIU_MANAGED_CREDENTIAL".to_owned(),
+            public_catalog: true,
+            supports_embeddings: false,
+            supports_embedding_dimensions: false,
+            supports_embedding_base64: false,
+            supports_tool_calls: true,
+            supports_streaming_tool_calls: true,
+            supports_structured_output: true,
+            supports_responses: false,
+            supports_messages: false,
+            supports_messages_streaming: false,
+            supports_messages_tools: false,
+            supports_messages_streaming_tools: false,
+            supports_generate_content: true,
+            supports_generate_content_streaming: true,
+            supports_decisions: false,
+            api_base: Some("https://generativelanguage.googleapis.com/v1beta".to_owned()),
+            pricing: None,
+        };
+
+        let caps = full_model_capabilities("google/gemini-4-neon", &gemini, false);
+        assert_eq!(caps["chat_completions"], false);
+        assert_eq!(caps["streaming"], false);
+        assert_eq!(caps["generate_content"], true);
+        assert_eq!(caps["generate_content_streaming"], true);
+        assert_eq!(caps["tool_calls"], true);
+        assert_eq!(caps["streaming_tool_calls"], true);
+        assert_eq!(caps["structured_output"], true);
+
+        let gen_caps = configured_generation_capabilities("google/gemini-4-neon", &gemini, None);
+        assert_eq!(gen_caps["chat"], false);
+        assert_eq!(gen_caps["image"], false);
+        assert_eq!(gen_caps["video"], false);
+
+        let max_output_tokens = public_model_max_output_tokens(&gemini, &caps, false);
+        assert_eq!(max_output_tokens, json!(65_536));
+
+        let projected = project_gemini_model_entry(&json!({
+            "id": "google/gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "description": null,
+            "context_length": 1_048_576,
+            "max_output_tokens": max_output_tokens,
+            "capabilities": caps
+        }));
+        assert_eq!(projected["inputTokenLimit"], 1_048_576);
+        assert_eq!(projected["outputTokenLimit"], 65_536);
+        assert_eq!(
+            projected["supportedGenerationMethods"],
+            json!(["generateContent", "streamGenerateContent"])
+        );
+
+        // Explicit opt-outs stay false in projected capabilities while max_output_tokens remains populated.
+        gemini.supports_tool_calls = false;
+        gemini.supports_streaming_tool_calls = false;
+        gemini.supports_structured_output = false;
+        let opted_out_caps = full_model_capabilities("google/gemini-4-neon", &gemini, false);
+        assert_eq!(opted_out_caps["chat_completions"], false);
+        assert_eq!(opted_out_caps["generate_content"], true);
+        assert_eq!(opted_out_caps["tool_calls"], false);
+        assert_eq!(opted_out_caps["streaming_tool_calls"], false);
+        assert_eq!(opted_out_caps["structured_output"], false);
+        assert_eq!(
+            public_model_max_output_tokens(&gemini, &opted_out_caps, false),
+            json!(65_536)
+        );
+
+        // Video and embedding routes continue reporting null max_output_tokens.
+        assert!(public_model_max_output_tokens(&gemini, &opted_out_caps, true).is_null());
+        gemini.supports_embeddings = true;
+        gemini.supports_generate_content = false;
+        let embed_caps = full_model_capabilities("google/gemini-embed", &gemini, false);
+        assert!(public_model_max_output_tokens(&gemini, &embed_caps, false).is_null());
     }
 }

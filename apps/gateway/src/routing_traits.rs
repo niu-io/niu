@@ -73,6 +73,7 @@ pub(crate) fn supports(protocol: Protocol, request_trait: RequestTrait) -> bool 
             request_trait,
             TokenBounds | EmbeddingDimensions | EmbeddingBase64
         ),
+        Protocol::Decisions => matches!(request_trait, TokenBounds | Vision),
         Protocol::VideoText => false,
     }
 }
@@ -119,6 +120,10 @@ fn unsupported_message(protocol: Protocol, request_trait: RequestTrait) -> &'sta
         (Protocol::GenerateContent, Reasoning) => {
             "GenerateContent requests do not support thinking configuration"
         }
+        (Protocol::Decisions, Streaming) => {
+            "System One structured decisions do not support streaming requests"
+        }
+        (Protocol::Decisions, _) => "System One structured decisions do not support this trait",
         (Protocol::VideoText, _) => "Video text requests are not routable through model pools",
         // Supported trait/protocol pairs never reach this helper. Keep a
         // defensive message for future matrix edits instead of a silent pass.
@@ -187,6 +192,7 @@ impl RequestTraits {
             embedding_base64: self.embedding_base64,
             vision: self.vision,
             reasoning: self.reasoning,
+            decisions: protocol == Protocol::Decisions,
             estimated_input_tokens: self.estimated_input_tokens,
             requested_output_tokens: self.requested_output_tokens,
         }
@@ -203,12 +209,90 @@ pub(crate) fn extract(protocol: Protocol, body: &Value) -> RequestTraits {
         Protocol::Messages => messages(body),
         Protocol::GenerateContent => generate_content(body),
         Protocol::Embeddings => embeddings(body),
+        Protocol::Decisions => RequestTraits::default(),
         Protocol::VideoText => RequestTraits::default(),
     }
 }
 
 fn bool_field(body: &Value, field: &str) -> bool {
     body.get(field).and_then(Value::as_bool) == Some(true)
+}
+
+/// Returns `true` when an OpenAI-compatible Chat or Responses request actively
+/// asks for reasoning execution. Explicit disable hints (`reasoning: { enabled: false }`,
+/// `reasoning: { effort: "none" }`, `reasoning: { max_tokens: 0 }`, `reasoning_effort: "none"`,
+/// `include_reasoning: false`, or `null`) do not require reasoning capability.
+fn openai_reasoning_requested(body: &Value) -> bool {
+    let reasoning_active = body.get("reasoning").is_some_and(|value| match value {
+        Value::Null => false,
+        Value::Bool(enabled) => *enabled,
+        Value::Object(opts) => {
+            let disabled = opts.get("enabled") == Some(&Value::Bool(false))
+                || opts
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .is_some_and(|effort| effort.eq_ignore_ascii_case("none"))
+                || opts.get("max_tokens").and_then(Value::as_i64) == Some(0);
+            !disabled
+        }
+        _ => true,
+    });
+    let effort_active = body
+        .get("reasoning_effort")
+        .is_some_and(|value| match value {
+            Value::Null => false,
+            Value::String(effort) => !effort.eq_ignore_ascii_case("none"),
+            _ => true,
+        });
+    let include_active = body.get("include_reasoning").and_then(Value::as_bool) == Some(true);
+    reasoning_active || effort_active || include_active
+}
+
+fn messages_reasoning_requested(body: &Value) -> bool {
+    let thinking_active = body.get("thinking").is_some_and(|value| match value {
+        Value::Null => false,
+        Value::Object(opts) => !opts
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("disabled")),
+        _ => true,
+    });
+    let effort_active = body
+        .pointer("/output_config/effort")
+        .is_some_and(|value| match value {
+            Value::Null => false,
+            Value::String(effort) => !effort.eq_ignore_ascii_case("none"),
+            _ => true,
+        });
+    thinking_active || effort_active
+}
+
+fn generate_content_reasoning_requested(body: &Value) -> bool {
+    let check = |value: &Value| match value {
+        Value::Null => false,
+        Value::Object(opts) => {
+            let zero_budget = opts
+                .get("thinkingBudget")
+                .or_else(|| opts.get("thinking_budget"))
+                .and_then(Value::as_i64)
+                == Some(0);
+            let include_thoughts = opts
+                .get("includeThoughts")
+                .or_else(|| opts.get("include_thoughts"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            let level_active = opts
+                .get("thinkingLevel")
+                .or_else(|| opts.get("thinking_level"))
+                .and_then(Value::as_str)
+                .is_some_and(|level| !level.eq_ignore_ascii_case("none"));
+            !(zero_budget && !include_thoughts && !level_active)
+        }
+        _ => true,
+    };
+    body.pointer("/generationConfig/thinkingConfig")
+        .is_some_and(check)
+        || body.pointer("/thinkingConfig").is_some_and(check)
 }
 
 fn estimate_tokens(chars: usize) -> u64 {
@@ -259,9 +343,7 @@ fn chat(body: &Value) -> RequestTraits {
             .and_then(Value::as_str),
         Some("json_object" | "json_schema")
     );
-    traits.reasoning = body.get("reasoning").is_some()
-        || body.get("reasoning_effort").is_some()
-        || body.get("include_reasoning").and_then(Value::as_bool) == Some(true);
+    traits.reasoning = openai_reasoning_requested(body);
     traits.vision = has_vision;
     traits.estimated_input_tokens = Some(estimate_tokens(input_chars));
     traits.requested_output_tokens = body
@@ -293,8 +375,7 @@ fn responses(body: &Value) -> RequestTraits {
         body.pointer("/text/format/type").and_then(Value::as_str),
         Some("json_object" | "json_schema")
     ) || body.get("response_format").is_some();
-    traits.reasoning = body.get("reasoning").is_some()
-        || body.get("reasoning_effort").is_some()
+    traits.reasoning = openai_reasoning_requested(body)
         || body
             .get("include")
             .and_then(Value::as_array)
@@ -329,8 +410,7 @@ fn messages(body: &Value) -> RequestTraits {
     traits.structured_output = body.pointer("/output_config/format").is_some()
         || body.pointer("/output_config/response_format").is_some()
         || body.get("response_format").is_some();
-    traits.reasoning =
-        body.get("thinking").is_some() || body.pointer("/output_config/effort").is_some();
+    traits.reasoning = messages_reasoning_requested(body);
     traits.vision = body.get("messages").is_some_and(message_list_has_media);
     let mut input_chars = content_chars(&body["system"]);
     if let Some(messages) = body.get("messages").and_then(Value::as_array) {
@@ -367,8 +447,7 @@ fn generate_content(body: &Value) -> RequestTraits {
             || body
                 .pointer("/generationConfig/responseJsonSchema")
                 .is_some(),
-        reasoning: body.pointer("/generationConfig/thinkingConfig").is_some()
-            || body.pointer("/thinkingConfig").is_some(),
+        reasoning: generate_content_reasoning_requested(body),
         vision: body.get("contents").is_some_and(|contents| {
             contains_any_key(
                 contents,
@@ -841,6 +920,79 @@ mod tests {
             "output_config": {"format": {"type": "json_schema", "schema": {"type": "object"}}}
         });
         assert!(extract(Protocol::Messages, &structured).structured_output);
+    }
+
+    #[test]
+    fn explicit_reasoning_disable_controls_do_not_require_reasoning_capability() {
+        for payload in [
+            json!({
+                "model": "openai/qwen2.5-0.5b-instruct",
+                "messages": [{"role": "user", "content": "outline"}],
+                "reasoning": {"enabled": false},
+                "response_format": {"type": "json_object"}
+            }),
+            json!({
+                "model": "openai/qwen2.5-0.5b-instruct",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning": {"effort": "none"}
+            }),
+            json!({
+                "model": "openai/qwen2.5-0.5b-instruct",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning": {"max_tokens": 0}
+            }),
+            json!({
+                "model": "openai/qwen2.5-0.5b-instruct",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "none"
+            }),
+            json!({
+                "model": "openai/qwen2.5-0.5b-instruct",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning": null
+            }),
+        ] {
+            let traits = extract(Protocol::Chat, &payload);
+            assert!(
+                !traits.reasoning,
+                "disable hint must not mark reasoning required: {payload}"
+            );
+        }
+
+        let active_chat = json!({
+            "model": "openai/qwen2.5-0.5b-instruct",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "store": false,
+            "max_completion_tokens": 32,
+            "reasoning": {"effort": "low"}
+        });
+        let traits = extract(Protocol::Chat, &active_chat);
+        assert!(traits.reasoning);
+        assert!(traits.streaming);
+        assert_eq!(traits.requested_output_tokens, Some(32));
+
+        let disabled_responses = json!({
+            "model": "openai/qwen2.5-0.5b-instruct",
+            "input": "hi",
+            "reasoning": {"enabled": false}
+        });
+        assert!(!extract(Protocol::Responses, &disabled_responses).reasoning);
+
+        let disabled_messages = json!({
+            "model": "anthropic/claude",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "disabled"}
+        });
+        assert!(!extract(Protocol::Messages, &disabled_messages).reasoning);
+
+        let disabled_gemini = json!({
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}
+        });
+        assert!(!extract(Protocol::GenerateContent, &disabled_gemini).reasoning);
     }
 
     #[test]

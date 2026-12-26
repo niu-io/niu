@@ -2,9 +2,9 @@
 
 Tracking: `niu-gh3`. Status 2026-11-05: implemented in the current tree. The legacy SHA-256 review write APIs, SDK helpers and generated documentation are retired; the database keeps historical review and revocation records, and existing legacy offers remain eligible under their original expiry and revocation rules. Remaining migration work is listed at the end of this document.
 
-Connecting a Provider with an API key and discovering its models is an integration task. It must not require a commercial review or represent a credential as a successful upstream verification. Internal, owner-funded use remains separate from platform resale.
+An authorized key confirmation initiates setup and discovery. Saving a key never establishes successful inference or expands spending authority. All accounts use [one onboarding workflow](../product/provider-onboarding.md).
 
-For resale, an authorized platform administrator must explicitly enable an offer for its current model and agreed purchase-rate revision. The enable action is the commercial authorization: it must identify the exact Provider, offer and revision, record the responsible actor, and create an immutable authorization record. Publishing a rate, importing models or saving a credential alone must not enable an offer. An offer also requires a matching enabled route and credential; a workspace needs its own selling price, authorization and sufficient funds. None of these records proves live upstream availability.
+Niu must establish supply authorization for the exact Provider, offer and purchase revision. Apply an existing valid grant automatically within its scope, with immutable evidence of the actor and covered revision. A revision-bound grant cannot silently migrate to a new price. Only missing authority calls for a new decision. Publishing a price, discovering a model or saving a credential alone grants no authority. Verify routing, credentials, customer pricing, workspace authorization, credit and live execution independently.
 
 ## Lifecycle and compatibility
 
@@ -16,7 +16,7 @@ For resale, an authorized platform administrator must explicitly enable an offer
 
 ## Verification requirements
 
-Exercise the complete migration from an existing database containing active, expired and revoked legacy reviews and historical attempts. Test installation and platform-administrator authorization, denied ordinary users and Provider members, stale revisions, repeated enable and pause, credential and model changes, and concurrent invalidation between admission and dispatch. Verify text and media admission separately, including media liability bounds and customer balance isolation. Confirm that imported routes without an explicitly enabled offer are not exposed as sellable inventory, and that no customer-facing response reveals procurement rates. Verify key-only onboarding, discovery failure and recovery, and truthful availability in internal and resale modes in the rendered application.
+Exercise the complete migration from an existing database containing active, expired and revoked legacy reviews and historical attempts. Test installation and platform-administrator authorization, denied ordinary users and Provider members, stale revisions, repeated enable and pause, credential and model changes, and concurrent invalidation between admission and dispatch. Verify text and media admission separately, including media liability bounds and customer balance isolation. Confirm that imported routes without an explicitly enabled offer are not exposed as sellable inventory, and that no customer-facing response reveals procurement rates. Verify key-only onboarding, discovery failure and recovery, and truthful availability for prepaid and approved unlimited-credit accounts in the rendered application.
 
 ## Implementation record (2026-11-05)
 

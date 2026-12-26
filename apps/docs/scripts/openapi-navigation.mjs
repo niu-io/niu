@@ -7,7 +7,7 @@ const groups = [
     ['Workspace model routing', 'Customer-owned model policies and execution selections. Explicit delegated capabilities are required; these are separate from platform supply routing.', '^/v1/routing(?:/|$)'],
     ['Model discovery', 'Discover models and their published capabilities.', '^/(?:v1/models(?:/[^/]+)?|catalog/v1/models|api/v1/models)$'],
     ['Chat completions', 'OpenAI-compatible Chat requests, including dashboard-key invocation.', '/chat/completions$'],
-    ['Structured decisions', 'Explicit System 1 decisions validated against a closed caller schema. Separate from Chat generation and Auto path selection.', '^/v1/decisions$'],
+    ['Structured decisions', 'Explicit System 1 decisions and native TypeSafe System One structured judgments. Separate from Chat generation and Auto path selection.', '^/v1/(?:decisions|systemone)$'],
     ['Responses', 'Responses API requests.', '^/v1/responses$'],
     ['Messages and GenerateContent', 'Native protocol compatibility. Read each operation’s supported subset.', '^/(?:v1/messages|v1beta/)'],
     ['Embeddings', 'Embedding requests and supported response encodings.', '^/v1/embeddings$'],
@@ -31,7 +31,7 @@ const groups = [
   ['Workspaces and content', [
     ['Workspace incidents', 'Active incidents observed in the authorized workspace.', '^/api/v1/workspaces/[^/]+/incidents$'],
     ['Agent management review', 'Member review and management of workspace model routing, event subscriptions and evaluation evidence.', '^/api/v1/workspaces/[^/]+/(?:routing|events|evaluations)(?:/|$)'],
-    ['Companies and workspaces', 'Company and workspace discovery and lifecycle.', '^/api/v1/(?:workspaces(?:$|/[^/]+$)|setup/default-workspace|organizations(?:/[^/]+)?$)'],
+    ['Companies and workspaces', 'Company and workspace discovery and lifecycle.', '^/api/v1/(?:workspaces(?:$|/[^/]+(?:/status)?$)|setup/default-workspace|organizations(?:/[^/]+)?$)'],
     ['Chat sessions', 'Saved conversations, drafts, exports and archive state. Saving content does not invoke a model.', '/chats(?:/|$)'],
     ['Generation history', 'Durable generation sessions, saved tasks, artifacts and video request drafts.', '/workspaces/[^/]+/(?:sessions(?:/|$)|tasks(?:/|$)|artifacts(?:/|$)|video/(?:draft|intents))'],
     ['Workspace assets', 'Saved workspace assets and their content.', '/workspaces/[^/]+/assets(?:/|$)'],
@@ -40,16 +40,16 @@ const groups = [
   ]],
   ['Usage and billing', [
     ['Request logs and usage', 'Generation lookups, request history, exports, diagnostics, timing and captured usage reconciliation.', '(?:^/v1/generations?(?:/|$)|/(?:requests|metrics)(?:/|$))'],
-    ['Guardrails', 'Policy configuration, previews, history, key bindings and recorded denials.', '/guardrail'],
+    ['Guardrails', 'Policy configuration, previews, history, key bindings and recorded denials.', '(?:/guardrail|/(?:admin|workspaces/[^/]+)/filters(?:/|$))'],
     ['Financial reports', 'Financial summaries and Provider commercial positions. These are privileged reports, not customer account lifecycle APIs.', '^/api/v1/admin/finance/(?:summary|position)$'],
-    ['Customer balances', 'Company currency balances, limits, reservations, credit, adjustments and transaction history. Amounts are customer-facing, not Provider costs.', '(?:^/(?:api/)?v1/credits$|^/api/v1/admin/customers(?:/[^/]+)?$|/billing/(?:accounts|balance|transactions|entries|reservations|charge-reconciliation|funding)|/spending-limit)'],
-    ['Customer payments', 'Top-up methods, checkout history, payment callbacks and payment gateway integrations. Checkout creation is not confirmation of funding.', '(?:/billing/(?:topups|payment-methods)|^/payments/|^/api/v1/payments/readiness$|^/api/v1/admin/payments(?:/|$))'],
+    ['Customer balances', 'Company currency balances, limits, reservations, credit, adjustments and transaction history. Amounts are customer-facing, not Provider costs.', '(?:^/(?:api/)?v1/credits$|^/api/v1/admin/customers(?:/availability|/[^/]+(?:/status)?)?$|^/api/v1/admin/workspaces/[^/]+/limits(?:/[^/]+)?$|/billing/(?:accounts|balance|transactions|entries|reservations|charge-reconciliation|funding)|/spending-limit)'],
+    ['Customer payments', 'Top-up methods, checkout history, payment callbacks and payment gateway integrations. Checkout creation is not confirmation of funding.', '(?:/billing/(?:topups|payment-methods|bank)|^/payments/|^/api/v1/payments/readiness$|^/api/v1/admin/payments(?:/|$))'],
     ['Branded consumption units', 'Versioned unit definitions, purchase conversion rules, unit tariffs, and unit spending limits. Publication does not activate Credits billing.', '(?:^/api/v1/admin/units(?:/|$)|/billing/units(?:/|$)|/workspaces/[^/]+/units/limit(?:/|$))'],
     ['Customer prices and statements', 'Customer selling prices, price enrollment, invoices and statements. Prices are independent of Provider purchase rates.', '(?:^/api/v1/admin/pricing|^/api/v1/admin/customers/[^/]+/pricing(?:/|$)|/billing(?:/|$))'],
   ]],
   ['Service and compatibility', [
     ['Branding and settings', 'Public branding, theme configuration and runtime settings.', '^/api/v1/(?:public/(?:branding|currency)|admin/(?:branding|configuration|currency))$'],
-    ['Audit and recovery', 'Audit events and financial recovery controls.', '^/api/v1/admin/(?:audit|finance/recovery)$'],
+    ['Audit and recovery', 'Platform overview, audit events and financial recovery controls.', '^/api/v1/admin/(?:audit|overview|finance/recovery)$'],
     ['Service health', 'Process health, readiness, OpenAPI discovery, and composed extension readiness.', '^/(?:healthz|readyz|enterprise/readyz|openapi\\.(?:json|yaml))$'],
     ['Workspace connections', 'Workspace OAuth connections such as Codex.', '/codex-connections(?:/|$)'],
   ]],
@@ -90,6 +90,14 @@ export function deriveOperationAuthority(path, method, operation) {
       principals: ['workspace_api_key', 'console_key_selection'],
       required_capability: path === '/v1/key' || path === '/v1/auth/key' || path === '/v1/generation' || path === '/v1/generations' || path.startsWith('/v1/generations/') || !isMutation ? 'read' : 'inference',
       scope: 'workspace',
+    };
+  }
+  if (/^\/api\/v1\/admin\/providers\/(?:agreements|openrouter|attempts|[^/]+\/(?:agreements|breakdowns))(?:\/|$)/.test(path)) {
+    return {
+      audience: 'platform',
+      principals: ['platform_admin', 'installation_admin'],
+      required_capability: isMutation ? 'platform_admin' : 'read',
+      scope: 'platform',
     };
   }
   if (/^\/api\/v1\/admin\/providers(?!\/connections(?:\/|$))/.test(path)) {

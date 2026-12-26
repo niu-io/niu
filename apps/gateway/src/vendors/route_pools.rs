@@ -268,6 +268,8 @@ pub async fn put(
             candidates: input.candidates,
             rules: input.rules,
             default_action: input.default_action,
+            selling_price_ready: None,
+            callable_status: None,
         })
         .await
         .map_err(ApiError::from_store)?;
@@ -1340,6 +1342,17 @@ pub async fn member_preview(
         None
     };
 
+    let pricing_ready = pool.selling_price_ready.unwrap_or(true);
+    let blocking_reason: Option<&'static str> = if !pool.enabled {
+        Some("pool_disabled")
+    } else if !pricing_ready {
+        Some("missing_pool_selling_price")
+    } else if winning_priority.is_none() {
+        Some("no_eligible_candidates")
+    } else {
+        None
+    };
+
     Ok(Json(json!({
         "data": {
             "alias": pool.alias,
@@ -1358,7 +1371,9 @@ pub async fn member_preview(
             "default_action": pool.default_action,
             "used_default_action": used_default_action,
             "rejected": false,
-            "routable": winning_priority.is_some(),
+            "pricing_ready": pricing_ready,
+            "blocking_reason": blocking_reason,
+            "routable": winning_priority.is_some() && pricing_ready && pool.enabled,
             "winning_priority": winning_priority,
             "selected_candidates": selected_candidates,
             "eligible_candidates": eligible_candidates,

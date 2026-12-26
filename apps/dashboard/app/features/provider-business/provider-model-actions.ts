@@ -6,12 +6,55 @@ import {
   lookupUpstreamPrice,
   type UpstreamStandardPrice,
 } from './upstream-pricing';
-import type { SingleModelPricingSubmit } from './ModelDiscountDialog';
-import type { ModelRowEntry, ResolvedModelRow } from './ProviderModelsTable';
 import {
   floorSellingScheduleToPurchase,
   type ComparableTextSchedule,
 } from '@/features/retail-pricing/schedule-floor';
+
+export type ModelRowEntry = { connection: ProviderConnection; model: ProviderModel };
+
+export type ResolvedModelRow = {
+  alias: string;
+  /** Unified calling and retail identity (canonical or provider-managed pool alias when present, else route alias). */
+  publicId: string;
+  /** True when this route is backed by a shared canonical or provider-managed unified identity. */
+  isSharedIdentity: boolean;
+  routes: ModelRowEntry[];
+  primary: ModelRowEntry | undefined;
+  offer: ProviderOffer | null;
+  retail: RetailPriceRecord | null;
+  upstream: UpstreamStandardPrice | null;
+  stdInputNanos: string | null;
+  stdOutputNanos: string | null;
+  stdCachedNanos: string | null;
+  stdCacheWriteNanos?: string | null;
+  stdReasoningOutputNanos?: string | null;
+  stdContextTiers?: NonNullable<ProviderOffer['context_tiers']>;
+  discountPercent: number | null;
+  /** Currently callable (enabled, priced, qualified, and healthy). */
+  isActive: boolean;
+  /** Configured enabled with pricing/offer active (may still be temporarily isolated by upstream health). */
+  isConfiguredEnabled: boolean;
+  /** Upstream health or credential cooldown is currently isolating this enabled route. */
+  isUpstreamIsolated: boolean;
+  healthIssue: string | null;
+  offerActiveButMissingRetail: boolean;
+};
+
+export type SingleModelPricingSubmit = {
+  standardInputNanos: string;
+  standardOutputNanos: string;
+  standardCachedInputNanos: string | null;
+  standardCacheWriteNanos?: string | null;
+  standardReasoningOutputNanos?: string | null;
+  discountPercent: number;
+  purchaseInputNanos: string;
+  purchaseOutputNanos: string;
+  purchaseCachedInputNanos: string | null;
+  purchaseCacheWriteNanos?: string | null;
+  purchaseReasoningOutputNanos?: string | null;
+  updateCustomerPrice: boolean;
+};
 
 export function normalizeApiBase(apiBase: string): string {
   return apiBase.trim().replace(/\/+$/, '');
@@ -40,6 +83,14 @@ export function hasEnabledPoolKey(
   return pooledConnectionsFor(connection, allConnections).some(
     candidate => candidate.enabled && candidate.has_credential,
   );
+}
+
+export function needsInitialPrice(row: ResolvedModelRow, connections: ProviderConnection[]): boolean {
+  if (row.isActive || row.isConfiguredEnabled || row.isUpstreamIsolated) return false;
+  if (row.offer?.rate_kind === 'media' || row.routes.some(r => r.model.capabilities?.video_schema)) return false;
+  const priced = row.stdInputNanos !== null && row.stdOutputNanos !== null &&
+    (BigInt(row.stdInputNanos) > 0n || BigInt(row.stdOutputNanos) > 0n);
+  return !priced && row.routes.some(r => hasEnabledPoolKey(r.connection, connections));
 }
 
 function unscaleOfferNanos(offerNanos: string, discountPercent: number | null): string {
@@ -290,6 +341,7 @@ export function shouldAutoSyncCustomerPrice(
   pricing: Omit<SingleModelPricingSubmit, 'updateCustomerPrice'>,
   currency: string,
 ): boolean {
+  if (info.isSharedIdentity && info.retail) return false;
   if (!info.retail) return true;
   const { purchase } = buildStandardAndPurchaseSchedules(info, pricing);
   return isRetailBelowPurchaseSchedule(info.retail, purchase, currency);
@@ -317,9 +369,13 @@ export function buildResolvedModelRow({
   const routes = entriesByAlias.get(alias) ?? [];
   const primary = routes[0];
   const offer = offerByAlias.get(alias) ?? null;
-  const publicId = primary?.model.public_model_id ?? alias;
+  const resolvedPublicModelId = primary?.model.public_model_id ?? offer?.public_model_id ?? null;
+  const publicId = resolvedPublicModelId ?? alias;
+  const isSharedIdentity = Boolean(resolvedPublicModelId);
   const retail = retailPrices.get(publicId) ?? null;
-  const upstream = lookupUpstreamPrice(upstreamPrices, alias, primary?.model.upstream_model);
+  const upstream =
+    lookupUpstreamPrice(upstreamPrices, publicId, primary?.model.upstream_model) ??
+    (publicId !== alias ? lookupUpstreamPrice(upstreamPrices, alias, primary?.model.upstream_model) : null);
 
   let stdInputNanos: string | null = null;
   let stdOutputNanos: string | null = null;
@@ -333,7 +389,7 @@ export function buildResolvedModelRow({
     stdCachedNanos = upstream.cachedInputPer1MNanos;
     stdCacheWriteNanos = upstream.cacheWriteInputPer1MNanos ?? null;
     stdReasoningOutputNanos = upstream.reasoningOutputPer1MNanos ?? null;
-  } else if (!primary?.model.public_model_id && retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
+  } else if (!isSharedIdentity && retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
     stdInputNanos = retail.schedule.prompt_rate;
     stdOutputNanos = retail.schedule.completion_rate;
     stdCachedNanos = retail.schedule.cached_prompt_rate ?? null;
@@ -371,15 +427,26 @@ export function buildResolvedModelRow({
   const routeActive = routes.some(
     r => r.model.enabled && hasEnabledPoolKey(r.connection, connections),
   );
-  const isActive = commercialEnabled
-    ? Boolean(routeActive && offer?.active && offer?.route_ready && (!platformCurrency || Boolean(retail)))
+  const isUpstreamIsolated = Boolean(
+    offer?.upstream_isolated || routes.some(r => Boolean(r.model.upstream_isolated)),
+  );
+  const healthIssue =
+    offer?.health_issue ?? routes.find(r => r.model.health_issue)?.model.health_issue ?? null;
+  const routeConfiguredReady = offer ? (offer.route_configured_enabled ?? offer.route_ready) : false;
+  const isConfiguredEnabled = commercialEnabled
+    ? Boolean(routeActive && offer?.active && routeConfiguredReady && (!platformCurrency || Boolean(retail)))
     : routeActive;
+  const isActive = commercialEnabled
+    ? Boolean(routeActive && offer?.active && offer?.route_ready && !isUpstreamIsolated && (!platformCurrency || Boolean(retail)))
+    : Boolean(routeActive && !isUpstreamIsolated);
   const offerActiveButMissingRetail = Boolean(
-    commercialEnabled && routeActive && offer?.active && offer?.route_ready && platformCurrency && !retail,
+    commercialEnabled && routeActive && offer?.active && routeConfiguredReady && platformCurrency && !retail,
   );
 
   return {
     alias,
+    publicId,
+    isSharedIdentity,
     routes,
     primary,
     offer,
@@ -393,6 +460,9 @@ export function buildResolvedModelRow({
     stdContextTiers,
     discountPercent,
     isActive,
+    isConfiguredEnabled,
+    isUpstreamIsolated,
+    healthIssue,
     offerActiveButMissingRetail,
   };
 }
@@ -456,12 +526,14 @@ export async function activateProviderModel({
   }
   if (!platformCurrency) throw new Error('Configure the platform currency in Settings first.');
 
-  const publicId = targetRoute.model.public_model_id ?? info.alias;
+  const resolvedPublicModelId = targetRoute.model.public_model_id ?? info.offer?.public_model_id ?? null;
+  const publicId = resolvedPublicModelId ?? info.alias;
+  const isShared = Boolean(resolvedPublicModelId);
   const currentOffer = info.offer;
   const { standard, purchase } = buildStandardAndPurchaseSchedules(info, pricing);
 
   // A new supply route must not silently reprice a model sold through other Providers.
-  if (targetRoute.model.public_model_id && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
+  if ((isShared || !pricing.updateCustomerPrice) && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
     throw new Error('Purchase cost exceeds the shared selling price. Review Standard pricing first.');
   }
   await enableRoute();
@@ -479,7 +551,7 @@ export async function activateProviderModel({
   });
 
   const existingRetail = info.retail;
-  if (!existingRetail || (!targetRoute.model.public_model_id && pricing.updateCustomerPrice)) {
+  if (!existingRetail || (!isShared && pricing.updateCustomerPrice)) {
     await request(token, '/api/v1/admin/pricing/standard-prices', 'POST', {
       model_alias: publicId,
       currency: platformCurrency,
@@ -504,7 +576,7 @@ export async function activateProviderModel({
     });
   }
 
-  if (unitTariff && (!existingRetail || !targetRoute.model.public_model_id)) {
+  if (unitTariff && (!existingRetail || !isShared)) {
     const published = await request<{ data?: { revision?: string } }>(
       token,
       '/api/v1/admin/units/tariffs',
@@ -643,7 +715,7 @@ export async function syncProviderPolicyModels({
             await disableProviderModel({ token, providerId, info: row });
             disabled += 1;
           } catch (reason) {
-            failures.push(`${row.alias}: ${reason instanceof Error ? reason.message : 'disable failed'}`);
+            failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'disable failed'}`);
           }
         });
       }
@@ -655,13 +727,13 @@ export async function syncProviderPolicyModels({
     if (!targetRoute || !hasEnabledPoolKey(targetRoute.connection, connections)) continue;
 
     if (!commercialEnabled) {
-      if (!row.isActive) {
+      if (!row.isConfiguredEnabled) {
         tasks.push(async () => {
           try {
             await enableInternalProviderModel(token, targetRoute);
             activated += 1;
           } catch (reason) {
-            failures.push(`${row.alias}: ${reason instanceof Error ? reason.message : 'enable failed'}`);
+            failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'enable failed'}`);
           }
         });
       }
@@ -679,7 +751,7 @@ export async function syncProviderPolicyModels({
       (BigInt(stdIn) > 0n || BigInt(stdOut) > 0n);
 
     if (!hasPositiveStd || stdIn === null || stdOut === null) {
-      if (!row.isActive) skippedUnpriced += 1;
+      if (!row.isConfiguredEnabled) skippedUnpriced += 1;
       continue;
     }
 
@@ -697,11 +769,11 @@ export async function syncProviderPolicyModels({
     const needsRetailRepair = shouldAutoSyncCustomerPrice(row, pricingBase, platformCurrency);
 
     const alreadyMatchesDiscount =
-      row.isActive &&
+      row.isConfiguredEnabled &&
       row.discountPercent !== null &&
       Math.abs(row.discountPercent - discountPercent) < 0.05;
 
-    if (row.isActive && !needsRetailRepair && (!updateExistingDiscounts || alreadyMatchesDiscount)) {
+    if (row.isConfiguredEnabled && !needsRetailRepair && (!updateExistingDiscounts || alreadyMatchesDiscount)) {
       continue;
     }
 
@@ -721,7 +793,7 @@ export async function syncProviderPolicyModels({
         });
         activated += 1;
       } catch (reason) {
-        failures.push(`${row.alias}: ${reason instanceof Error ? reason.message : 'activate failed'}`);
+        failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'activate failed'}`);
       }
     });
   }

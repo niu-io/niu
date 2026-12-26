@@ -57,6 +57,8 @@ export const GATEWAY_ERROR_MESSAGES_ZH: Readonly<Record<string, string>> = {
 
   // Billing, credit, limits, and pricing
   'Insufficient available funds for this request': '账户可用余额不足。',
+  'Spending limit cannot be lower than the amount already used in this period.': '限额不能低于当前周期内已用金额（含在途预留）。',
+  'Model check succeeded, but routing activation failed with an internal storage error. The credential remains isolated and will not replay paid probes.': '模型实测已通过，但路由激活写入遇到内部存储异常，该密钥保持隔离且不会重复发起计费探测。',
   'Check Billing for available funding methods. If none are available, ask your service administrator to arrange funding. Retry after funds are credited.': '当前账户尚未配置可用资金或授信，暂无法调用模型。请前往“账单与充值”查看可用充值方式；若未开通在线充值，请联系平台管理员为账户入账或设置信用额度后重试。',
   'Ask your service administrator to configure the platform currency, then retry.': '当前部署尚未配置平台计费币种，请联系平台管理员完成设置后重试。',
   'Payment readiness could not be checked. Retry shortly. If the problem persists, contact your service administrator.': '暂时无法检查账户计费就绪状态，请稍后重试；如持续出现，请联系平台管理员。',
@@ -79,6 +81,9 @@ export const GATEWAY_ERROR_MESSAGES_ZH: Readonly<Record<string, string>> = {
   'The provider request timed out before completion': '模型供应商请求超时，请稍后重试。',
   'The provider connection failed. Check upstream connectivity': '无法连接模型供应商，请检查上游网络配置。',
   'The provider request failed': '模型供应商请求失败，请稍后重试。',
+  'Direct API key overwrite via PUT is forbidden for connections already in service. Use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover.': '已投入使用的连接禁止直接覆盖密钥，请通过“替换密钥”走候选验证流程后再切换。',
+  'Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume before enabling.': '已停用的密钥须通过“恢复密钥”重新验证后才可重新启用。',
+  'This API key matches an existing credential and cannot be re-submitted directly.': '该 API 密钥与现有凭证重复，无法直接重复提交。',
   'Request exceeds the configured body limit': '请求内容超出大小上限。',
   'Request body did not finish within the configured upload deadline': '请求上传超时，请重试。',
 };

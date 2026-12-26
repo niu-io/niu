@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { installedLicenseGroups } from "./js-license-inventory.mjs";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const result = spawnSync("pnpm", ["licenses", "list", "--json"], {
   encoding: "utf8",
@@ -75,6 +75,16 @@ const scopedExceptions = new Map([
   ["lightningcss-linux-x64-musl@1.33.0", "MPL-2.0"],
 ]);
 
+// Niu's own workspace packages ship under the repository dual license
+// (AGPL-3.0-only / Niu Commercial License). Third-party AGPL dependencies still
+// require explicit review before they can be allowed.
+const niuOwnedPackages = new Set(
+  ["javascript", "agent-connect", "mcp"].map(directory => {
+    const manifest = JSON.parse(readFileSync(new URL(`../sdks/${directory}/package.json`, import.meta.url), "utf8"));
+    return `${manifest.name}@${manifest.version}`;
+  }),
+);
+
 const packages = [];
 const errors = [];
 for (const [groupLicense, entries] of Object.entries(groups)) {
@@ -87,9 +97,11 @@ for (const [groupLicense, entries] of Object.entries(groups)) {
     for (const version of entry.versions) {
       const identity = `${entry.name}@${version}`;
       const exception = scopedExceptions.get(identity);
+      const niuOwned = license === "AGPL-3.0-only" && niuOwnedPackages.has(identity);
       if (
         !commonLicenses.has(license) &&
-        exception !== license
+        exception !== license &&
+        !niuOwned
       ) {
         errors.push(`${identity} declares unreviewed license ${license}`);
       }

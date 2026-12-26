@@ -154,7 +154,8 @@ impl Store {
         };
         // Trigger provenance helpers are VOLATILE; a repeatable read keeps
         // their account/source reads consistent with all cohort aggregates.
-        let mut tx = self.begin_bounded_financial_snapshot().await?;
+        // Full-ledger report queries use the dedicated bounded report budget.
+        let mut tx = self.begin_bounded_report_snapshot().await?;
         let (known_currency, position): (bool, Value) =
             sqlx::query_as(include_str!("commercial_position.sql"))
                 .bind(currency)

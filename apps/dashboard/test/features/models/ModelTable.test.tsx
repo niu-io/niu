@@ -572,3 +572,94 @@ it('keeps pricing actions off routes waiting for live evidence', () => {
   expect(screen.getByText('Awaiting live verification')).toBeTruthy();
   expect(screen.queryByText('Publish selling price')).toBeNull();
 });
+
+it('keeps native Gemini models discoverable by text modalities, hides OpenAI chat preview, and filters quickstart examples by protocol', async () => {
+  const user = userEvent.setup();
+  const nativeGemini = {
+    id: 'google/gemini-4-neon',
+    public_catalog: true,
+    callable: true,
+    billing_source: 'niu_credits' as const,
+    customer_pricing: { currency: 'USD', unit: 'nanounits_per_million_tokens' as const, prompt_rate: '3000000000', completion_rate: '15000000000' },
+    catalog: { name: null, description: null, context_length: 1048576, max_completion_tokens: 65536, input_modalities: [], output_modalities: [], supported_parameters: [] },
+    architecture: { modality: 'text->text', input_modalities: ['text'], output_modalities: ['text'] },
+    capabilities: { chat_completions: false, responses: false, messages: false, generate_content: true, generate_content_streaming: true, video: false, input_modalities: ['text'], output_modalities: ['text'] },
+    generation_capabilities: { chat: false, image: false, video: false },
+  };
+  const chatOnly = {
+    id: 'qiniu/conatus-free',
+    public_catalog: true,
+    callable: true,
+    billing_source: 'niu_credits' as const,
+    catalog: { name: 'Conatus Free', input_modalities: ['text', 'image'], output_modalities: ['text'], supported_parameters: ['tools'] },
+    capabilities: { chat_completions: true, responses: false, messages: false, generate_content: false, video: false, tool_calls: true, structured_output: true },
+    generation_capabilities: { chat: true, image: false, video: false },
+  };
+  const multiWithoutGemini = {
+    id: 'deepseek/deepseek-v4.1-flash-1017',
+    public_catalog: true,
+    callable: true,
+    billing_source: 'niu_credits' as const,
+    catalog: { name: 'DeepSeek V4.1 Flash 1017', input_modalities: ['text', 'image'], output_modalities: ['text'], supported_parameters: ['tools', 'reasoning'] },
+    capabilities: { chat_completions: true, responses: true, messages: true, generate_content: false, video: false, tool_calls: true, reasoning: true },
+    generation_capabilities: { chat: true, image: false, video: false },
+  };
+  const catalog = [nativeGemini, chatOnly, multiWithoutGemini];
+
+  // List view: Gemini 4 Neon is tagged and matched by Text input & Text output filters, with no OpenAI Try button.
+  const listView = render(
+    <MemoryRouter initialEntries={['/models?input=text&output=text']}>
+      <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={catalog} /></SidebarProvider>} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getAllByRole('article')).toHaveLength(3);
+  const geminiCard = screen.getByRole('link', { name: 'Gemini 4 Neon' }).closest('article');
+  if (!geminiCard) throw new Error('Expected Gemini 4 Neon model card');
+  expect(within(geminiCard).getByText('Text input')).toBeTruthy();
+  expect(within(geminiCard).getByText('Text output')).toBeTruthy();
+  expect(within(geminiCard).getByText('Preview not supported')).toBeTruthy();
+  expect(within(geminiCard).queryByRole('link', { name: 'Try' })).toBeNull();
+  listView.unmount();
+
+  // Detail view for native Gemini: shows modality facts, no Try button, and ONLY native Gemini cURL + SDK tabs.
+  const geminiDetail = render(
+    <MemoryRouter initialEntries={['/models/google/gemini-4-neon']}>
+      <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={catalog} /></SidebarProvider>} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('Input modalities').nextElementSibling?.textContent).toBe('text');
+  expect(screen.getByText('Output modalities').nextElementSibling?.textContent).toBe('text');
+  expect(screen.queryByRole('link', { name: 'Try' })).toBeNull();
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['cURL', 'Gemini']);
+  expect(screen.getByRole('tabpanel').textContent).toContain('/v1beta/models/google/gemini-4-neon:generateContent');
+  expect(screen.getByRole('tabpanel').textContent).not.toContain('/chat/completions');
+  await user.click(screen.getByRole('tab', { name: 'Gemini' }));
+  expect(screen.getByRole('tabpanel').textContent).toContain('GoogleGenAI');
+  expect(screen.getByRole('tabpanel').textContent).toContain("model: 'google/gemini-4-neon'");
+  geminiDetail.unmount();
+
+  // Detail view for chat-only model: excludes Anthropic, Gemini, Claude Code, Codex.
+  const chatOnlyDetail = render(
+    <MemoryRouter initialEntries={['/models/qiniu/conatus-free']}>
+      <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={catalog} /></SidebarProvider>} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['cURL', 'OpenAI JS', 'OpenAI Python', 'Cursor']);
+  chatOnlyDetail.unmount();
+
+  // Detail view for chat+responses+messages without generate_content: excludes Gemini only.
+  render(
+    <MemoryRouter initialEntries={['/models/deepseek/deepseek-v4.1-flash-1017']}>
+      <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={catalog} /></SidebarProvider>} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual([
+    'cURL',
+    'OpenAI JS',
+    'OpenAI Python',
+    'Anthropic',
+    'Claude Code',
+    'Codex',
+    'Cursor',
+  ]);
+});

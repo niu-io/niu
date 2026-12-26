@@ -1,0 +1,17 @@
+[package]
+name = "niu-plugin-guardrails-basic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+niu-guardrails = { path = "../../crates/guardrails" }
+niu-plugin-api = { path = "../../crates/plugin-api" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true

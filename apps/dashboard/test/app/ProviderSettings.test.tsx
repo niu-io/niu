@@ -34,21 +34,45 @@ it('loads saved provider identity, saves with revision via dialog and refreshes 
   window.removeEventListener('niu:supplier-profile-updated', updated);
 });
 
-it('keeps the draft after a conflicting save and allows reloading the latest profile', async () => {
+it('keeps the draft after a conflicting save, blocks Enter overwrite, and supports keeping latest or explicit overwrite', async () => {
   let reads = 0;
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => init.method === 'PATCH'
-    ? Response.json({error:{message:'Conflict'}}, {status:409})
-    : Response.json({data:{name:++reads === 1 ? 'Original provider' : 'Other administrator’s change', description:'', website_url:'', logo_url:'', revision:reads}})));
+  let patchCount = 0;
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method === 'PATCH') {
+      patchCount += 1;
+      const body = JSON.parse(init.body as string);
+      if (body.expected_revision === 1) {
+        return Response.json({ error: { message: 'Conflict' } }, { status: 409 });
+      }
+      expect(body.expected_revision).toBe(2);
+      return Response.json({ data: { ...body, revision: 3 } });
+    }
+    reads += 1;
+    return Response.json({
+      data: {
+        name: reads === 1 ? 'Original provider' : 'Other administrator’s change',
+        description: '',
+        website_url: '',
+        logo_url: '',
+        revision: reads,
+      },
+    });
+  }));
   render(<MemoryRouter initialEntries={['/admin/providers/a/settings']}><Routes><Route path="/admin/providers/:providerId/settings" element={<ProviderSettings />} /></Routes></MemoryRouter>);
   const user = userEvent.setup();
   await screen.findByText('Original provider');
   await user.click(screen.getByRole('button', { name: 'Edit profile' }));
   const name = screen.getByLabelText('Name') as HTMLInputElement;
   await user.clear(name); await user.type(name, 'My draft');
-  await user.click(screen.getByRole('button', {name:'Save changes'}));
-  await screen.findByText('These details changed since you opened this page. Reload the saved details before saving again.');
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('Another window updated these details. Your draft has been preserved; compare the latest version below before saving.');
   expect(name.value).toBe('My draft');
-  await user.click(screen.getByRole('button', {name:'Reload saved details'}));
+  expect(within(screen.getByRole('dialog')).getByText(/Other administrator’s change/)).toBeTruthy();
+  // Pressing Enter in the name field during conflict MUST NOT silently overwrite!
+  await user.type(name, '{Enter}');
+  expect(patchCount).toBe(1);
+  // Explicit "Keep latest version" adopts colleague's latest value cleanly.
+  await user.click(screen.getByRole('button', { name: 'Keep latest version' }));
   await waitFor(() => expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Other administrator’s change'));
 });
 
@@ -127,4 +151,18 @@ it('persists each preset, restores it after reload, and can return to the defaul
   await screen.findByText('Provider details saved.');
   expect(profile.logo_url).toBe('https://example.com/custom.png');
   view.unmount();
+});
+
+it('resolves built-in brand logos for official Provider slug aliases like google-ai-studio', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    data: { slug: 'google-ai-studio', name: 'Google AI Studio', description: '', website_url: '', logo_url: '', revision: 1 },
+  })));
+  render(
+    <MemoryRouter initialEntries={['/admin/providers/google-ai-studio/settings']}>
+      <Routes><Route path="/admin/providers/:providerId/settings" element={<ProviderSettings />} /></Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByText('Google AI Studio');
+  const preview = screen.getByLabelText('Provider logo preview');
+  expect(preview.querySelector('img')).toBeTruthy();
 });

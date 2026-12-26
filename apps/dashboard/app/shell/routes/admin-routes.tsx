@@ -105,6 +105,15 @@ export const adminRoute: RouteObject = {
       element: <LegacyRedirectRoute />,
     },
     {
+      id: 'admin-filters',
+      path: 'filters',
+      lazy: bindLazy(routeImporters.adminFilters, {
+        destination: 'Administration',
+        navTo: '/admin/filters',
+        title: { en: 'Filters', zh: '过滤器' },
+      }),
+    },
+    {
       id: 'admin-settings',
       path: 'settings',
       lazy: bindLazy(routeImporters.platformSettings, {
@@ -156,6 +165,15 @@ export const adminRoute: RouteObject = {
       path: 'audit-logs',
       loader: legacyPathRedirectLoader('/admin/audit'),
       element: <LegacyPathRedirect to="/admin/audit" />,
+    },
+    {
+      id: 'admin-requests',
+      path: 'requests/:section?',
+      lazy: bindLazy(routeImporters.globalActivity, {
+        destination: 'Administration',
+        navTo: '/admin/requests',
+        title: { en: 'Requests', zh: '请求' },
+      }),
     },
     {
       id: 'admin-audit',

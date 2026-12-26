@@ -1,5 +1,7 @@
 # Third-party notices
 
+Niu's own source code is licensed under **AGPL-3.0-only** with an alternative **Niu Commercial License**; see [`LICENSE`](LICENSE), [`LICENSING.md`](LICENSING.md) and [`NOTICE`](NOTICE). The notices below cover third-party material only, which retains its original copyright and license.
+
 ## LiteLLM native runtime modules
 
 Niu selectively imports the following Rust packages from the LiteLLM source tree. The source files and package manifests are preserved under `vendor/litellm-rust/crates/`; they are not a full repository mirror. Their exact per-package file counts and SHA-256 tree fingerprints are listed in [`vendor/litellm-rust/SOURCE-MANIFEST.json`](vendor/litellm-rust/SOURCE-MANIFEST.json).
@@ -29,3 +31,7 @@ The components in `apps/dashboard/app/components/ui/` were selected from the off
 ## Dashboard activity charts
 
 The Chart primitive was installed from the official shadcn/ui registry using its CLI on 2026-10-07 and retains the shadcn/ui MIT license above. Charts use Recharts 3.8.0 (https://github.com/recharts/recharts, MIT). Recharts depends on victory-vendor 37.3.6 (https://github.com/FormidableLabs/victory), whose package declares MIT AND ISC and retains the individual vendored D3 license files. These are package dependencies, not copied source modules.
+
+## Gitleaks & OpenGuardrails guardrails patterns
+
+Selected secret-detection patterns (keyword pre-filters, capture groups, and entropy thresholds) in `crates/guardrails/src/secrets.rs` are adapted from [Gitleaks](https://github.com/gitleaks/gitleaks) v8.x (MIT License) and [OpenGuardrails](https://github.com/openguardrails/openguardrails) `guardrails/src/providers/secrets_rules.rs` (Apache License 2.0). Stateless redaction/restoration helpers in `crates/guardrails/src/redact.rs` are adapted from OpenGuardrails `guardrails/src/redact.rs` (Apache License 2.0). No OpenGuardrails runtime, SQLite store, Ngila model client, MCP gateway, Edge agent, or Sandbox code is embedded in Niu.

@@ -6,8 +6,12 @@
 mod connection_incidents;
 mod evaluation_runs;
 mod evaluation_summary;
+mod external_filters;
 pub use evaluation_runs::{
     EvaluationEvaluator, EvaluationResult, EvaluationRunSubmission, EvaluationVerdict,
+};
+pub use external_filters::{
+    ExternalFilterRecord, WorkspaceBasicModeRecord, WorkspaceFilterBindingRecord,
 };
 mod workspace_evaluations;
 pub use workspace_evaluations::{
@@ -40,6 +44,10 @@ mod customer_unit_text_billing;
 mod customer_units;
 mod payment_verification;
 pub use customer_unit_grants::CustomerUnitGrantInput;
+pub use customer_unit_reversals::{
+    CustomerUnitRefundReceiptInput, RecordedRefundProof, ReversalVerificationTarget,
+    UnfreezeFailedPurchaseRefundInput, VerifiedExternalRefundProofInput,
+};
 pub use customer_unit_tariffs::{
     CustomerUnitMediaPrice, CustomerUnitMediaTariffInput, CustomerUnitTextPrice,
     CustomerUnitTextTariffInput,
@@ -49,6 +57,17 @@ pub use customer_units::{
 };
 pub use niu_metered_cost::CreditConversion;
 pub use payment_verification::PaymentReadinessFacts;
+mod vendor_credentials;
+pub use vendor_credentials::{
+    ActivateOnboardingModelInput, BeginHealthProbeJobInput, BeginProtocolQualificationJobInput,
+    DuplicateCredentialMatch, ExistingVendorContractRate, FinalizeJobProbeInput,
+    HealthProbeJobStart, ModalityTokenDetail, OnboardVendorCredentialInput,
+    OnboardVendorCredentialResult, OnboardingActivationOutcome, PlatformProbeExpenseRecord,
+    ProbeDispatchDecision, ProtocolQualificationJobStart, ReserveJobProbeInput,
+    StartCandidateRotationInput, StartCandidateRotationOutcome, StartCredentialVerificationInput,
+    SwapAuthorization, UpsertModelReadinessInput, VendorCredentialIdentity,
+    VendorModelReadinessRecord, VendorOnboardingJob, VerifiedProtocolProbePricing,
+};
 mod platform_currency;
 mod workspace_asset_video_dispatch;
 pub use workspace_asset_video_dispatch::{
@@ -252,6 +271,7 @@ pub use vendors::{
     VendorAccessScope, VendorCatalogInputs, VendorCatalogRoute, VendorInput, VendorModelInput,
     VendorModelView, VendorPoolMember, VendorRoute, VendorUpdate, VendorView,
 };
+pub use workspace_spending::{WorkspaceLimitActor, WorkspaceLimitUpdate};
 mod context_pricing;
 pub use context_pricing::{
     ContextPriceTier, ContextTierRates, context_token_reservation, normalize_context_tiers,
@@ -291,6 +311,7 @@ pub use retail_publication::{
 };
 pub use retail_selection::RetailSelection;
 pub use retail_text_bindings::RetailTextEnrollmentPublication;
+mod admin_overview;
 mod customer_invoice_history;
 mod customer_tariff_history;
 mod key_capacity;
@@ -302,13 +323,25 @@ mod key_token_rate;
 mod ledger_history;
 mod platform_pricing;
 mod pricing_health;
+mod procurement_agreements;
+pub use procurement_agreements::{
+    AttemptProcurementSettlementInput, AttemptProcurementSettlementOutcome,
+    ParsedProcurementExpression, ProcurementAgreementConflict, ProcurementAgreementRecord,
+    ProviderEarningBreakdownRecord, ResolvedProcurementAgreementRates, StructuredProcurementTerm,
+    UpsertProcurementAgreementInput, UpsertProcurementAgreementOutcome, apply_exact_rational_nanos,
+    evaluate_attempt_procurement_settlement, parse_procurement_expression,
+};
 mod provider_offer_history;
 mod provider_settlement_history;
 pub use ledger_history::LedgerHistoryQuery;
 pub use provider_settlement_history::ProviderSettlementQuery;
+mod rate_recovery;
 mod topups;
 mod vendor_cooldown;
-pub use vendor_cooldown::{ModelHealthExclusion, VendorModelHealth};
+pub use vendor_cooldown::{
+    DueModelHealthRecheck, DueVendorCooldownRecheck, MAX_RETRY_AFTER_SECONDS, ModelHealthExclusion,
+    VendorModelHealth, VerifiedProbeRecoveryInput, auto_recheck_backoff_seconds,
+};
 mod vendor_request_rate;
 mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};
@@ -454,6 +487,8 @@ pub struct WorkspaceResource {
     pub requests_30d: i64,
     pub requests_by_day: serde_json::Value,
     pub last_request_at_ms: Option<i64>,
+    pub deactivated_at: Option<String>,
+    pub deactivated_reason: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -596,6 +631,8 @@ pub enum StoreError {
     InvocationDenied,
     #[error("invalid price, currency or monetary amount")]
     InvalidPrice,
+    #[error("purchase cost exceeds a selling price")]
+    PurchaseAboveRetail,
     #[error("money row does not use the configured platform currency")]
     PlatformCurrencyMismatch,
     #[error("invalid Credits definition, exact quantity, conversion or expiry")]
@@ -686,6 +723,12 @@ pub enum StoreError {
     InvalidGenerationsInput,
     #[error("invalid vendor or model configuration")]
     InvalidVendor,
+    #[error("direct API key overwrite is forbidden for active connections; use candidate rotation")]
+    SafeKeyRotationRequired,
+    #[error("paused credential requires re-verification via resume before enabling")]
+    ResumeReverificationRequired,
+    #[error("this API key matches an existing credential and cannot be re-submitted directly")]
+    DuplicateCredential,
     #[error("Candidate model pricing is not configured")]
     CandidatePriceMissing,
     #[error("database pool size must be positive")]
@@ -1807,4 +1850,5 @@ impl Store {
     }
 }
 
+mod price_sources;
 mod provider_prices;

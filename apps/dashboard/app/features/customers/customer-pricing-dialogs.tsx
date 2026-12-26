@@ -12,6 +12,7 @@ import { amountFromNanos, amountToNanos } from '@/lib/money';
 import { mediaAmount, mediaAmountUnits } from '@/lib/media-price';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import {
+  DEFAULT_VALIDITY_ID,
   discountRetailSchedule,
   formatScheduleCompact,
   inferCustomerDiscountPercent,
@@ -21,6 +22,7 @@ import {
   type CustomerModelPriceRow,
   type ValidityId,
 } from './customer-pricing-model';
+import { blockInputEnterSubmit } from '@/features/retail-pricing/text-diff';
 
 function ValiditySelector({
   value,
@@ -33,7 +35,7 @@ function ValiditySelector({
 }) {
   const { locale, t: uiT } = useUILocale();
   const isZh = locale === 'zh-CN';
-  const preset = VALIDITY_PRESETS.find(item => item.id === value) ?? VALIDITY_PRESETS[2];
+  const preset = VALIDITY_PRESETS.find(item => item.id === value) ?? VALIDITY_PRESETS[1];
   return (
     <div className="space-y-1.5">
       <Label>{uiT('Valid for', '有效期')}</Label>
@@ -85,7 +87,7 @@ export function CustomerModelPriceDialog({
       ? Number.isInteger(initialPercent)
         ? String(initialPercent)
         : initialPercent.toFixed(1).replace(/\.0$/, '')
-      : '85';
+      : '';
 
   const [mode, setMode] = useState<'percent' | 'exact'>('percent');
   const [discountInput, setDiscountInput] = useState(defaultPercent);
@@ -98,10 +100,10 @@ export function CustomerModelPriceDialog({
   const [mediaRate, setMediaRate] = useState(() =>
     activeSchedule.kind === 'media' ? mediaAmount(activeSchedule.amount_units, activeSchedule.decimal_places) : '',
   );
-  const [validityId, setValidityId] = useState<ValidityId>('5y');
+  const [validityId, setValidityId] = useState<ValidityId>(DEFAULT_VALIDITY_ID);
   const [validationError, setValidationError] = useState('');
 
-  const validityPreset = VALIDITY_PRESETS.find(item => item.id === validityId) ?? VALIDITY_PRESETS[2];
+  const validityPreset = VALIDITY_PRESETS.find(item => item.id === validityId) ?? VALIDITY_PRESETS[1];
   const parsedPercent = mode === 'percent' ? parseCustomerDiscountInput(discountInput) : null;
   const previewSchedule = parsedPercent !== null ? discountRetailSchedule(row.standard_schedule, parsedPercent) : null;
 
@@ -186,7 +188,7 @@ export function CustomerModelPriceDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
+        <form onKeyDown={blockInputEnterSubmit} onSubmit={event => void handleSubmit(event)} className="space-y-4">
           <fieldset className="inline-flex items-center gap-1 rounded-lg bg-muted/60 p-1 border-0" aria-label={uiT('Pricing input mode', '定价方式')}>
             <Button
               type="button"
@@ -314,6 +316,7 @@ export function CustomerModelPriceDialog({
 }
 
 export function CustomerBatchPriceDialog({
+  targets,
   targetCount,
   isSelection,
   busy,
@@ -322,6 +325,7 @@ export function CustomerBatchPriceDialog({
   onClose,
   onApply,
 }: {
+  targets: string[];
   targetCount: number;
   isSelection: boolean;
   busy: boolean;
@@ -332,10 +336,10 @@ export function CustomerBatchPriceDialog({
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
   const isZh = locale === 'zh-CN';
-  const [discountInput, setDiscountInput] = useState('85');
-  const [validityId, setValidityId] = useState<ValidityId>('5y');
+  const [discountInput, setDiscountInput] = useState('');
+  const [validityId, setValidityId] = useState<ValidityId>(DEFAULT_VALIDITY_ID);
   const [validationError, setValidationError] = useState('');
-  const validityPreset = VALIDITY_PRESETS.find(item => item.id === validityId) ?? VALIDITY_PRESETS[2];
+  const validityPreset = VALIDITY_PRESETS.find(item => item.id === validityId) ?? VALIDITY_PRESETS[1];
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -366,10 +370,11 @@ export function CustomerBatchPriceDialog({
             {isSelection
               ? uiF('Apply one discount off standard prices to {0} selected models.', [targetCount])
               : uiF('Apply one discount off standard prices to all {0} models.', [targetCount])}
+            <span className="mt-2 block max-h-32 overflow-y-auto break-all">{targets.join('、')}</span>
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
+        <form onKeyDown={blockInputEnterSubmit} onSubmit={event => void handleSubmit(event)} className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="cust-batch-discount">{uiT('Batch discount percentage')}</Label>
             <div className="flex items-center gap-2">

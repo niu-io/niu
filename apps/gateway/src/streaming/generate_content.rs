@@ -3,7 +3,8 @@
 //! Native Google Gemini GenerateContent & StreamGenerateContent projection,
 //! schema/tool validation, and bounded accounting.
 use super::{
-    PendingStreamAttempt, StreamAttempt, StreamCompletion, output_policy, persist_stream_failure,
+    PendingStreamAttempt, StreamAttempt, StreamCompletion, observe_completion_id_slot,
+    output_policy, persist_stream_failure,
 };
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt};
@@ -22,11 +23,13 @@ pub struct GenerateContentOutputValidator {
     pub require_tool_call: bool,
     pub forbid_tool_call: bool,
     pub json_mode: bool,
+    pub(crate) google_proto_usage: bool,
 }
 
 pub(crate) struct UsageSnapshot {
     pub usage: Option<(u64, u64)>,
     pub token_categories: Option<niu_storage::RequestTokenCategories>,
+    pub modality_details: Vec<niu_storage::ModalityTokenDetail>,
 }
 
 fn token_u64(usage: &Value, key: &str) -> Option<u64> {
@@ -43,7 +46,7 @@ fn optional_token_u64(usage: &Value, key: &str) -> Option<u64> {
     }
 }
 
-pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> UsageSnapshot {
+pub(crate) fn parse_usage_metadata(usage_meta: &Value, google_proto_usage: bool) -> UsageSnapshot {
     let usage = (|| {
         let prompt = token_u64(usage_meta, "promptTokenCount")?;
         let tool_use = optional_token_u64(usage_meta, "toolUsePromptTokenCount")?;
@@ -55,7 +58,18 @@ pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> Usag
     })();
 
     let token_categories = usage.and_then(|(input, output)| {
+        // Google's native UsageMetadata declares cached_content_token_count
+        // as a proto3 int32 without presence. Its default is omitted on the wire.
+        // Proxies, malformed counters and contradictory details stay unknown.
+        let omitted_zero = google_proto_usage
+            && usage_meta.get("cachedContentTokenCount").is_none()
+            && usage_meta.get("cached_content_token_count").is_none()
+            && usage_meta.get("cache_tokens_details").is_none()
+            && usage_meta
+                .get("cacheTokensDetails")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
         let cached = token_u64(usage_meta, "cachedContentTokenCount")
+            .or_else(|| omitted_zero.then_some(0))
             .filter(|n| *n <= input)
             .map(|n| n as i64);
         let reasoning = token_u64(usage_meta, "thoughtsTokenCount")
@@ -68,10 +82,75 @@ pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> Usag
         })
     });
 
+    let modality_details = parse_modality_details(usage_meta);
+
     UsageSnapshot {
         usage,
         token_categories,
+        modality_details,
     }
+}
+
+/// Extract per-modality token counts from Gemini `usageMetadata.promptTokensDetails`,
+/// `cacheTokensDetails`, and `candidatesTokensDetails` so TEXT/IMAGE/VIDEO vs AUDIO
+/// rates and distinct cached-read rates are never collapsed into a single summary count.
+fn parse_modality_details(usage_meta: &Value) -> Vec<niu_storage::ModalityTokenDetail> {
+    let mut by_modality: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+    let normalize_modality = |raw: &str| -> String {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "TEXT" => "TEXT".to_owned(),
+            "IMAGE" => "IMAGE".to_owned(),
+            "VIDEO" => "VIDEO".to_owned(),
+            "AUDIO" => "AUDIO".to_owned(),
+            "DOCUMENT" => "DOCUMENT".to_owned(),
+            _ => "OTHER".to_owned(),
+        }
+    };
+    let read_array = |field: &str, slot: usize, map: &mut BTreeMap<String, (i64, i64, i64)>| {
+        let Some(items) = usage_meta.get(field).and_then(Value::as_array) else {
+            return;
+        };
+        for item in items {
+            let Some(raw_mod) = item.get("modality").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(count) = item
+                .get("tokenCount")
+                .and_then(Value::as_u64)
+                .filter(|v| *v <= MAX_TOKEN_VALUE)
+                .and_then(|v| i64::try_from(v).ok())
+            else {
+                continue;
+            };
+            let entry = map.entry(normalize_modality(raw_mod)).or_insert((0, 0, 0));
+            match slot {
+                0 => entry.0 = entry.0.saturating_add(count),
+                1 => entry.1 = entry.1.saturating_add(count),
+                2 => entry.2 = entry.2.saturating_add(count),
+                _ => {}
+            }
+        }
+    };
+    read_array("promptTokensDetails", 0, &mut by_modality);
+    read_array("cacheTokensDetails", 1, &mut by_modality);
+    read_array("candidatesTokensDetails", 2, &mut by_modality);
+
+    by_modality
+        .into_iter()
+        .filter_map(|(modality, (input, cached, output))| {
+            // If cached exceeds reported prompt modality tokens (e.g. only cacheTokensDetails present),
+            // clamp input to at least cached so the subset invariant holds cleanly.
+            let effective_input = input.max(cached);
+            (effective_input > 0 || cached > 0 || output > 0).then_some(
+                niu_storage::ModalityTokenDetail {
+                    modality,
+                    input_tokens: effective_input,
+                    cached_input_tokens: cached,
+                    output_tokens: output,
+                },
+            )
+        })
+        .collect()
 }
 
 fn candidate_has_function_call(candidate: &Value) -> bool {
@@ -116,6 +195,7 @@ pub(crate) struct BufferedProjection {
     pub sanitized: Value,
     pub usage: Option<(u64, u64)>,
     pub token_categories: Option<niu_storage::RequestTokenCategories>,
+    pub modality_details: Vec<niu_storage::ModalityTokenDetail>,
     pub provider_model: Option<String>,
     pub finish_reasons: Option<Vec<niu_storage::RequestChoiceFinish>>,
 }
@@ -123,9 +203,10 @@ pub(crate) struct BufferedProjection {
 pub(crate) fn sanitize_buffered_response(
     value: &Value,
     public_model: &str,
-    _validator: &GenerateContentOutputValidator,
+    validator: &GenerateContentOutputValidator,
 ) -> BufferedProjection {
-    let usage_snapshot = parse_usage_metadata(&value["usageMetadata"], false);
+    let usage_snapshot =
+        parse_usage_metadata(&value["usageMetadata"], validator.google_proto_usage);
     let provider_model = value["modelVersion"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
@@ -172,6 +253,7 @@ pub(crate) fn sanitize_buffered_response(
             sanitized,
             usage: usage_snapshot.usage,
             token_categories: usage_snapshot.token_categories,
+            modality_details: usage_snapshot.modality_details,
             provider_model,
             finish_reasons,
         },
@@ -180,6 +262,7 @@ pub(crate) fn sanitize_buffered_response(
             sanitized: Value::Null,
             usage: usage_snapshot.usage,
             token_categories: usage_snapshot.token_categories,
+            modality_details: usage_snapshot.modality_details,
             provider_model,
             finish_reasons: None,
         },
@@ -424,6 +507,7 @@ impl SseScanner {
 }
 
 struct GenerateContentStreamState {
+    google_proto_usage: bool,
     public_model: String,
     sse: bool,
     sse_scanner: SseScanner,
@@ -433,7 +517,10 @@ struct GenerateContentStreamState {
     finish_reason: Option<niu_storage::RequestFinishReason>,
     usage: Option<(u64, u64)>,
     token_categories: Option<niu_storage::RequestTokenCategories>,
+    modality_details: Vec<niu_storage::ModalityTokenDetail>,
     provider_model: Option<String>,
+    response_id: Option<String>,
+    conflicting_response_id: bool,
     has_output: bool,
     buffered_chunks: Option<Vec<Value>>,
     buffered_bytes: usize,
@@ -445,6 +532,7 @@ impl GenerateContentStreamState {
         Self {
             public_model,
             sse,
+            google_proto_usage: false,
             sse_scanner: SseScanner::default(),
             json_scanner: JsonArrayScanner::default(),
             opened_json_array: false,
@@ -452,7 +540,10 @@ impl GenerateContentStreamState {
             finish_reason: None,
             usage: None,
             token_categories: None,
+            modality_details: Vec::new(),
             provider_model: None,
+            response_id: None,
+            conflicting_response_id: false,
             has_output: false,
             buffered_chunks: buffer_for_policy.then(Vec::new),
             buffered_bytes: 0,
@@ -474,6 +565,11 @@ impl GenerateContentStreamState {
         {
             self.provider_model = Some(model.to_owned());
         }
+        observe_completion_id_slot(
+            &mut self.response_id,
+            &mut self.conflicting_response_id,
+            value.get("responseId").and_then(Value::as_str),
+        );
 
         if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
             for candidate in candidates {
@@ -496,10 +592,20 @@ impl GenerateContentStreamState {
         }
 
         if let Some(usage_meta) = value.get("usageMetadata").filter(|v| !v.is_null()) {
-            let snapshot = parse_usage_metadata(usage_meta, true);
+            // An earlier explicit counter or cache breakdown rules out using
+            // an omitted default on a later streaming snapshot.
+            if usage_meta.get("cachedContentTokenCount").is_some()
+                || usage_meta.get("cacheTokensDetails").is_some()
+            {
+                self.google_proto_usage = false;
+            }
+            let snapshot = parse_usage_metadata(usage_meta, self.google_proto_usage);
             if snapshot.usage.is_some() {
                 self.usage = snapshot.usage;
                 self.token_categories = snapshot.token_categories;
+                if !snapshot.modality_details.is_empty() {
+                    self.modality_details = snapshot.modality_details;
+                }
             }
         }
 
@@ -630,11 +736,21 @@ impl GenerateContentStreamState {
         Ok(Value::Object(last_chunk))
     }
 
+    fn completion_id(&self) -> Option<&str> {
+        if self.conflicting_response_id {
+            None
+        } else {
+            self.response_id.as_deref()
+        }
+    }
+
     fn completion(&self, invalid_output: bool) -> StreamCompletion {
         StreamCompletion {
             usage: self.usage,
             provider_model: self.provider_model.clone(),
+            completion_id: self.completion_id().map(str::to_owned),
             token_categories: self.token_categories,
+            modality_details: self.modality_details.clone(),
             finish_reasons: self
                 .finish_reason
                 .map(|reason| vec![niu_storage::RequestChoiceFinish { index: 0, reason }]),
@@ -647,7 +763,7 @@ pub fn tracked_generate_content_body<S>(
     upstream: S,
     attempt: StreamAttempt,
     public_model: String,
-    _validator: GenerateContentOutputValidator,
+    validator: GenerateContentOutputValidator,
     sse: bool,
     output_policy: Option<output_policy::BufferedOutputPolicy>,
 ) -> Body
@@ -655,11 +771,20 @@ where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
     if let Some(policy) = output_policy {
-        return buffered_generate_content_body(upstream, attempt, public_model, sse, policy);
+        return buffered_generate_content_body(
+            upstream,
+            attempt,
+            public_model,
+            sse,
+            policy,
+            validator.google_proto_usage,
+        );
     }
+    let mut projection = GenerateContentStreamState::new(public_model, sse, false);
+    projection.google_proto_usage = validator.google_proto_usage;
     let state = (
         Box::pin(upstream),
-        GenerateContentStreamState::new(public_model, sse, false),
+        projection,
         PendingStreamAttempt::new(attempt),
         false,
         crate::request_timings::current(),
@@ -674,6 +799,10 @@ where
                 match upstream.next().await {
                     Some(Ok(bytes)) => match state.feed(&bytes) {
                         Ok(out) => {
+                            attempt.sync_completion_id(
+                                state.completion_id(),
+                                state.conflicting_response_id,
+                            );
                             attempt.record_partial_usage(state.completion(false));
                             if state.has_output
                                 && let Some(timing) = &timing
@@ -689,10 +818,15 @@ where
                             ));
                         }
                         Err(reason) => {
-                            if let Some(context) = attempt.take() {
+                            attempt.sync_completion_id(
+                                state.completion_id(),
+                                state.conflicting_response_id,
+                            );
+                            if let Some((context, cid)) = attempt.take_for_failure() {
                                 persist_stream_failure(
                                     context,
                                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                    cid,
                                 )
                                 .await;
                             }
@@ -716,8 +850,8 @@ where
                         } else {
                             niu_storage::RequestFailureKind::UpstreamTransportError
                         };
-                        if let Some(context) = attempt.take() {
-                            persist_stream_failure(context, kind).await;
+                        if let Some((context, cid)) = attempt.take_for_failure() {
+                            persist_stream_failure(context, kind, cid).await;
                         }
                         return if state.sse {
                             let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":"Upstream GenerateContent stream interrupted"}});
@@ -751,10 +885,15 @@ where
                             ));
                         }
                         Err(reason) => {
-                            if let Some(context) = attempt.take() {
+                            attempt.sync_completion_id(
+                                state.completion_id(),
+                                state.conflicting_response_id,
+                            );
+                            if let Some((context, cid)) = attempt.take_for_failure() {
                                 persist_stream_failure(
                                     context,
                                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                    cid,
                                 )
                                 .await;
                             }
@@ -784,6 +923,7 @@ fn buffered_generate_content_body<S>(
     public_model: String,
     sse: bool,
     policy: output_policy::BufferedOutputPolicy,
+    google_proto_usage: bool,
 ) -> Body
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
@@ -792,6 +932,7 @@ where
     Body::from_stream(futures_util::stream::once(async move {
         let mut upstream = Box::pin(upstream);
         let mut state = GenerateContentStreamState::new(public_model, sse, true);
+        state.google_proto_usage = google_proto_usage;
         let mut attempt = PendingStreamAttempt::new(attempt);
         let _slot = &policy.slot;
 
@@ -799,10 +940,15 @@ where
             match chunk {
                 Ok(bytes) => {
                     if let Err(reason) = state.feed(&bytes) {
-                        if let Some(context) = attempt.take() {
+                        attempt.sync_completion_id(
+                            state.completion_id(),
+                            state.conflicting_response_id,
+                        );
+                        if let Some((context, cid)) = attempt.take_for_failure() {
                             persist_stream_failure(
                                 context,
                                 niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                cid,
                             )
                             .await;
                         }
@@ -814,6 +960,9 @@ where
                             Err(std::io::Error::other(reason))
                         };
                     }
+                    attempt
+                        .sync_completion_id(state.completion_id(), state.conflicting_response_id);
+                    attempt.record_partial_usage(state.completion(false));
                     if state.has_output
                         && let Some(timing) = &timing
                     {
@@ -826,8 +975,8 @@ where
                     } else {
                         niu_storage::RequestFailureKind::UpstreamTransportError
                     };
-                    if let Some(context) = attempt.take() {
-                        persist_stream_failure(context, kind).await;
+                    if let Some((context, cid)) = attempt.take_for_failure() {
+                        persist_stream_failure(context, kind, cid).await;
                     }
                     return if sse {
                         let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":"Upstream GenerateContent stream interrupted"}});
@@ -840,10 +989,12 @@ where
         }
 
         if let Err(reason) = state.finish_eof() {
-            if let Some(context) = attempt.take() {
+            attempt.sync_completion_id(state.completion_id(), state.conflicting_response_id);
+            if let Some((context, cid)) = attempt.take_for_failure() {
                 persist_stream_failure(
                     context,
                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                    cid,
                 )
                 .await;
             }
@@ -887,6 +1038,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_cache_defaults_only_for_native_google_usage() {
+        let mut meta = json!({"promptTokenCount":46,"totalTokenCount":121,"thoughtsTokenCount":73});
+        let cached = |v: &Value, native| {
+            parse_usage_metadata(v, native)
+                .token_categories
+                .and_then(|t| t.cached_input_tokens)
+        };
+        assert_eq!(cached(&meta, true), Some(0));
+        assert_eq!(cached(&meta, false), None);
+        meta["cacheTokensDetails"] = json!([{"modality":"TEXT","tokenCount":2}]);
+        assert_eq!(cached(&meta, true), None);
+        for bad in [Value::Null, json!(-1), json!(47), json!("1")] {
+            meta["cachedContentTokenCount"] = bad;
+            assert_eq!(cached(&meta, true), None);
+        }
+        meta["cachedContentTokenCount"] = json!(2);
+        assert_eq!(cached(&meta, true), Some(2));
+    }
 
     #[test]
     fn json_array_and_sse_streaming_account_tool_use_prompt_tokens() {
@@ -982,5 +1153,102 @@ mod tests {
             parsed[0]["candidates"][0]["finishReason"],
             "MALFORMED_FUNCTION_CALL"
         );
+    }
+
+    #[test]
+    fn streaming_extracts_lossless_modality_prompt_and_cache_token_details() {
+        let mut state =
+            GenerateContentStreamState::new("gemini-2.5-flash-lite".into(), true, false);
+        let chunk = json!({
+            "candidates": [{
+                "index": 0,
+                "content": {"role": "model", "parts": [{"text": "ok"}]},
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 920,
+                "cachedContentTokenCount": 240,
+                "candidatesTokenCount": 25,
+                "totalTokenCount": 945,
+                "promptTokensDetails": [
+                    {"modality": "TEXT", "tokenCount": 120},
+                    {"modality": "AUDIO", "tokenCount": 800}
+                ],
+                "cacheTokensDetails": [
+                    {"modality": "TEXT", "tokenCount": 40},
+                    {"modality": "AUDIO", "tokenCount": 200}
+                ],
+                "candidatesTokensDetails": [
+                    {"modality": "TEXT", "tokenCount": 25}
+                ]
+            },
+            "modelVersion": "gemini-2.5-flash-lite-001"
+        });
+        let wire = format!("data: {chunk}\n\n");
+        let _ = state.feed(wire.as_bytes()).unwrap();
+        let _ = state.finish_eof().unwrap();
+        let completion = state.completion(false);
+        assert_eq!(completion.usage, Some((920, 25)));
+        let modalities = completion.modality_details;
+        assert_eq!(modalities.len(), 2);
+        assert_eq!(modalities[0].modality, "AUDIO");
+        assert_eq!(modalities[0].input_tokens, 800);
+        assert_eq!(modalities[0].cached_input_tokens, 200);
+        assert_eq!(modalities[0].output_tokens, 0);
+        assert_eq!(modalities[1].modality, "TEXT");
+        assert_eq!(modalities[1].input_tokens, 120);
+        assert_eq!(modalities[1].cached_input_tokens, 40);
+        assert_eq!(modalities[1].output_tokens, 25);
+        // Never fabricate completion_id when upstream omits responseId.
+        assert_eq!(completion.completion_id, None);
+    }
+
+    #[test]
+    fn streaming_generate_content_preserves_response_id_and_rejects_conflicts() {
+        // SSE stream carrying responseId on first chunk and usage on final chunk.
+        let mut sse =
+            GenerateContentStreamState::new("google/gemini-2.5-flash".into(), true, false);
+        let chunk1 = format!(
+            "data: {}\n\n",
+            json!({
+                "responseId": "gem_resp_42",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "hello"}]}}],
+                "modelVersion": "gemini-2.5-flash-001"
+            })
+        );
+        let chunk2 = format!(
+            "data: {}\n\n",
+            json!({
+                "responseId": "gem_resp_42",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": " world"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 8, "candidatesTokenCount": 3, "totalTokenCount": 11}
+            })
+        );
+        let _ = sse.feed(chunk1.as_bytes()).unwrap();
+        assert_eq!(sse.completion_id(), Some("gem_resp_42"));
+        let _ = sse.feed(chunk2.as_bytes()).unwrap();
+        let _ = sse.finish_eof().unwrap();
+        let completion = sse.completion(false);
+        assert_eq!(completion.completion_id.as_deref(), Some("gem_resp_42"));
+        assert_eq!(completion.usage, Some((8, 3)));
+
+        // JSON array stream with conflicting responseId values clears completion_id instead of overwriting.
+        let mut arr =
+            GenerateContentStreamState::new("google/gemini-2.5-flash".into(), false, false);
+        let payload = json!([
+            {
+                "responseId": "gem_a",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "a"}]}}]
+            },
+            {
+                "responseId": "gem_b",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "b"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "totalTokenCount": 7}
+            }
+        ]);
+        let _ = arr.feed(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        let _ = arr.finish_eof().unwrap();
+        assert!(arr.conflicting_response_id);
+        assert_eq!(arr.completion(false).completion_id, None);
     }
 }

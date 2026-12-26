@@ -6,6 +6,7 @@ pub mod asset_requests;
 pub mod browser_tokens;
 pub mod chat_sessions;
 pub(crate) mod connection_incidents;
+pub mod filters;
 pub mod guardrails;
 pub(crate) mod key_concurrency;
 pub mod key_ip;
@@ -15,6 +16,7 @@ pub(crate) mod key_token_rate;
 pub mod media_detectors;
 pub mod oauth;
 mod operator_audit;
+pub mod overview;
 pub mod passwords;
 pub mod platform_audit;
 pub mod preferences;
@@ -449,6 +451,151 @@ pub async fn workspace_route(
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!(workspace)),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceStatusInput {
+    active: bool,
+    reason: Option<String>,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/status",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "setWorkspaceStatus",
+///     "summary": "Suspend or reactivate an individual workspace without affecting sibling workspaces",
+///     "description": "Platform administrators and organization owners/administrators (ManageOperators) may suspend or reactivate a single workspace. Suspension immediately blocks new inference dispatches and delegated agent usage for this workspace while allowing in-flight attempts to settle, keeping read-only history intact, and leaving sibling workspaces in the same organization completely unaffected. Responses carry Cache-Control: no-store.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "maxLength": 81
+///         }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["active"],
+///             "properties": {
+///               "active": { "type": "boolean" },
+///               "reason": { "type": ["string", "null"], "maxLength": 500 }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": { "description": "Updated workspace status and in-flight settlement counts." },
+///       "400": { "description": "Invalid reason." },
+///       "401": { "description": "Authentication required." },
+///       "403": { "description": "Insufficient permission to manage workspace lifecycle." },
+///       "404": { "description": "Workspace not found or outside authorized scope." }
+///     }
+///   }
+/// }
+/// ```
+pub async fn set_workspace_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(route_slug): Path<String>,
+    Json(input): Json<WorkspaceStatusInput>,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), ApiError> {
+    let trimmed = route_slug.trim();
+    if trimmed.is_empty()
+        || (Uuid::parse_str(trimmed).is_err()
+            && (trimmed.chars().count() > 81
+                || !trimmed
+                    .chars()
+                    .all(|c| (c.is_alphanumeric() && !c.is_uppercase()) || c == '-')))
+    {
+        return Err(ApiError::not_found());
+    }
+    let (scope, actor) = match state.authorize_platform_headers(&headers).await {
+        Ok(auth) => {
+            let ws = state
+                .store
+                .workspace_route(trimmed, None, None)
+                .await
+                .map_err(ApiError::from_store)?
+                .ok_or_else(ApiError::not_found)?;
+            let actor = match auth {
+                crate::state::AdminAuthorization::Installation => OperatorAuditActor::Installation,
+                crate::state::AdminAuthorization::Operator(member) => {
+                    OperatorAuditActor::Operator(member.id)
+                }
+            };
+            (
+                TenantScope {
+                    organization_id: ws.organization_id,
+                    project_id: ws.id,
+                },
+                actor,
+            )
+        }
+        Err(platform_err) => {
+            // Fall back to organization-scoped owner/admin authorization.
+            let authorization = authorize(&state, &headers, AdminPermission::ManageOperators)
+                .await
+                .map_err(|_| platform_err)?;
+            let (ws, actor) = match authorization {
+                crate::state::AdminAuthorization::Installation => {
+                    let ws = state
+                        .store
+                        .workspace_route(trimmed, None, None)
+                        .await
+                        .map_err(ApiError::from_store)?
+                        .ok_or_else(ApiError::not_found)?;
+                    (ws, OperatorAuditActor::Installation)
+                }
+                crate::state::AdminAuthorization::Operator(operator) => {
+                    if operator.scope.project_id.is_some() {
+                        return Err(ApiError::forbidden());
+                    }
+                    let ws = state
+                        .store
+                        .workspace_route_for_member(operator, trimmed)
+                        .await
+                        .map_err(ApiError::from_store)?
+                        .ok_or_else(ApiError::not_found)?;
+                    (ws, OperatorAuditActor::Operator(operator.id))
+                }
+            };
+            (
+                TenantScope {
+                    organization_id: ws.organization_id,
+                    project_id: ws.id,
+                },
+                actor,
+            )
+        }
+    };
+    let updated = state
+        .store
+        .set_project_active(scope, input.active, input.reason.as_deref(), actor)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "data": updated })),
     ))
 }
 

@@ -15,5 +15,6 @@ export type ProviderSettlementInput = {
     currency?: string;
     from_ms?: number;
     cutoff_ms?: number;
+    amount_nanos?: string;
 };
 ```

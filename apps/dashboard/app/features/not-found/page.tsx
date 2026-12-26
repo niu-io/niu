@@ -18,12 +18,17 @@ export default function NotFoundRoute() {
   const context = useDashboardContext();
   const overviewHref = context?.workspace
     ? `/workspaces/${workspacePathSegment(context.workspace, context.workspaces)}`
-    : '/workspaces/default';
+    : context?.token
+      ? '/workspaces'
+      : '/models';
+  const returnLabel = context?.token
+    ? t('Return to overview', '返回概览')
+    : t('Browse models', '浏览模型');
   return <>
     <PageHeader title={t('Page not found', '页面未找到')} />
     <Empty className="not-found-empty">
-      <EmptyHeader><EmptyMedia variant="icon"><IconCompass size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle role="heading" aria-level={2}>{t('We couldn’t find this page', '未找到此页面')}</EmptyTitle><EmptyDescription>{t('This link may be outdated.', '此链接可能已过期。')}</EmptyDescription></EmptyHeader>
-      <EmptyContent><Button asChild variant="outline"><Link to={overviewHref}>{t('Return to overview', '返回概览')}</Link></Button></EmptyContent>
+      <EmptyHeader><EmptyMedia variant="icon"><IconCompass size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle role="heading" aria-level={2}>{t('This link may be outdated', '此链接可能已过期')}</EmptyTitle><EmptyDescription>{t('Check the address or return to an available page.', '请检查地址，或返回可用页面。')}</EmptyDescription></EmptyHeader>
+      <EmptyContent><Button asChild variant="outline"><Link to={overviewHref}>{returnLabel}</Link></Button></EmptyContent>
     </Empty>
   </>;
 }

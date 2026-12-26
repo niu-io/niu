@@ -43,6 +43,7 @@ import {
   ShellSidebar,
   SignOutFailureDialog,
 } from './ShellSections';
+import { PageHeaderRouteTitleContext, type RouteTitleOverride } from '@/components/PageHeader';
 import { useAccountAppearance } from './useAccountAppearance';
 import { useCatalogModels } from './useCatalogModels';
 import { useGatewayConnection } from './useGatewayConnection';
@@ -70,6 +71,7 @@ export default function AppLayout() {
 
   const [workspaceCreateOpen, setWorkspaceCreateOpen] = useState(false);
   const [organizationCreateOpen, setOrganizationCreateOpen] = useState(false);
+  const [routeTitleOverride, setRouteTitleOverride] = useState<RouteTitleOverride | null>(null);
   const openCreateOrganization = useCallback(() => setOrganizationCreateOpen(true), []);
 
   const navigate = useNavigate();
@@ -441,6 +443,10 @@ export default function AppLayout() {
   const shown = settingsBackground.shown;
   // Route metadata already localizes labels; resource names must stay verbatim.
   const shownTitle = shown.title;
+  const routeTitleController = useMemo(
+    () => ({ pathname: shown.location.pathname, setOverride: setRouteTitleOverride }),
+    [shown.location.pathname],
+  );
 
   const sidebarViewportWidth = useRef(typeof window !== 'undefined' ? window.innerWidth : sidebarBreakpoint);
   const [phoneNavigation, setPhoneNavigation] = useState(
@@ -606,7 +612,7 @@ export default function AppLayout() {
     <>{settingsBackground.wrap(<ShellNavigationContext.Provider value={{context: {...context, workspace: activeContextWorkspace ?? effectiveActiveWorkspace}, workspacePath: activeWorkspacePath, modelsHref, generationsHref, onCreateWorkspace: () => setWorkspaceCreateOpen(true)}}><SidebarProvider
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
-      className="app-shell"
+      className={shown.adminArea ? 'app-shell is-admin-shell' : 'app-shell'}
       onPointerOver={handleLinkIntentPrefetch}
       onFocusCapture={handleLinkIntentPrefetch}
       style={
@@ -682,11 +688,14 @@ export default function AppLayout() {
             scopedNavigation={shown.scopedNavigation}
             adminSupplierId={shown.adminSupplierId}
             adminSupplierName={adminSupplierName}
+            providerDirectoryLoading={providerDirectoryLoading}
             platform={shown.platform}
             modelsHref={modelsHref}
             title={shownTitle}
+            routeTitleOverride={routeTitleOverride}
           />
         )}
+        <PageHeaderRouteTitleContext.Provider value={routeTitleController}>
         <div className="page-content" id="dashboard-content" tabIndex={-1}>
           {gatewayStatus === 'checking' && (
             <WorkspaceShellSkeleton label={t('Connecting to your workspace…', '正在连接工作空间…')} />
@@ -696,7 +705,7 @@ export default function AppLayout() {
           {gateway.everConnected && (
             <div className="gateway-route-content" hidden={gatewayStatus !== 'online'}>
               {(!settingsArea || settingsBackground.hasBackground) && <ShellSectionTabs context={context} />}
-              {shown.adminSupplierId && (
+              {shown.adminSupplierId && Boolean(adminSupplierName) && (
                 <AdminProviderTabs
                   adminSupplierId={shown.adminSupplierId}
                   operatingMode={session?.operating_mode}
@@ -709,7 +718,7 @@ export default function AppLayout() {
                   ) : token && !supplierArea && !settingsArea && (workspaceLoading || !authorityWorkspacesReady) ? (
                     <WorkspaceShellSkeleton label={t('Loading workspace…', '正在加载工作空间…')} />
                   ) : (
-                    <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">{t('Loading page…', '正在加载页面…')}</p>}>
+                    <Suspense fallback={<WorkspaceShellSkeleton label={t('Loading page…', '正在加载页面…')} />}>
                       <TabResourceContext.Provider value={JSON.stringify([shown.location.pathname, effectiveActiveWorkspace?.id])}>
                         <Fragment key={authorityKey || 'anonymous'}>{settingsBackground.content ?? (settingsBackground.pendingReturn ? <WorkspaceShellSkeleton label={t('Opening workspace…', '正在打开工作空间…')} /> : null)}</Fragment>
                       </TabResourceContext.Provider>
@@ -719,6 +728,7 @@ export default function AppLayout() {
             </div>
           )}
         </div>
+        </PageHeaderRouteTitleContext.Provider>
       </SidebarInset>
     {(settingsArea || settingsBackground.openingSettings) && settingsBackground.renderModal(<SettingsDialog context={context} pendingSection={settingsBackground.pendingSection}>{settingsBackground.openingSettings ? <FormSectionSkeleton fields={3} label={t('Opening settings…', '正在打开设置…')} /> : settingsBackground.settingsOutlet}</SettingsDialog>)}</SidebarProvider></ShellNavigationContext.Provider>)}</>
   );

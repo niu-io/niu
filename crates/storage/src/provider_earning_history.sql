@@ -5,8 +5,8 @@ WITH cursor_row AS (
       AND ($4::bigint IS NULL OR created_at>=to_timestamp($4::double precision/1000))
       AND ($5::bigint IS NULL OR created_at<to_timestamp($5::double precision/1000))
 ), selected AS MATERIALIZED (
-    SELECT attempt_id,revision_id,currency,amount_nanos,billing_meter,created_at,context_minimum_input_tokens,prompt_tokens,completion_tokens,cached_prompt_tokens,cache_write_prompt_tokens,reasoning_completion_tokens
-    FROM provider_earnings
+    SELECT attempt_id,revision_id,currency,effective_amount_nanos AS amount_nanos,billing_meter,created_at,context_minimum_input_tokens,prompt_tokens,completion_tokens,cached_prompt_tokens,cache_write_prompt_tokens,reasoning_completion_tokens,is_settled,reconciliation_status
+    FROM provider_effective_payables
     WHERE provider_id=$1
       AND ($3::text IS NULL OR currency=$3)
       AND ($4::bigint IS NULL OR created_at>=to_timestamp($4::double precision/1000))
@@ -28,7 +28,8 @@ SELECT ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM cursor_row)),
             'cached_prompt_tokens',page.cached_prompt_tokens::text,'cache_write_prompt_tokens',page.cache_write_prompt_tokens::text,
             'reasoning_completion_tokens',page.reasoning_completion_tokens::text,
             'model_alias',o.model_alias,
-            'status',CASE WHEN EXISTS(SELECT 1 FROM provider_settlement_entries paid WHERE paid.attempt_id=page.attempt_id) THEN 'paid' ELSE 'accrued' END
+            'status',CASE WHEN page.is_settled THEN 'paid' ELSE 'accrued' END,
+            'reconciliation_status',COALESCE(page.reconciliation_status,'not_required')
         ) ORDER BY page.created_at DESC,page.attempt_id ASC)
         FROM page
         LEFT JOIN provider_offer_revisions r ON r.id=page.revision_id

@@ -17,7 +17,9 @@ export function readTheme(): Theme {
 export function applyTheme(theme: Theme) {
   const dark = theme === 'dark' || (theme === 'system' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
   document.documentElement.classList.toggle('dark', dark);
-  document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  // Color scheme is controlled via CSS (:root / .dark / @media print) instead of an
+  // inline style so @media print can force a light page canvas without !important.
+  document.documentElement.style.removeProperty('color-scheme');
   const palette = dark ? deploymentDark : deploymentLight;
   for (const token of tokens) {
     const value = palette[token];

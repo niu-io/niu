@@ -255,7 +255,7 @@ describe('configured video model purchase-rate setup', () => {
     render(<MediaRatePublisher token="fixture" supplier="supplier-a" onClose={vi.fn()} onSaved={saved} />);
     await fillConfigured(user);
     expect(screen.getByRole('button', {name:'Publish rate and enable offer'})).toBeTruthy();
-    expect(screen.getByText(/creates the offer binding/)).toBeTruthy();
+    expect(screen.getByText(/Saves and enables the offer/)).toBeTruthy();
     await user.click(screen.getByRole('button', {name:'Publish rate and enable offer'}));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([

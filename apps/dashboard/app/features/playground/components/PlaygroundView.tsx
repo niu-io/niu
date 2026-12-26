@@ -53,6 +53,11 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { mathDelimiters } from '../math-delimiters';
 import { branchMessages, userMessage, type ConversationMessage } from '../conversation';
+import { splitReasoningAndAnswer } from '../answer-boundary';
+import { canonicalCustomerTariffSignature, formatTariffBrief } from '@/lib/tariff-signature';
+import { notifyFundingChanged } from '@/shell/payment-readiness';
+import SystemOnePanel, { isSystemOneModelId } from './SystemOnePanel';
+import type { Model } from '@/shell/dashboard-context';
 
 type Scope = { organizationId: string; workspaceId: string; workspaceName?: string };
 type Usage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
@@ -287,6 +292,14 @@ async function runModel(
         window.location.assign(`${import.meta.env.BASE_URL}login`);
         throw new Error('Your session expired. Redirecting to sign in…');
       }
+      if(session.ok) {
+        const denied=result('failed', readUILocale()==='zh-CN'
+          ? '登录仍然有效。请检查工作空间密钥是否已过期、被撤销或无权调用该模型。'
+          : 'You are signed in. Check whether the workspace key is expired, revoked or missing model access.');
+        denied.httpStatus=401;
+        onUpdate(denied);
+        return denied;
+      }
     }
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
@@ -295,6 +308,7 @@ async function runModel(
       onUpdate(failed);
       return failed;
     }
+    notifyFundingChanged();
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
       const payload = await response.json().catch(() => null) as ChatResponse | null;
@@ -528,6 +542,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [workspaceLost, setWorkspaceLost] = useState(false);
+  const [tariffChangeNotice, setTariffChangeNotice] = useState<{
+    signatureKey: string;
+    diffs: Array<{ model: string; before: string; after: string }>;
+  } | null>(null);
+  const [systemOneMode, setSystemOneMode] = useState(false);
   const [results, setResults] = useState<ComparisonResult[] | null>(() => initialSelection?.results ?? null);
   const [history, setHistory] = useState<SavedComparison[]>(cachedHistory??[]);
   const [activeComparisonId, setActiveComparisonId] = useState<string | null>(() => initialSelection?.id ?? null);
@@ -818,6 +838,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify(item),
     });
+    if (response.status === 403 || response.status === 404) {
+      setWorkspaceLost(true);
+      throw new Error('This workspace is no longer accessible. Your unsent text has been kept in place.');
+    }
     if (!response.ok) throw new Error('Could not save this chat. Check your connection and try again.');
     invalidateForMutation(token,historyEndpoint,'PUT');
     const receipt = await response.json();
@@ -847,7 +871,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       .catch(error => { if (!controller.signal.aborted) setKeyLoadError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setWorkspaceKeysLoading(false); });
     return () => controller.abort();
-  }, [apiSettingsOpen, token, organization, workspaceId, keysPath]);
+  }, [apiSettingsOpen, token, organization, workspaceId, keysPath, workspaceKeysReady]);
   // Saved metadata owns slugs and availability; issued secrets are loading hints.
   const keyChoices = [...workspaceKeys, ...sessionKeys.filter(key => !workspaceKeysReady && !workspaceKeys.some(saved => saved.id === key.id))];
   const noAvailableKeys = workspaceKeysReady && !keyLoadError && !availableKeys.loading && !availableKeys.error && keyChoices.length === 0 && availableKeys.keys.length === 0;
@@ -896,8 +920,32 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const keyIds = keyChoices.map(key => key.id).join('\u0000') + '\u0000' + workspaceKeys.map(key => key.slug ?? '').join('\u0000');
   const preferredKey = new URLSearchParams(location.search).get('key');
   const requestedKeyMissing = Boolean(workspaceKeysReady && !availableKeys.loading && !keyLoadError && !availableKeys.error && preferredKey && !workspaceKeys.some(key => key.id === preferredKey || key.slug === preferredKey));
-  const keyBlocked = requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
-  const hasUsableKey = Boolean(!keyBlocked && managedKey && workspaceKeysReady && !keyLoadError && session?.permissions.write !== false);
+  const missingTrialAccess = Boolean(trialModel && modelAliases.includes(trialModel) && !usableModels.includes(trialModel));
+  const trialModels = missingTrialAccess && trialModel ? [trialModel] : selectedModels.length ? selectedModels : undefined;
+  const keyBlocked = missingTrialAccess || requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
+  useEffect(() => {
+    setWorkspaceLost(dashboard.workspaceError?.kind === 'missing');
+  }, [dashboard.workspaceError, workspaceId]);
+  const systemOneModels = useMemo(
+    () =>
+      usableModels.filter(alias => {
+        const meta = dashboard.models?.find(item => item.id === alias);
+        return isSystemOneModelId(alias, meta?.provider);
+      }),
+    [usableModels, dashboard.models],
+  );
+  const activeSystemOneModel = useMemo(() => {
+    const selectedJev = selectedModels.find(alias => systemOneModels.includes(alias));
+    return selectedJev ?? systemOneModels[0] ?? null;
+  }, [selectedModels, systemOneModels]);
+  useEffect(() => {
+    if (selectedModels.length === 1 && systemOneModels.includes(selectedModels[0])) {
+      setSystemOneMode(true);
+    } else if (systemOneModels.length === 0) {
+      setSystemOneMode(false);
+    }
+  }, [selectedModels, systemOneModels]);
+  const hasUsableKey = Boolean(!keyBlocked && !workspaceLost && managedKey && workspaceKeysReady && !keyLoadError && session?.permissions.write !== false);
   useEffect(() => {
     const resolved = workspaceKeys.find(key => key.slug === preferredKey || key.id === preferredKey);
     const preferred = resolved?.id ?? preferredKey;
@@ -908,8 +956,18 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         next.set('key', resolved.slug);
         navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true });
       }
-    } else if (!preferredKey && draft.ready && !selectedKeyId) setSelectedKeyId(keyChoices[0]?.id ?? '');
-  }, [preferredKey, keyIds, draft.ready, selectedKeyId]);
+    } else if (!preferredKey && draft.ready) {
+      // A restored draft may refer to a key scoped to a previous trial.
+      if (trialModel && workspaceKeysReady && !keyLoadError && (!selectedKeyId || missingTrialAccess)) {
+        const match = workspaceKeys.find(key => key.allowed_models?.some(model => model === '*' || model === trialModel));
+        if (match) {
+          setSelectedKeyId(match.id);
+          return;
+        }
+      }
+      if (!selectedKeyId) setSelectedKeyId(keyChoices[0]?.id ?? '');
+    }
+  }, [preferredKey, keyIds, draft.ready, selectedKeyId, trialModel, workspaceKeys, keyChoices, workspaceKeysReady, keyLoadError, missingTrialAccess]);
 
   const draftNavigation = useDraftNavigation({
     hasUnsavedChanges: () => Boolean((prompt.trim() || attachments.length > 0) && draft.hasUnsavedChanges()),
@@ -1024,6 +1082,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       token,
       organizationId: organization,
       workspaceId,
+      trialModels,
       rememberChatKey: dashboard.rememberChatKey,
       reloadWorkspaces: dashboard.reloadWorkspaces,
     });
@@ -1040,10 +1099,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setNotice('Created “Playground” API key.');
   }
 
-  async function compare(event?: FormEvent<HTMLFormElement>) {
+  async function compare(event?: FormEvent<HTMLFormElement>, confirmedTariffKey?: string) {
     event?.preventDefault();
     if (comparisonController.current || running || settingsSaving || historyLoading
-      || modelsLoading || modelsError
+      || modelsLoading || modelsError || workspaceLost
       || !hasUsableKey || !apiKey
       || !selectedModels.every(model => usableModels.includes(model))) return;
     if (!validMaxTokens(maxTokens)) { setChatSettingsOpen(true); return; }
@@ -1055,6 +1114,57 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       setApiSettingsOpen(true);
       return;
     }
+
+    // Pre-send customer tariff check using canonical signature (ignores transient `selected_at`
+    // timestamps so identical effective terms send in one click without spurious interruption).
+    if (managedKey && dashboard.models?.length) {
+      try {
+        const checkParams = new URLSearchParams({
+          organization_id: organization,
+          project_id: workspaceId,
+        });
+        const checkResp = await fetch(`/api/v1/models?${checkParams}`, {
+          headers: { authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (checkResp.status === 403 || checkResp.status === 404) {
+          setWorkspaceLost(true);
+          setError('');
+          return;
+        }
+        if (checkResp.ok) {
+          const checkJson = (await checkResp.json().catch(() => null)) as { data?: Model[] } | null;
+          if (Array.isArray(checkJson?.data)) {
+            const diffs: Array<{ model: string; before: string; after: string }> = [];
+            for (const alias of selectedModels) {
+              const beforeModel = dashboard.models.find(item => item.id === alias);
+              const afterModel = checkJson.data.find(item => item.id === alias);
+              if (
+                beforeModel &&
+                afterModel &&
+                canonicalCustomerTariffSignature(beforeModel) !== canonicalCustomerTariffSignature(afterModel)
+              ) {
+                diffs.push({
+                  model: alias,
+                  before: formatTariffBrief(beforeModel, billingMode),
+                  after: formatTariffBrief(afterModel, billingMode),
+                });
+              }
+            }
+            if (diffs.length > 0) {
+              const signatureKey = JSON.stringify(diffs);
+              if (confirmedTariffKey !== signatureKey) {
+                setTariffChangeNotice({ signatureKey, diffs });
+                return;
+              }
+            }
+          }
+        }
+      } catch {
+        // Transient read error during tariff check does not mutate draft; proceed to server admission.
+      }
+    }
+    setTariffChangeNotice(null);
 
     const prior = history.find(item => item.id === activeComparisonId);
     const previousTurns = prior ? prior.turns ?? [{ prompt: prior.prompt, results: prior.results, attachments: prior.attachments }] : [];
@@ -1189,9 +1299,13 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             setActiveComparisonId(comparisonId);
             setResults(saved.results);
             setHistory(current => [saved, ...current.filter(item => item.id !== comparisonId)]);
-            setPrompt('');
-            setAttachments([]);
-            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:'',models:selectedModels,attachments:[],settings:{systemPrompt,maxTokens,temperature,logPayloads}});
+            const rejected=saved.results.length>0&&saved.results.every(r=>r.httpStatus===401 && !r.attemptId);
+            if(saved.results.some(r=>r.httpStatus===401)) setWorkspaceKeysReady(false);
+            const nextPrompt=rejected?submittedPrompt:'';
+            const nextAttachments=rejected?attachments:[];
+            setPrompt(nextPrompt);
+            setAttachments(nextAttachments);
+            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:nextPrompt,models:selectedModels,attachments:nextAttachments,settings:{systemPrompt,maxTokens,temperature,logPayloads}});
           }
         }
       }
@@ -1268,7 +1382,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               ? <Button type="button" size="icon" className="generation-composer-submit rounded-full" aria-label={uiT("Stop generating")} onClick={cancelComparison}><Square size={14} /></Button>
               : <Button type="submit" size="icon" className="generation-composer-submit rounded-full" aria-label={uiF("Send to {0} {1}", [selectedModels.length, selectedModels.length === 1 ? uiT("model") : uiT("models")])} disabled={!canSubmit || keyBlocked}><ArrowUp size={19} /></Button>}
             blockedCover={keyBlocked ? <GenerationComposerCover icon={<KeyRound size={17} />}
-              title={session?.permissions.write === false ? uiT("Ask a workspace administrator to replace this unavailable API key.", "此密钥已不可用，请联系工作空间管理员更换。") : uiT("This API key is invalid. Choose another or create a new one to continue.")}
+              title={missingTrialAccess ? uiT(`Choose a key that allows ${trialModel} or create a trial key.`,`当前密钥不能使用 ${trialModel}。请选择有权使用此模型的密钥或创建试用密钥。`) : session?.permissions.write === false ? uiT("Ask a workspace administrator to replace this unavailable API key.", "此密钥已不可用，请联系工作空间管理员更换。") : uiT("This API key is invalid. Choose another or create a new one to continue.")}
               actions={session?.permissions.write !== false && <>{keyChoices.length > 0 && <Button type="button" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button>}<Button type="button" disabled={quickKey.busy} onClick={() => { quickKey.setError(''); setQuickKeyDialogOpen(true); }}>{uiT("Auto-create key", "自动创建试用密钥")}</Button></>} /> : null}
           />
           <p role="note" aria-label={uiT("Usage billing")} className="sr-only">{billingSummary}</p>
@@ -1397,17 +1511,81 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
       <section className={`playground-chat-main${isFirstRunEmpty ? ' is-first-run' : ''}`} aria-label={uiT("Model comparison chat")}>
         <div ref={transcriptRef} className="playground-transcript" aria-live="polite">
-          {error && !results && <p role="alert" className="playground-chat-error">{uiT(error)}</p>}
+          {workspaceLost && (
+            <Alert variant="destructive" data-testid="playground-workspace-lost-alert" className="mx-auto max-w-3xl">
+              <AlertDescription className="space-y-2">
+                <p className="font-medium">
+                  {uiT(
+                    'This workspace is no longer accessible or was removed. Sending has been disabled without switching payers, and your unsent text has been preserved below.',
+                    '当前工作空间已失效或无权访问。系统已停止发送且未切换扣费方，你未发送的文字已保留在原处。',
+                  )}
+                </p>
+                {prompt.trim() && (
+                  <p className="rounded-md bg-background/80 p-2 font-mono text-xs text-foreground break-words">
+                    {prompt}
+                  </p>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+          {tariffChangeNotice && (
+            <Alert variant="destructive" data-testid="playground-tariff-change-alert" className="mx-auto max-w-3xl">
+              <AlertDescription className="space-y-2">
+                <p className="font-medium">
+                  {uiT(
+                    'Customer pricing updated before sending. Review the new rate before confirming:',
+                    '发送前检测到客户单价已更新，请确认以下最新费率后再发送：',
+                  )}
+                </p>
+                <ul className="space-y-1 text-xs tabular-nums">
+                  {tariffChangeNotice.diffs.map(diff => (
+                    <li key={diff.model}>
+                      <span className="font-mono">{diff.model}</span>: {diff.before} → <strong>{diff.after}</strong>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void compare(undefined, tariffChangeNotice.signatureKey)}
+                  >
+                    {uiT('Confirm and send at updated rate', '确认并按新费率发送')}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setTariffChangeNotice(null)}>
+                    {uiT('Cancel')}
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          )}
+          {!workspaceLost && error && !results && <p role="alert" className="playground-chat-error">{uiT(error)}</p>}
           {quickKey.error && !quickKeyDialogOpen && <p role="alert" className="playground-chat-error">{uiT(quickKey.error)}</p>}
           {selectedModels.some(model => unverifiedModels.includes(model)) && <Alert role="status"><AlertDescription>{uiT("Chat support is unverified for")}{" "}{selectedModels.filter(model => unverifiedModels.includes(model)).join(', ')}{uiT(". Confirm support with your platform administrator before sending.")}</AlertDescription></Alert>}
           {modelsError && <div role="alert" className="playground-chat-error">{uiT(modelsError)}{onRetryModels && <Button type="button" variant="ghost" disabled={modelsLoading} onClick={()=>void onRetryModels()}>{uiT("Retry model catalog")}</Button>}</div>}
           {!initialScope
             ? <Empty className="playground-chat-empty border-0 bg-transparent"><EmptyHeader><EmptyMedia variant="icon"><FlaskConical size={20} /></EmptyMedia><EmptyTitle><h2>{uiT("Add an API key")}</h2></EmptyTitle><EmptyDescription>{uiT("Use an API key to authorize generations and track usage.")}</EmptyDescription></EmptyHeader><EmptyContent><Button asChild variant="outline"><Link to="/workspaces">{uiT("Manage keys")}</Link></Button></EmptyContent></Empty>
+            : systemOneMode && activeSystemOneModel
+                ? <div className="w-full">
+                    <div className="flex justify-center gap-2 pt-3" aria-label={uiT("Generation mode", "生成模式")}>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setSystemOneMode(false)}><IconMessageChatbot size={16} />{uiT("Chat", "对话")}</Button>
+                      <Button type="button" variant="secondary" size="sm" aria-pressed="true">{uiT("Structured judgment", "结构化判断")}</Button>
+                      {videoKey && <Button variant="ghost" size="sm" asChild><Link to={`/generations?new=video${currentWorkspaceSegment ? `&workspace=${encodeURIComponent(currentWorkspaceSegment)}` : ''}&key=${encodeURIComponent(videoKey)}`}><Video size={16} />{uiT("Video", "视频")}</Link></Button>}
+                    </div>
+                    <SystemOnePanel
+                      model={activeSystemOneModel}
+                      apiKey={apiKey}
+                      keyId={managedKey?.id}
+                      disabled={!hasUsableKey || workspaceLost}
+                      disabledReason={workspaceLost ? uiT('Workspace access lost; sending disabled.', '工作空间已失效，已禁止发送。') : undefined}
+                    />
+                  </div>
             : isFirstRunEmpty
                 ? <div className="playground-first-run">
-                  {videoKey && <div className="flex justify-center gap-2" aria-label={uiT("Generation mode", "生成模式")}>
+                  {(videoKey || activeSystemOneModel) && <div className="flex flex-wrap justify-center gap-2" aria-label={uiT("Generation mode", "生成模式")}>
                     <Button variant="secondary" size="sm" aria-pressed="true"><IconMessageChatbot size={16} />{uiT("Chat", "对话")}</Button>
-                    <Button variant="ghost" size="sm" asChild><Link to={`/generations?new=video${currentWorkspaceSegment ? `&workspace=${encodeURIComponent(currentWorkspaceSegment)}` : ''}&key=${encodeURIComponent(videoKey)}`}><Video size={16} />{uiT("Video", "视频")}</Link></Button>
+                    {activeSystemOneModel && <Button type="button" variant="ghost" size="sm" onClick={() => setSystemOneMode(true)}>{uiT("Structured judgment", "结构化判断")}</Button>}
+                    {videoKey && <Button variant="ghost" size="sm" asChild><Link to={`/generations?new=video${currentWorkspaceSegment ? `&workspace=${encodeURIComponent(currentWorkspaceSegment)}` : ''}&key=${encodeURIComponent(videoKey)}`}><Video size={16} />{uiT("Video", "视频")}</Link></Button>}
                   </div>}
                   <div className="playground-first-run-heading"><h2>{uiT("What would you like to create?")}</h2>{videoKey && <p>{uiT("Write, build, compare models or generate a video.")}</p>}{modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}</div>
                   {composerElement}
@@ -1436,16 +1614,17 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                     <div className={turn.results.length === 1 ? "sr-only" : "playground-results-heading"}><h2 id={`playground-results-title-${turnIndex}`}>{uiT("Responses")}</h2><span>{turn.results.length} {turn.results.length === 1 ? uiT("model") : uiT("models")}</span></div>
                     <div className="playground-result-grid" data-model-count={turn.results.length}>{turn.results.map((result, index) => {
                       const modelTitle = disambiguatedCatalogTitle(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model }, dashboard.models ?? []);
-                      const webArtifact = result.phase === 'complete' && result.content
-                        ? extractPreviewableWebArtifact(result.content, turn.prompt.split('\n')[0]?.trim().slice(0, 60))
+                      const separated = splitReasoningAndAnswer(result.content, result.reasoning);
+                      const webArtifact = result.phase === 'complete' && separated.content
+                        ? extractPreviewableWebArtifact(separated.content, turn.prompt.split('\n')[0]?.trim().slice(0, 60))
                         : null;
-                      const responseMarkdown = <div className="playground-response"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}>{mathDelimiters(result.content)}</ReactMarkdown></div>;
+                      const responseMarkdown = <div className="playground-response"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}>{mathDelimiters(separated.content)}</ReactMarkdown></div>;
                       return <article className="panel playground-result-card" key={result.model + '-' + index}>
                       <div className="playground-result-card-heading"><div><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model })} size="small" /><h3>{modelTitle}{modelTitle !== result.model && <span className="sr-only"> {result.model}</span>}</h3></div><Button type="button" variant="ghost" className="playground-status-trigger h-auto p-0" title={result.phase === 'connecting' || result.phase === 'streaming' ? uiT("View progress") : uiT("Generation details")} onClick={() => openGenerationsContextRun(`turn-${turnIndex + 1}:${result.model}:${index}`)}><Badge variant={result.phase === 'failed' ? 'destructive' : 'secondary'}>{result.phase === 'failed' ? uiT("Failed") : result.phase === 'cancelled' ? uiT("Cancelled") : result.phase === 'connecting' ? uiT("Connecting") : result.phase === 'streaming' ? uiT("Generating") : uiT(generationOutcome(result.finishReason).label)}</Badge></Button></div>
                       {result.phase === 'complete' && generationOutcome(result.finishReason).detail && <p className="px-5 pt-3 text-sm text-muted-foreground">{uiT(generationOutcome(result.finishReason).detail)}</p>}
                       {result.phase === 'failed' && <p className="playground-response-error">{result.httpStatus && <span>HTTP {result.httpStatus} · </span>}{result.error && uiT(result.error)}</p>}
-                      {result.reasoning && <ReasoningPanel reasoning={result.reasoning} thinking={(result.phase === 'connecting' || result.phase === 'streaming') && !result.content} />}
-                      {result.content ? (webArtifact ? <PlaygroundArtifactResponse artifact={webArtifact} modelLabel={modelTitle}>{responseMarkdown}</PlaygroundArtifactResponse> : responseMarkdown) : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? (result.reasoning ? null : <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p>) : result.reasoning ? null : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
+                      {separated.reasoning && <ReasoningPanel reasoning={separated.reasoning} thinking={(result.phase === 'connecting' || result.phase === 'streaming') && !separated.content} />}
+                      {separated.content ? (webArtifact ? <PlaygroundArtifactResponse artifact={webArtifact} modelLabel={modelTitle}>{responseMarkdown}</PlaygroundArtifactResponse> : responseMarkdown) : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? (separated.reasoning ? null : <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p>) : separated.reasoning ? null : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
                       <div className="playground-result-footer">
                         <div className="playground-card-metrics">
                           <div><Clock3 size={15} /><span>{uiT("Time")}</span><strong>{result.elapsedMs.toLocaleString(readUILocale())}{" "}{uiT("ms")}</strong></div>
@@ -1481,8 +1660,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                   </section>
                 </div>)}</>}
           {notice && <p className="playground-result-notice" role="status">{uiT(notice)}</p>}
-          {draftNavigation.pending && <p className="playground-result-notice" role="status">{uiT("Saving draft before leaving…")}</p>}
-          {draft.error && <div role="alert" className="playground-chat-error">{uiT(draft.error)}<Button type="button" variant="ghost" onClick={draft.retry}>{draft.conflict?uiT("Load saved draft"):draft.ready?uiT("Retry saving draft"):uiT("Retry loading draft")}</Button></div>}
+          {!workspaceLost && draft.error && <div role="alert" className="playground-chat-error">{uiT(draft.error)}<Button type="button" variant="ghost" onClick={draft.retry}>{draft.conflict?uiT("Load saved draft"):draft.ready?uiT("Retry saving draft"):uiT("Retry loading draft")}</Button></div>}
         </div>
 
         <Dialog open={draftNavigation.failed} onOpenChange={open => {if (!open) draftNavigation.stay();}}>
@@ -1496,7 +1674,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           </DialogContent>
         </Dialog>
 
-        {!isFirstRunEmpty && composerElement}
+        {!isFirstRunEmpty && !systemOneMode && composerElement}
       </section>
     </div>
 
@@ -1566,6 +1744,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       open={quickKeyDialogOpen}
       onOpenChange={setQuickKeyDialogOpen}
       mode="create"
+      trialModels={trialModels}
+      workspaceName={dashboard.workspace?.name}
       canWrite={session?.permissions.write !== false}
       workspaceRoot={workspaceRoot}
       returnTo={`${location.pathname}${location.search}${location.hash}`}

@@ -181,4 +181,27 @@ describe('Concise Chinese product labels', () => {
     walk(appDir);
     expect(plugMatches).toEqual([]);
   });
+
+  it('never leaks engineering transaction jargon (单事务 / 原子创建 / 原子切换 / atomically) into user-facing UI copy', () => {
+    const forbidden = [/单事务/, /原子创建/, /原子回滚/, /原子切换/, /\batomically\b/i];
+    const filesToCheck = [
+      'features/customers/create-company.tsx',
+      'features/providers/components/ProvidersView.tsx',
+      'features/providers/components/ProviderEditor.tsx',
+      'features/admin-overview/page.tsx',
+      'features/providers/ProviderList.tsx',
+    ];
+    const appDir = path.resolve(process.cwd(), 'app');
+    const leaks: string[] = [];
+    for (const rel of filesToCheck) {
+      const source = fs.readFileSync(path.join(appDir, rel), 'utf8');
+      for (const m of source.matchAll(/(['"`])((?:\\.|(?!\1).)*)\1/g)) {
+        const literal = m[2];
+        if (forbidden.some(re => re.test(literal))) {
+          leaks.push(`${rel}: ${literal}`);
+        }
+      }
+    }
+    expect(leaks).toEqual([]);
+  });
 });

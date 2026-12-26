@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
-import { ListRowsSkeleton } from '@/components/PageSkeletons';
+import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { peekCachedGet, request, VendorRequestError, writeMayHaveCommitted } from '@/features/providers/api';
 import { primeQuery } from '@/lib/query-cache';
 import { useLocale } from '@/shell/ui-locale';
@@ -102,6 +102,9 @@ export default function AccountProfile({token, initialProfile, onSaved}: {token:
   }
   const disabled=loading || loadFailed || unconfirmed || saving || processing;
   const retryDisabled=loading || saving || processing;
+  if (loading && !profile) {
+    return <FormSectionSkeleton fields={2} label={t('Loading profile…', '正在加载个人资料…')} />;
+  }
   return <form onSubmit={save} className="grid gap-5" aria-label={uiT("Profile")}>
     <div className="relative flex flex-wrap items-center gap-4">
       <Avatar className="size-16"><AvatarImage src={avatar ?? undefined} alt={uiT("Profile photo")}/><AvatarFallback>{name.trim().slice(0,1).toUpperCase() || '?'}</AvatarFallback></Avatar>
@@ -110,7 +113,6 @@ export default function AccountProfile({token, initialProfile, onSaved}: {token:
     </div>
     <div className="grid w-full max-w-md min-w-0 gap-2"><Label htmlFor="account-profile-name">{t('Display name', '名称')}</Label><Input ref={nameInput} id="account-profile-name" autoComplete="name" required maxLength={100} value={name} disabled={disabled} onChange={event=>{setName(event.target.value);setSaved(false);}}/></div>
     {profile?.email && <div className="grid w-full max-w-md min-w-0 gap-2"><Label htmlFor="account-profile-email">{t('Email', '邮箱')}</Label><Input id="account-profile-email" type="email" autoComplete="email" value={profile.email} readOnly/></div>}
-    {loading && !profile && <ListRowsSkeleton rows={1} label={t('Loading profile…', '正在加载个人资料…')} />}
     {(error || conflict) && <div className="grid justify-items-start gap-2"><p role="alert" className="text-sm text-destructive">{error || t('Your profile changed elsewhere. Reload before saving.', '您的个人资料已在其他位置更新，请重新加载后再保存。')}</p>{(!profile || conflict || unconfirmed || loadFailed) && <Button type="button" variant="outline" disabled={retryDisabled} onClick={()=>setRevision(value=>value+1)}>{t('Reload profile', '重新加载个人资料')}</Button>}</div>}
     {saved && <p role="status" className="text-sm text-muted-foreground">{t('Profile saved.', '已保存。')}</p>}
     <div className="flex max-w-md items-center gap-2"><Button type="submit" disabled={disabled || conflict || !profile || !name.trim() || (name.trim()===profile.name && avatar===profile.avatar_data_url)}>{saving ? t('Saving…', '保存中…') : t('Save changes', '保存')}</Button>{profile && (name !== profile.name || avatar !== profile.avatar_data_url) && <Button type="button" variant="ghost" disabled={disabled} onClick={()=>{setName(profile.name);setAvatar(profile.avatar_data_url);setError('');setSaved(false);nameInput.current?.focus();}}>{t('Cancel', '取消')}</Button>}</div>

@@ -1,0 +1,21 @@
+[package]
+name = "niu-plugin-openguardrails-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+niu-plugin-api = { path = "../../crates/plugin-api" }
+niu-upstream = { path = "../../crates/upstream" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

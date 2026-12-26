@@ -225,12 +225,33 @@ Content type: `application/json`.
                             "type": "string",
                             "pattern": "^[0-9]+$"
                           },
+                          "prompt_per_million": {
+                            "type": "string",
+                            "description": "Human-readable decimal price per million input tokens."
+                          },
+                          "completion_per_million": {
+                            "type": "string",
+                            "description": "Human-readable decimal price per million output tokens."
+                          },
                           "cached_prompt_rate": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "pattern": "^[0-9]+$"
+                            "pattern": "^[0-9]+$",
+                            "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+                          },
+                          "cached_prompt_per_million": {
+                            "type": "string",
+                            "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+                          },
+                          "cached_prompt_rate_source": {
+                            "type": "string",
+                            "enum": [
+                              "explicit",
+                              "inherits_prompt"
+                            ],
+                            "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
                           },
                           "reasoning_completion_rate": {
                             "type": [
@@ -238,7 +259,19 @@ Content type: `application/json`.
                               "null"
                             ],
                             "pattern": "^[0-9]+$",
-                            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+                            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+                          },
+                          "reasoning_completion_per_million": {
+                            "type": "string",
+                            "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+                          },
+                          "reasoning_completion_rate_source": {
+                            "type": "string",
+                            "enum": [
+                              "explicit",
+                              "inherits_completion"
+                            ],
+                            "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
                           },
                           "cache_write_prompt_rate": {
                             "type": [
@@ -246,7 +279,27 @@ Content type: `application/json`.
                               "null"
                             ],
                             "pattern": "^[0-9]+$",
-                            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+                            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+                          },
+                          "cache_write_prompt_per_million": {
+                            "type": "string",
+                            "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+                          },
+                          "cache_write_prompt_rate_source": {
+                            "type": "string",
+                            "enum": [
+                              "explicit",
+                              "inherits_prompt"
+                            ],
+                            "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+                          },
+                          "minimum_charge": {
+                            "type": "string",
+                            "description": "Human-readable decimal minimum charge per completed request."
+                          },
+                          "request_fee": {
+                            "type": "string",
+                            "description": "Human-readable decimal fixed fee per completed request."
                           },
                           "context_tiers": {
                             "type": "array",
@@ -298,10 +351,46 @@ Content type: `application/json`.
                                   ],
                                   "pattern": "^[0-9]+$",
                                   "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+                                },
+                                "prompt_per_million": {
+                                  "type": "string"
+                                },
+                                "completion_per_million": {
+                                  "type": "string"
+                                },
+                                "cached_prompt_per_million": {
+                                  "type": "string"
+                                },
+                                "cached_prompt_rate_source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "explicit",
+                                    "inherits_prompt"
+                                  ]
+                                },
+                                "cache_write_prompt_per_million": {
+                                  "type": "string"
+                                },
+                                "cache_write_prompt_rate_source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "explicit",
+                                    "inherits_prompt"
+                                  ]
+                                },
+                                "reasoning_completion_per_million": {
+                                  "type": "string"
+                                },
+                                "reasoning_completion_rate_source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "explicit",
+                                    "inherits_completion"
+                                  ]
                                 }
                               }
                             },
-                            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+                            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
                           },
                           "pricing_source": {
                             "type": "string",
@@ -553,12 +642,33 @@ Content type: `application/json`.
                             "type": "string",
                             "pattern": "^[0-9]+$"
                           },
+                          "prompt_per_million": {
+                            "type": "string",
+                            "description": "Human-readable decimal price per million input tokens."
+                          },
+                          "completion_per_million": {
+                            "type": "string",
+                            "description": "Human-readable decimal price per million output tokens."
+                          },
                           "cached_prompt_rate": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "pattern": "^[0-9]+$"
+                            "pattern": "^[0-9]+$",
+                            "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+                          },
+                          "cached_prompt_per_million": {
+                            "type": "string",
+                            "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+                          },
+                          "cached_prompt_rate_source": {
+                            "type": "string",
+                            "enum": [
+                              "explicit",
+                              "inherits_prompt"
+                            ],
+                            "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
                           },
                           "reasoning_completion_rate": {
                             "type": [
@@ -566,7 +676,19 @@ Content type: `application/json`.
                               "null"
                             ],
                             "pattern": "^[0-9]+$",
-                            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+                            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+                          },
+                          "reasoning_completion_per_million": {
+                            "type": "string",
+                            "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+                          },
+                          "reasoning_completion_rate_source": {
+                            "type": "string",
+                            "enum": [
+                              "explicit",
+                              "inherits_completion"
+                            ],
+                            "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
                           },
                           "cache_write_prompt_rate": {
                             "type": [
@@ -574,7 +696,27 @@ Content type: `application/json`.
                               "null"
                             ],
                             "pattern": "^[0-9]+$",
-                            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+                            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+                          },
+                          "cache_write_prompt_per_million": {
+                            "type": "string",
+                            "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+                          },
+                          "cache_write_prompt_rate_source": {
+                            "type": "string",
+                            "enum": [
+                              "explicit",
+                              "inherits_prompt"
+                            ],
+                            "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+                          },
+                          "minimum_charge": {
+                            "type": "string",
+                            "description": "Human-readable decimal minimum charge per completed request."
+                          },
+                          "request_fee": {
+                            "type": "string",
+                            "description": "Human-readable decimal fixed fee per completed request."
                           },
                           "context_tiers": {
                             "type": "array",
@@ -626,10 +768,46 @@ Content type: `application/json`.
                                   ],
                                   "pattern": "^[0-9]+$",
                                   "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+                                },
+                                "prompt_per_million": {
+                                  "type": "string"
+                                },
+                                "completion_per_million": {
+                                  "type": "string"
+                                },
+                                "cached_prompt_per_million": {
+                                  "type": "string"
+                                },
+                                "cached_prompt_rate_source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "explicit",
+                                    "inherits_prompt"
+                                  ]
+                                },
+                                "cache_write_prompt_per_million": {
+                                  "type": "string"
+                                },
+                                "cache_write_prompt_rate_source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "explicit",
+                                    "inherits_prompt"
+                                  ]
+                                },
+                                "reasoning_completion_per_million": {
+                                  "type": "string"
+                                },
+                                "reasoning_completion_rate_source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "explicit",
+                                    "inherits_completion"
+                                  ]
                                 }
                               }
                             },
-                            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+                            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
                           },
                           "pricing_source": {
                             "type": "string",

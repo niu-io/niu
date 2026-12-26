@@ -151,4 +151,4 @@ Please review [`AGENTS.md`](AGENTS.md) before making UI or API changes. Key rule
 
 ## License
 
-By contributing to Niu, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+By contributing to Niu, you grant Niu permission to distribute your contribution under both the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE) and the Niu Commercial License. See [LICENSING.md](LICENSING.md) for the dual-licensing model and the prior-release terms.

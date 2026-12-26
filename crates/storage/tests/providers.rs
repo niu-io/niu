@@ -1306,6 +1306,28 @@ async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoi
             .unwrap()
     );
 
+    // An imported model awaiting activation must not look like a key cooldown.
+    sqlx::query("UPDATE vendor_models SET enabled=false WHERE alias='openrouter/cn-fast'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pending = store
+        .vendor_models_with_availability(vendor.id)
+        .await
+        .unwrap();
+    assert_eq!(pending[0]["upstream_isolated"], false);
+    assert!(pending[0]["health_issue"].is_null());
+    let page = store
+        .provider_offer_page(supplier, None, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(page["data"][0]["health_issue"].is_null());
+    sqlx::query("UPDATE vendor_models SET enabled=true WHERE alias='openrouter/cn-fast'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // Seed an active per-model health exclusion on this key.
     store
         .record_vendor_model_unhealthy(vendor.id, "openrouter/cn-fast", "refused", Some(403), 900)
@@ -1315,13 +1337,40 @@ async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoi
     assert_eq!(health.len(), 1);
     assert!(health[0].active_unhealthy);
 
-    // Rotate ONLY api_key on the unchanged api_base with preserve_active_offers=true.
-    let (rotated, reauthorized) = store
+    // All inventory views must agree while the offer is still qualified.
+    let directory = store.provider_businesses().await.unwrap();
+    let row = directory
+        .iter()
+        .find(|p| p["id"] == json!(supplier))
+        .unwrap();
+    assert_eq!(row["ready_offers"], 0);
+    assert_eq!(row["isolated_offers"], 1);
+    let page = store
+        .provider_offer_page(supplier, None, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    let models = store
+        .vendor_models_with_availability(vendor.id)
+        .await
+        .unwrap();
+    let item = &page["data"][0];
+    assert_eq!(item["route_configured_enabled"], true);
+    assert_eq!(item["route_ready"], false);
+    assert_eq!(item["health_issue"], "upstream_refused");
+    assert_eq!(item["health_issue"], models[0]["health_issue"]);
+    assert_eq!(item["upstream_isolated"], true);
+    assert_eq!(models[0]["available"], false);
+
+    // Direct api_key overwrite via update_vendor_with_actor on an active connection
+    // MUST be rejected (SafeKeyRotationRequired) without deleting health isolation
+    // or re-authorizing commercial offers!
+    let res = store
         .update_vendor_with_actor(
             vendor.id,
             niu_storage::VendorUpdate {
                 name: "Primary OpenRouter Key".into(),
-                api_base: "https://openrouter.ai/api/v1/".into(), // normalized match!
+                api_base: "https://openrouter.ai/api/v1/".into(),
                 enabled: true,
                 expected_revision: vendor.revision,
                 credential_ciphertext: Some(vec![2u8; 48]),
@@ -1329,45 +1378,91 @@ async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoi
             OperatorAuditActor::Installation,
             true,
         )
+        .await;
+    assert!(
+        matches!(res, Err(StoreError::SafeKeyRotationRequired)),
+        "direct PUT key overwrite on active connection must require safe candidate rotation"
+    );
+    let health_after_rejected = store.list_vendor_model_health(vendor.id).await.unwrap();
+    assert_eq!(health_after_rejected.len(), 1);
+    assert!(health_after_rejected[0].active_unhealthy);
+
+    // Metadata-only edits (rename, disable->enable toggle, api_base edit) must
+    // NEVER launder per-model health isolation!
+    let (renamed, reauth_rename) = store
+        .update_vendor_with_actor(
+            vendor.id,
+            niu_storage::VendorUpdate {
+                name: "Primary OpenRouter Key Renamed".into(),
+                api_base: "https://openrouter.ai/api/v1".into(),
+                enabled: true,
+                expected_revision: vendor.revision,
+                credential_ciphertext: None,
+            },
+            OperatorAuditActor::Installation,
+            true,
+        )
         .await
         .unwrap();
-    assert_eq!(reauthorized, 1);
+    assert_eq!(reauth_rename, 0);
     assert!(
-        store
+        !store
             .supplier_model_available("openrouter/cn-fast")
             .await
             .unwrap(),
-        "key-only rotation must keep active commercial offers online atomically"
+        "renaming via PUT must not launder health isolation"
     );
-    let auth_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM provider_offer_authorizations WHERE offer_id=$1")
-            .bind(offer)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        auth_count, 1,
-        "fresh immutable authorization row must be recorded"
-    );
+    let (disabled, _) = store
+        .update_vendor_with_actor(
+            vendor.id,
+            niu_storage::VendorUpdate {
+                name: renamed.name.clone(),
+                api_base: renamed.api_base.clone(),
+                enabled: false,
+                expected_revision: renamed.revision,
+                credential_ciphertext: None,
+            },
+            OperatorAuditActor::Installation,
+            false,
+        )
+        .await
+        .unwrap();
+    let (reenabled, _) = store
+        .update_vendor_with_actor(
+            vendor.id,
+            niu_storage::VendorUpdate {
+                name: disabled.name.clone(),
+                api_base: disabled.api_base.clone(),
+                enabled: true,
+                expected_revision: disabled.revision,
+                credential_ciphertext: None,
+            },
+            OperatorAuditActor::Installation,
+            false,
+        )
+        .await
+        .unwrap();
     assert!(
-        store
-            .list_vendor_model_health(vendor.id)
+        !store
+            .supplier_model_available("openrouter/cn-fast")
             .await
-            .unwrap()
-            .is_empty(),
-        "rotating the API key must clear stale per-model health flags"
+            .unwrap(),
+        "disable->enable toggle via PUT must not launder health isolation"
     );
+    let health_after_toggle = store.list_vendor_model_health(vendor.id).await.unwrap();
+    assert_eq!(health_after_toggle.len(), 1);
+    assert!(health_after_toggle[0].active_unhealthy);
 
-    // Changing api_base must STILL invalidate commercial offers even when preserve_active_offers=true.
+    // Changing api_base (metadata-only) must invalidate commercial offers AND preserve health isolation.
     let (_, reauthorized_after_endpoint_change) = store
         .update_vendor_with_actor(
             vendor.id,
             niu_storage::VendorUpdate {
-                name: "Primary OpenRouter Key".into(),
+                name: reenabled.name,
                 api_base: "https://other.openrouter.example/api/v1".into(),
                 enabled: true,
-                expected_revision: rotated.revision,
-                credential_ciphertext: Some(vec![3u8; 48]),
+                expected_revision: reenabled.revision,
+                credential_ciphertext: None,
             },
             OperatorAuditActor::Installation,
             true,
@@ -1380,8 +1475,9 @@ async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoi
             .supplier_model_available("openrouter/cn-fast")
             .await
             .unwrap(),
-        "changing api_base must still invalidate offers and require fresh review"
+        "changing api_base must invalidate offers and preserve health isolation"
     );
+    let _ = offer;
 }
 
 #[sqlx::test]
@@ -1477,5 +1573,73 @@ async fn refresh_vendor_catalog_preserves_active_commercial_offers(pool: PgPool)
     assert_eq!(
         refreshed_models[0].capabilities["catalog"]["name"],
         json!("Updated Qwen3 Coder")
+    );
+
+    let rename = |model: &niu_storage::VendorModelView, name: Option<&str>| {
+        let mut capabilities = model.capabilities.clone();
+        capabilities["catalog"]["name"] = json!(name);
+        niu_storage::VendorModelInput {
+            alias: model.alias.clone(),
+            upstream_model: model.upstream_model.clone(),
+            public_catalog: model.public_catalog,
+            enabled: model.enabled,
+            capabilities,
+            pricing: model.pricing.clone(),
+            expected_revision: Some(model.revision),
+        }
+    };
+    let original = &refreshed_models[0];
+    store
+        .upsert_vendor_model(vendor.id, rename(original, Some("Team coding")))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .upsert_vendor_model(vendor.id, rename(original, Some("Stale edit")))
+            .await
+            .is_err()
+    );
+    let refresh = || {
+        store.refresh_vendor_catalog(
+            vendor.id,
+            vendor.revision,
+            vec![(
+                original.upstream_model.clone(),
+                json!({"name": "Upstream name", "context_length": 262144}),
+            )],
+        )
+    };
+    assert_eq!(refresh().await.unwrap(), 1);
+    assert_eq!(refresh().await.unwrap(), 0);
+    let pinned = store.vendor_models(vendor.id).await.unwrap().remove(0);
+    assert_eq!(pinned.capabilities["catalog"]["name"], "Team coding");
+    assert_eq!(pinned.capabilities["catalog"]["context_length"], 262144);
+    assert!(
+        store
+            .supplier_model_available(&original.alias)
+            .await
+            .unwrap()
+    );
+    store
+        .upsert_vendor_model(vendor.id, rename(&pinned, None))
+        .await
+        .unwrap();
+    refresh().await.unwrap();
+    let reverted = store.vendor_models(vendor.id).await.unwrap().remove(0);
+    assert_eq!(reverted.capabilities["catalog"]["name"], "Upstream name");
+    assert!(
+        store
+            .supplier_model_available(&original.alias)
+            .await
+            .unwrap()
+    );
+    let mut mixed = rename(&reverted, Some("Different model"));
+    mixed.upstream_model = "qwen/other".into();
+    store.upsert_vendor_model(vendor.id, mixed).await.unwrap();
+    assert!(
+        !store
+            .supplier_model_available(&original.alias)
+            .await
+            .unwrap()
     );
 }

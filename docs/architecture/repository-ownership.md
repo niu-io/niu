@@ -33,3 +33,9 @@ Both `niu-io/cloud` and `niu-io/enterprise` compose independently versioned priv
 `/docs/` serves standalone public documentation. The dashboard sidebar opens it in a new tab. The Gateway redirects legacy `/help/` URLs to the corresponding `/docs/` pages and routes the former interactive API reference to `/docs/api/explorer/`. Reading documentation does not require authentication.
 
 Hosted product comparisons at `/compare/` belong to the independently built website artifact. Community installations without `NIU_SITE_DIR` redirect those entries to the bundled technical documentation comparisons under `/docs/compare/`; they require no website source.
+
+## Licensing
+
+`niu-io/niu` is published under a dual-licensing model: **AGPL-3.0-only** ([`LICENSE`](../../LICENSE)) with an alternative **Niu Commercial License** ([`LICENSING.md`](../../LICENSING.md)). The public core, its built-in open-source plugins, SDKs, contracts, and packaging are covered by the AGPL-3.0-only grant as published here. Historical commits, tags, container images, and published packages issued before the transition remain MIT for those specific snapshots.
+
+The public product still builds from this checkout without website or private plugin source, so community and self-hosted deployments need no private checkout or license service. Composed distributions (`niu-io/cloud`, `niu-io/enterprise`) combine this repository with closed-source plugins from `niu-io/plugins` and are licensed under the Niu Commercial License. Third-party modules retain their original licenses; see [`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) and [`NOTICE`](../../NOTICE).

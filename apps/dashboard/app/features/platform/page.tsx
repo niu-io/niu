@@ -653,7 +653,7 @@ function PaymentConfiguration({ token }: { token: string }) {
               </fieldset>
               {error && <p role="alert" className="text-destructive">{uiT(error)}</p>}
               <DialogFooter>
-                <Button type="button" variant="outline" disabled={busy} onClick={() => { setOpen(false); setRevision(value => value + 1); }}>{uiT("Cancel")}</Button>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>{uiT("Cancel")}</Button>
                 <Button disabled={busy}>{busy ? uiT("Saving…") : uiT("Save")}</Button>
               </DialogFooter>
             </form>

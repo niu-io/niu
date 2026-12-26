@@ -4,6 +4,9 @@
 //! - Chat-image models declaring both text and image outputs
 //!   by bridging onto upstream `/chat/completions` with `modalities: ["image", "text"]`
 //!   and translating returned `choices[0].message.images` into canonical OpenAI Images output.
+//! - Native Gemini image-capable models (`adapter = "gemini"`)
+//!   by bridging onto upstream `/models/{model}:generateContent` with `responseModalities: ["IMAGE", "TEXT"]`
+//!   and translating returned `inlineData` parts into canonical OpenAI Images output.
 //! - Image-only OpenRouter models via its native `/images` endpoint.
 //! - Dedicated OpenAI-compatible `/images/generations` routes on non-OpenRouter Providers.
 use std::{
@@ -32,8 +35,8 @@ use super::{
 ///   "method": "post",
 ///   "operation": {
 ///     "operationId": "createImageGeneration",
-///     "summary": "Generate images with an OpenAI-compatible or OpenRouter image model",
-///     "description": "Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.",
+///     "summary": "Generate images with an OpenAI-compatible, OpenRouter, or native Gemini image model",
+///     "description": "Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; native Gemini image routes are bridged onto /models/{model}:generateContent with responseModalities:['IMAGE','TEXT']; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -144,7 +147,7 @@ use super::{
 ///         "description": "Durable storage or configured route unavailable."
 ///       }
 ///     },
-///     "x-niu-status": "Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions and dedicated OpenAI-compatible /images/generations routes.",
+///     "x-niu-status": "Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes.",
 ///     "x-niu-implementation": "implemented"
 ///   },
 ///   "schemas": {
@@ -352,14 +355,29 @@ pub(in crate::web) async fn images(
     .await?;
 
     let result = async {
-        let resolved = crate::vendors::resolve_scoped_model(
+        let resolved = match crate::vendors::resolve_scoped_model(
             &state,
             principal.scope().organization_id,
             &public_model,
             crate::guardrails::input::Protocol::Chat,
             Some(&requirements),
         )
-        .await?;
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(chat_err) => match crate::vendors::resolve_scoped_model(
+                &state,
+                principal.scope().organization_id,
+                &public_model,
+                crate::guardrails::input::Protocol::GenerateContent,
+                Some(&requirements),
+            )
+            .await
+            {
+                Ok(resolved) => resolved,
+                Err(_) => return Err(chat_err),
+            },
+        };
         let model = &resolved.model;
 
         // Inspect prompt through Niu's shared Guardrails input pipeline; propagate any redaction.
@@ -382,7 +400,8 @@ pub(in crate::web) async fn images(
             obj.insert("model".to_owned(), Value::String(public_model.clone()));
         }
 
-        if !model.protocol().is_openai_compatible()
+        let is_gemini_native = model.provider == "gemini" && model.supports_generate_content;
+        if (!model.protocol().is_openai_compatible() && !is_gemini_native)
             || !model_supports_image_output_for_alias(&public_model, model)
         {
             return Err(ApiError::unsupported_message(
@@ -410,9 +429,15 @@ pub(in crate::web) async fn images(
             }
         }
 
-        let use_chat_bridge = uses_chat_image_bridge(model);
+        let use_chat_bridge = !is_gemini_native && uses_chat_image_bridge(model);
         let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
-        let endpoint = if use_chat_bridge {
+        let endpoint = if is_gemini_native {
+            format!(
+                "{}/models/{}:generateContent",
+                base.trim_end_matches('/'),
+                model.upstream_model
+            )
+        } else if use_chat_bridge {
             format!("{}/chat/completions", base.trim_end_matches('/'))
         } else if model.provider.eq_ignore_ascii_case("openrouter") {
             format!("{}/images", base.trim_end_matches('/'))
@@ -464,7 +489,7 @@ pub(in crate::web) async fn images(
         let managed_health_target = resolved
             .managed_route
             .as_ref()
-            .map(|route| (route.vendor_id, route.model_alias.clone()));
+            .map(|route| (route.vendor_id, route.vendor_revision, route.model_alias.clone()));
         let execution = ImageExecution {
             public_model: &public_model,
             model,
@@ -480,24 +505,49 @@ pub(in crate::web) async fn images(
             attempt: dispatch.attempt,
             managed: resolved.managed_route.is_some(),
         };
-        let result = if use_chat_bridge {
+        let result = if is_gemini_native {
+            execute_gemini_image_bridge(&state, execution).await
+        } else if use_chat_bridge {
             execute_chat_image_bridge(&state, execution).await
         } else {
             execute_direct_images(&state, execution).await
         };
+        let dispatch_scope = dispatch.scope;
+        let dispatch_attempt = dispatch.attempt;
         let response = finalize_response(&state, dispatch, result).await;
         let failure = response
             .extensions()
             .get::<niu_storage::RequestFailure>()
             .copied();
+        let retry_after = response
+            .extensions()
+            .get::<crate::error::UpstreamRetryAfterSeconds>()
+            .copied()
+            .map(|secs| secs.0);
+        let is_quota_exhausted = response.status() == axum::http::StatusCode::PAYMENT_REQUIRED
+            || response
+                .headers()
+                .get("x-niu-error-code")
+                .and_then(|v| v.to_str().ok())
+                == Some("insufficient_quota");
         record_per_model_health_outcome(
             &state,
-            managed_health_target.as_ref().map(|(vendor_id, _)| *vendor_id),
+            Some(dispatch_scope),
+            Some(dispatch_attempt),
             managed_health_target
                 .as_ref()
-                .map(|(_, alias)| alias.as_str()),
+                .map(|(vendor_id, _, _)| *vendor_id),
+            managed_health_target
+                .as_ref()
+                .map(|(_, vendor_revision, _)| *vendor_revision),
+            managed_health_target
+                .as_ref()
+                .map(|(_, _, alias)| alias.as_str()),
             response.status().is_success(),
+            Some(response.status().as_u16()),
             failure,
+            retry_after,
+            is_quota_exhausted,
         )
         .await;
         Ok(response)
@@ -844,6 +894,174 @@ fn reported_images_usage(value: &Value) -> Option<(u64, u64)> {
     Some((input, output))
 }
 
+fn size_to_gemini_image_config(size: Option<&str>, aspect_ratio: Option<&str>) -> Option<Value> {
+    let base = size_to_image_config(size, aspect_ratio)?;
+    let obj = base.as_object()?;
+    let mut cfg = serde_json::Map::new();
+    if let Some(ratio) = obj.get("aspect_ratio").and_then(Value::as_str) {
+        cfg.insert("aspectRatio".to_owned(), Value::String(ratio.to_owned()));
+    }
+    if let Some(preset) = obj.get("image_size").and_then(Value::as_str) {
+        cfg.insert("imageSize".to_owned(), Value::String(preset.to_owned()));
+    }
+    (!cfg.is_empty()).then_some(Value::Object(cfg))
+}
+
+fn extract_images_from_gemini_response(value: &Value) -> Vec<Value> {
+    let mut items = Vec::new();
+    let Some(candidates) = value.get("candidates").and_then(Value::as_array) else {
+        return items;
+    };
+    for candidate in candidates {
+        let Some(parts) = candidate
+            .pointer("/content/parts")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let caption_text: String = parts
+            .iter()
+            .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let caption = (!caption_text.is_empty()).then_some(caption_text.as_str());
+        for part in parts {
+            let b64 = part
+                .pointer("/inlineData/data")
+                .or_else(|| part.pointer("/inline_data/data"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let Some(data) = b64 {
+                let mut item = serde_json::Map::new();
+                item.insert("b64_json".to_owned(), Value::String(data.to_owned()));
+                if let Some(text) = caption {
+                    item.insert("revised_prompt".to_owned(), Value::String(text.to_owned()));
+                }
+                items.push(Value::Object(item));
+            }
+        }
+    }
+    items
+}
+
+async fn execute_gemini_image_bridge(
+    state: &AppState,
+    execution: ImageExecution<'_>,
+) -> Result<ProviderResponse, ApiError> {
+    let ImageExecution {
+        public_model,
+        model,
+        api_key,
+        effective_prompt,
+        size,
+        aspect_ratio,
+        endpoint,
+        timeout,
+        client,
+        ..
+    } = execution;
+    let mut gen_cfg = json!({
+        "responseModalities": ["IMAGE", "TEXT"],
+    });
+    if let Some(image_cfg) = size_to_gemini_image_config(size.as_deref(), aspect_ratio.as_deref())
+        && let Some(obj) = gen_cfg.as_object_mut()
+    {
+        obj.insert("imageConfig".to_owned(), image_cfg);
+    }
+    let gemini_body = json!({
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": effective_prompt }]
+        }],
+        "generationConfig": gen_cfg,
+    });
+
+    let usage_attempt = state.usage.begin();
+    let upstream = client
+        .post(endpoint)
+        .header("x-goog-api-key", api_key)
+        .timeout(timeout)
+        .json(&gemini_body)
+        .send()
+        .await
+        .map_err(|error| {
+            state.failures.fetch_add(1, Ordering::Relaxed);
+            ApiError::upstream_transport(&error)
+        })?;
+    if !upstream.status().is_success() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        return Err(provider_rejection_for_base(upstream, model.endpoint_base()).await);
+    }
+    let mut raw: Value = provider_json(upstream).await.map_err(|_| {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        ApiError::upstream_invalid_response()
+    })?;
+    let provider_model = raw
+        .get("modelVersion")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| provider_reported_model(&raw));
+    let google_proto_usage = matches!(
+        model.endpoint_base().map(|b| b.trim_end_matches('/')),
+        Some(
+            "https://generativelanguage.googleapis.com/v1beta"
+                | "https://generativelanguage.googleapis.com/v1"
+        )
+    );
+    let parsed_usage = raw
+        .get("usageMetadata")
+        .map(|meta| crate::streaming::parse_usage_metadata(meta, google_proto_usage));
+    let usage = parsed_usage.as_ref().and_then(|u| u.usage);
+    let token_categories = parsed_usage.and_then(|u| u.token_categories);
+    if let Some((prompt, completion)) = usage {
+        usage_attempt.report(&json!({
+            "prompt_tokens": prompt,
+            "completion_tokens": completion
+        }));
+    }
+    let images = extract_images_from_gemini_response(&raw);
+    if images.is_empty() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        if usage.is_some() {
+            return Ok(ProviderResponse {
+                finish_reasons: None,
+                token_categories,
+                response: ApiError::upstream_invalid_response().into_response(),
+                completed: true,
+                usage,
+                provider_model,
+            });
+        }
+        return Err(ApiError::upstream_invalid_response());
+    }
+    crate::customer_response::sanitize(&mut raw);
+    let mut response_json = json!({
+        "created": unix_timestamp_now(),
+        "model": public_model,
+        "data": images
+    });
+    if let Some((input, output)) = usage {
+        response_json["usage"] = json!({
+            "input_tokens": input,
+            "output_tokens": output,
+            "total_tokens": input.saturating_add(output)
+        });
+    }
+    Ok(ProviderResponse {
+        finish_reasons: None,
+        token_categories,
+        response: buffered_json_response(response_json),
+        completed: true,
+        usage,
+        provider_model,
+    })
+}
+
 async fn execute_chat_image_bridge(
     state: &AppState,
     execution: ImageExecution<'_>,
@@ -1120,5 +1338,29 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["b64_json"], "iVBORw0KGgo=");
         assert_eq!(items[0]["revised_prompt"], "Generated sunset bridge");
+    }
+
+    #[test]
+    fn extracts_gemini_inline_images_and_maps_camel_case_config() {
+        assert_eq!(
+            size_to_gemini_image_config(Some("1792x1024"), None),
+            Some(json!({"aspectRatio": "16:9", "imageSize": "2K"}))
+        );
+        let gemini_reply = json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "text": "internal thought", "thought": true },
+                        { "text": "A clean blue square." },
+                        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo=" } }
+                    ]
+                }
+            }]
+        });
+        let items = extract_images_from_gemini_response(&gemini_reply);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["b64_json"], "iVBORw0KGgo=");
+        assert_eq!(items[0]["revised_prompt"], "A clean blue square.");
     }
 }

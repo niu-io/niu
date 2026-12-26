@@ -133,6 +133,15 @@ describe('dashboard route layout', () => {
   });
   it('keeps Admin sections available while navigating Provider detail tabs', async () => {
     mockHealth();
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input) === '/api/v1/admin/providers') {
+        return Response.json({
+          data: [{ id: '00000000-0000-4000-8000-000000000222', slug: 'example-supplier', name: 'Example Provider', members: 0 }],
+        });
+      }
+      return originalFetch(input, init);
+    }));
     const router = renderAt('/admin/providers/example-supplier');
     const user = userEvent.setup();
     const navigation = await screen.findByRole('navigation', { name: 'Admin navigation' }, { timeout: 10000 });
@@ -144,10 +153,13 @@ describe('dashboard route layout', () => {
     expect(breadcrumb.getByRole('link', {name:'Providers'}).getAttribute('href')).toBe('/admin/providers');
     const tabs = await screen.findByRole('tablist', { name: 'Provider sections' });
     expect(within(tabs).queryByRole('tab', { name: 'Members' })).toBeNull();
-    expect(within(tabs).getByRole('tab', { name: 'Configuration' }).getAttribute('aria-selected')).toBe('true');
-    await user.click(within(tabs).getByRole('tab', { name: 'Analytics' }));
+    expect(within(tabs).getByRole('tab', { name: 'Keys' }).getAttribute('aria-selected')).toBe('true');
+    await user.click(within(tabs).getByRole('tab', { name: 'Terms' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/admin/providers/example-supplier/models'));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Terms' }).getAttribute('aria-selected')).toBe('true'));
+    await user.click(within(tabs).getByRole('tab', { name: 'Usage & settlements' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/admin/providers/example-supplier/usage'));
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Analytics' }).getAttribute('aria-selected')).toBe('true'));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Usage & settlements' }).getAttribute('aria-selected')).toBe('true'));
     await user.click(within(navigation).getByRole('link', { name: 'Settings' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/admin/settings'));
     await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Provider sections' })).toBeNull());

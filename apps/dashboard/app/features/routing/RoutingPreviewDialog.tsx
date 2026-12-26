@@ -65,6 +65,43 @@ const SELECTION_BASIS_LABELS: Record<string, [string, string]> = {
   not_evaluated: ['Not evaluated', '未评估'],
 };
 
+const FALLBACK_REASON_LABELS: Record<string, [string, string]> = {
+  no_comparable_customer_price: ['No comparable customer price is available.', '暂无可比较的客户售价。'],
+  billing_mode_not_comparable: ['Billing modes cannot be compared by price.', '当前计费模式不支持按价格比较。'],
+  no_compatible_path: ['No execution path matched this request.', '没有匹配当前请求的执行路径。'],
+  no_decider: ['No Auto decider model is configured.', '未配置 Auto 决策模型。'],
+  decider_abstained: ['The Auto decider abstained from choosing a path.', 'Auto 决策器未选出明确路径。'],
+  decider_failed: ['The Auto decider failed to respond.', 'Auto 决策器调用失败。'],
+  decider_cancelled: ['The Auto decider request was cancelled.', 'Auto 决策器请求已取消。'],
+};
+
+const EXCLUSION_REASON_LABELS: Record<string, [string, string]> = {
+  disabled: ['Disabled', '已停用'],
+  candidate_disabled: ['Disabled in policy', '策略中已停用'],
+  not_granted: ['Not granted to workspace', '未授权给当前工作空间'],
+  no_grant: ['Not granted to workspace', '未授权给当前工作空间'],
+  protocol_unsupported: ['Protocol unsupported', '不支持此协议'],
+  unsupported_protocol: ['Protocol unsupported', '不支持此协议'],
+  capability_unsupported: ['Missing required capability', '不支持所需能力'],
+  unsupported_capability: ['Missing required capability', '不支持所需能力'],
+  streaming_unsupported: ['Streaming unsupported', '不支持流式输出'],
+  tools_unsupported: ['Tool calls unsupported', '不支持工具调用'],
+  vision_unsupported: ['Image input unsupported', '不支持图像输入'],
+  structured_output_unsupported: ['Structured output unsupported', '不支持结构化输出'],
+  reasoning_unsupported: ['Reasoning unsupported', '不支持深度推理'],
+  unavailable: ['Unavailable', '当前不可用'],
+  no_healthy_source: ['No healthy provider source', '无可用供应商渠道'],
+  missing_selling_price: ['Missing selling price', '缺少客户售价'],
+  not_in_path: ['Not in matched path', '不在匹配的执行路径中'],
+  excluded_by_rule: ['Excluded by rule', '被路由规则排除'],
+};
+
+function humanizeReason(value: string, dict: Record<string, [string, string]>, t: (en: string, zh: string) => string): string {
+  const mapped = dict[value];
+  if (mapped) return t(mapped[0], mapped[1]);
+  return value.replace(/[_-]+/g, ' ');
+}
+
 export default function RoutingPreviewDialog({
   open,
   onOpenChange,
@@ -184,23 +221,23 @@ export default function RoutingPreviewDialog({
               <Label>{t('Simulated request traits', '模拟请求能力')}</Label>
               <div className="flex flex-wrap gap-x-5 gap-y-2.5 pt-0.5">
                 <Label htmlFor="preview-streaming" className="flex items-center gap-2 text-sm font-normal cursor-pointer">
-                  <Checkbox id="preview-streaming" checked={streaming} onCheckedChange={(value) => setStreaming(Boolean(value))} />
+                  <Checkbox id="preview-streaming" checked={streaming} onCheckedChange={(value) => { setStreaming(Boolean(value)); setResult(null); setError(''); }} />
                   <span>{t('Streaming', '流式输出')}</span>
                 </Label>
                 <Label htmlFor="preview-tools" className="flex items-center gap-2 text-sm font-normal cursor-pointer">
-                  <Checkbox id="preview-tools" checked={tools} onCheckedChange={(value) => setTools(Boolean(value))} />
+                  <Checkbox id="preview-tools" checked={tools} onCheckedChange={(value) => { setTools(Boolean(value)); setResult(null); setError(''); }} />
                   <span>{t('Tool calls', '工具调用')}</span>
                 </Label>
                 <Label htmlFor="preview-vision" className="flex items-center gap-2 text-sm font-normal cursor-pointer">
-                  <Checkbox id="preview-vision" checked={vision} onCheckedChange={(value) => setVision(Boolean(value))} />
+                  <Checkbox id="preview-vision" checked={vision} onCheckedChange={(value) => { setVision(Boolean(value)); setResult(null); setError(''); }} />
                   <span>{t('Image input', '图像输入')}</span>
                 </Label>
                 <Label htmlFor="preview-structured" className="flex items-center gap-2 text-sm font-normal cursor-pointer">
-                  <Checkbox id="preview-structured" checked={structuredOutput} onCheckedChange={(value) => setStructuredOutput(Boolean(value))} />
+                  <Checkbox id="preview-structured" checked={structuredOutput} onCheckedChange={(value) => { setStructuredOutput(Boolean(value)); setResult(null); setError(''); }} />
                   <span>{t('Structured output', '结构化输出')}</span>
                 </Label>
                 <Label htmlFor="preview-reasoning" className="flex items-center gap-2 text-sm font-normal cursor-pointer">
-                  <Checkbox id="preview-reasoning" checked={reasoning} onCheckedChange={(value) => setReasoning(Boolean(value))} />
+                  <Checkbox id="preview-reasoning" checked={reasoning} onCheckedChange={(value) => { setReasoning(Boolean(value)); setResult(null); setError(''); }} />
                   <span>{t('Reasoning', '深度推理')}</span>
                 </Label>
               </div>
@@ -214,7 +251,7 @@ export default function RoutingPreviewDialog({
                 <Input
                   id="routing-preview-task"
                   value={task}
-                  onChange={(event) => setTask(event.target.value)}
+                  onChange={(event) => { setTask(event.target.value); setResult(null); setError(''); }}
                   placeholder={t('e.g. coding', '例如 coding')}
                   maxLength={64}
                 />
@@ -224,7 +261,7 @@ export default function RoutingPreviewDialog({
                 <Input
                   id="routing-preview-stage"
                   value={stage}
-                  onChange={(event) => setStage(event.target.value)}
+                  onChange={(event) => { setStage(event.target.value); setResult(null); setError(''); }}
                   placeholder={t('e.g. implementation', '例如 implementation')}
                   maxLength={64}
                 />
@@ -271,7 +308,8 @@ export default function RoutingPreviewDialog({
               </div>
               {simulation.fallback_reason && (
                 <p className="text-xs text-muted-foreground">
-                  {t('Fallback reason:', '回退原因：')} <span className="font-mono">{simulation.fallback_reason}</span>
+                  {t('Fallback reason:', '回退原因：')}{' '}
+                  <span>{humanizeReason(simulation.fallback_reason, FALLBACK_REASON_LABELS, t)}</span>
                 </p>
               )}
               {simulation.candidates.length > 0 ? (
@@ -291,8 +329,10 @@ export default function RoutingPreviewDialog({
                           {candidate.eligible ? (
                             <Badge variant="secondary">{t('Eligible', '符合条件')}</Badge>
                           ) : (
-                            <span className="text-xs text-muted-foreground font-mono">
-                              {candidate.exclusion_reason ?? t('Excluded', '已排除')}
+                            <span className="text-xs text-muted-foreground">
+                              {candidate.exclusion_reason
+                                ? humanizeReason(candidate.exclusion_reason, EXCLUSION_REASON_LABELS, t)
+                                : t('Excluded', '已排除')}
                             </span>
                           )}
                         </TableCell>

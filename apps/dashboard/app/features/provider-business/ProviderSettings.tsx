@@ -1,3 +1,4 @@
+import PriceSource from './PriceSource';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import IntegrationSettings from '@/features/providers/components/IntegrationSettings';
 import { resolveProvider, useProviderParams } from '@/shell/provider-route';
@@ -16,11 +17,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { cachedGet, peekCachedGet, ProviderRequestError, request } from '@/features/providers/api';
+import { cachedGet, peekCachedGet, ProviderRequestError, request, resolveBuiltinBrandSlug } from '@/features/providers/api';
 
 type Profile = { slug?: string; name: string; description: string; website_url: string; logo_url: string; revision: number };
-const empty = { name: '', description: '', website_url: '', logo_url: '' };
-const conflictMessage = 'These details changed since you opened this page. Reload the saved details before saving again.';
+type ProfileDraft = { name: string; description: string; website_url: string; logo_url: string };
+const empty: ProfileDraft = { name: '', description: '', website_url: '', logo_url: '' };
+const profileFields: Array<keyof ProfileDraft> = ['name', 'description', 'website_url', 'logo_url'];
+const conflictMessage = 'Another window updated these details. Your draft has been preserved; compare the latest version below before saving.';
 export default function ProviderSettings() {
   const { t: uiT } = useUILocale();
   const rawParams = useParams<'providerId' | 'supplierId'>();
@@ -33,7 +36,9 @@ export default function ProviderSettings() {
   const path = `/api/v1/admin/providers/${encodeURIComponent(activeProviderId)}`;
   const initialProfile = token && activeProviderId ? peekCachedGet<{ data: Profile }>(token, path)?.data ?? null : null;
   const [profile, setProfile] = useState<Profile | null>(initialProfile);
-  const [draft, setDraft] = useState(() => initialProfile ? { name: initialProfile.name, description: initialProfile.description, website_url: initialProfile.website_url, logo_url: initialProfile.logo_url } : empty);
+  const [draft, setDraft] = useState<ProfileDraft>(() => initialProfile ? { name: initialProfile.name, description: initialProfile.description, website_url: initialProfile.website_url, logo_url: initialProfile.logo_url } : empty);
+  const [conflictLatest, setConflictLatest] = useState<Profile | null>(null);
+  const [conflictingFields, setConflictingFields] = useState<Array<keyof ProfileDraft>>([]);
   const nameInput = useRef<HTMLInputElement>(null);
   const editBtnRef = useRef<HTMLButtonElement>(null);
   const [editOpen, setEditOpen] = useState(false);
@@ -42,6 +47,7 @@ export default function ProviderSettings() {
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [savedNotice, setSavedNotice] = useState('');
   const [reload, setReload] = useState(0);
   const lastReload = useRef(0);
   const [brokenLogo, setBrokenLogo] = useState(false);
@@ -64,6 +70,8 @@ export default function ProviderSettings() {
       }
       setEditOpen(false);
       setConflict(false);
+      setConflictLatest(null);
+      setConflictingFields([]);
     }
     if (cached && !force) {
       setLoading(false);
@@ -72,7 +80,13 @@ export default function ProviderSettings() {
     }
     setBusy(false); setError(''); setSaved(false);
     void cachedGet<{ data: Profile }>(token, path, { signal: controller.signal, force }).then(({ data }) => {
-      if (!controller.signal.aborted) { setProfile(data); setDraft({ name: data.name, description: data.description, website_url: data.website_url, logo_url: data.logo_url }); setConflict(false); }
+      if (!controller.signal.aborted) {
+        setProfile(data);
+        setDraft({ name: data.name, description: data.description, website_url: data.website_url, logo_url: data.logo_url });
+        setConflict(false);
+        setConflictLatest(null);
+        setConflictingFields([]);
+      }
     }).catch(reason => { if (!controller.signal.aborted) setError(reason.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); pending.current?.abort(); };
@@ -86,56 +100,152 @@ export default function ProviderSettings() {
   )
     .trim()
     .toLowerCase();
-  const builtInBrandIdentity = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'babelark', 'fastrouter'].includes(resolvedSlug)
-    ? identifyProvider(resolvedSlug)
-    : undefined;
-  const dirty = profile && Object.keys(empty).some(key => draft[key as keyof typeof empty].trim() !== profile[key as keyof typeof empty]);
-  function change(key: keyof typeof empty, value: string) { setDraft(current => ({ ...current, [key]: value })); setSaved(false); }
+  const builtInBrandSlug = resolveBuiltinBrandSlug(resolvedSlug);
+  const builtInBrandIdentity = builtInBrandSlug ? identifyProvider(builtInBrandSlug) : undefined;
+  const dirty = profile && profileFields.some(key => (draft[key] ?? '').trim() !== (profile[key] ?? ''));
+  function change(key: keyof ProfileDraft, value: string) { setDraft(current => ({ ...current, [key]: value })); setSaved(false); }
   function openEditDialog() {
     if (!profile) return;
     setDraft({ name: profile.name, description: profile.description, website_url: profile.website_url, logo_url: profile.logo_url });
-    if (!conflict) setError('');
+    setConflict(false);
+    setConflictLatest(null);
+    setConflictingFields([]);
+    setError('');
     setSaved(false);
     setEditOpen(true);
   }
   function closeEditDialog() {
     if (busy || !profile) return;
     setDraft({ name: profile.name, description: profile.description, website_url: profile.website_url, logo_url: profile.logo_url });
-    if (!conflict) setError('');
+    setConflict(false);
+    setConflictLatest(null);
+    setConflictingFields([]);
+    setError('');
     setEditOpen(false);
   }
+  async function commitPatch(payload: ProfileDraft, expectedRevision: number, controller: AbortController) {
+    const { data } = await request<{ data: Profile }>(
+      token,
+      path,
+      'PATCH',
+      { ...payload, expected_revision: expectedRevision },
+      controller.signal,
+    );
+    if (!controller.signal.aborted) {
+      setProfile(data);
+      setDraft({ name: data.name, description: data.description, website_url: data.website_url, logo_url: data.logo_url });
+      setConflict(false);
+      setConflictLatest(null);
+      setConflictingFields([]);
+      setEditOpen(false);
+      setSavedNotice('Provider details saved.');
+      setSaved(true);
+      window.dispatchEvent(new Event('niu:provider-profile-updated'));
+      window.dispatchEvent(new Event('niu:supplier-profile-updated'));
+    }
+  }
   async function save(event: FormEvent) {
-    event.preventDefault(); if (!profile || loading || busy || !dirty || conflict || loadedContext.current !== `${token}\0${path}`) return;
+    event.preventDefault();
+    // Never overwrite silently on Enter or repeat Save while an unresolved conflict is displayed.
+    if (!profile || loading || busy || !dirty || conflict || loadedContext.current !== `${token}\0${path}`) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setError(''); setSaved(false);
     try {
-      const { data } = await request<{ data: Profile }>(token, path, 'PATCH', { ...draft, expected_revision: profile.revision }, controller.signal);
-      if (!controller.signal.aborted) {
-        setProfile(data); setDraft({ name: data.name, description: data.description, website_url: data.website_url, logo_url: data.logo_url });
-        setEditOpen(false);
-        setSaved(true);
-        window.dispatchEvent(new Event('niu:provider-profile-updated'));
-        window.dispatchEvent(new Event('niu:supplier-profile-updated'));
-      }
-    } catch (reason) { if (!controller.signal.aborted) {
+      await commitPatch(draft, profile.revision, controller);
+    } catch (reason) {
+      if (controller.signal.aborted) return;
       const stale = reason instanceof ProviderRequestError && reason.status === 409;
-      if (stale) setConflict(true);
-      setError(stale ? conflictMessage : reason instanceof Error ? reason.message : 'Could not save provider details.');
-    } }
-    finally { if (!controller.signal.aborted) setBusy(false); }
+      if (!stale) {
+        setError(reason instanceof Error ? reason.message : 'Could not save provider details.');
+        return;
+      }
+      // Fetch latest saved profile so we preserve the user's draft, merge disjoint edits,
+      // recognize identical targets as already complete, and only require explicit choice on true overlap.
+      try {
+        const { data: latest } = await cachedGet<{ data: Profile }>(token, path, { signal: controller.signal, force: true });
+        if (controller.signal.aborted) return;
+        const alreadyMatches = profileFields.every(field => draft[field].trim() === latest[field]);
+        if (alreadyMatches) {
+          setProfile(latest);
+          setDraft({ name: latest.name, description: latest.description, website_url: latest.website_url, logo_url: latest.logo_url });
+          setConflict(false);
+          setConflictLatest(null);
+          setConflictingFields([]);
+          setEditOpen(false);
+          setSavedNotice('Provider details already match the latest saved version.');
+          setSaved(true);
+          return;
+        }
+        const overlapping: Array<keyof ProfileDraft> = [];
+        const merged: ProfileDraft = { name: latest.name, description: latest.description, website_url: latest.website_url, logo_url: latest.logo_url };
+        for (const field of profileFields) {
+          const userEdited = draft[field].trim() !== profile[field];
+          const serverEdited = latest[field] !== profile[field];
+          if (userEdited && serverEdited && draft[field].trim() !== latest[field]) {
+            overlapping.push(field);
+            merged[field] = draft[field];
+          } else if (userEdited) {
+            merged[field] = draft[field];
+          }
+        }
+        setProfile(latest);
+        if (overlapping.length === 0) {
+          // Disjoint edits: adopt server's non-conflicting changes while preserving all user edits and commit on latest revision.
+          setDraft(merged);
+          await commitPatch(merged, latest.revision, controller);
+          return;
+        }
+        // Genuine field conflict: keep user's draft intact and surface side-by-side comparison for explicit resolution.
+        setConflict(true);
+        setConflictLatest(latest);
+        setConflictingFields(overlapping);
+        setError(conflictMessage);
+      } catch {
+        if (!controller.signal.aborted) {
+          setConflict(true);
+          setConflictLatest(null);
+          setConflictingFields([]);
+          setError(conflictMessage);
+        }
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  async function overwriteWithMyDraft() {
+    if (!conflictLatest || busy || !draft.name.trim()) return;
+    const controller = new AbortController(); pending.current = controller; setBusy(true); setError('');
+    try {
+      await commitPatch(draft, conflictLatest.revision, controller);
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : 'Could not save provider details.');
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  function keepLatestServerVersion() {
+    if (!conflictLatest || busy) return;
+    setProfile(conflictLatest);
+    setDraft({ name: conflictLatest.name, description: conflictLatest.description, website_url: conflictLatest.website_url, logo_url: conflictLatest.logo_url });
+    setConflict(false);
+    setConflictLatest(null);
+    setConflictingFields([]);
+    setError('');
   }
   return <section className="supplier-settings space-y-4" aria-label={uiT("Business profile")}>
     {loading && !profile ? <FormSectionSkeleton fields={3} label={uiT("Loading provider details…")} /> : !profile ? <div className="space-y-2"><p role="alert" className="text-sm text-destructive">{uiT(error)}</p><Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>{uiT("Retry")}</Button></div> :
-      <div className="space-y-4 rounded-[var(--radius-panel)] bg-card p-5">
+      <div className="space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <h2 className="text-[15px] font-semibold">{uiT("Business profile")}</h2>
-            <p className="text-sm text-muted-foreground">{uiT("Manage this provider’s identity, website, and default upstream integration.")}</p>
+            <p className="text-sm text-muted-foreground">{uiT("Edit the display name, website and description here. Changing the name keeps your keys and prices.", "在这里维护显示名称、官网和简介。改名不会更换密钥或改变报价。")}</p>
           </div>
           <Button ref={editBtnRef} type="button" variant="outline" size="sm" onClick={openEditDialog}>
             {uiT('Edit profile', '编辑资料')}
           </Button>
         </div>
-        <div className="flex flex-wrap items-start gap-5">
+        <div className="flex flex-wrap items-start gap-5 border-y py-5">
           <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted" aria-label={uiT("Provider logo preview")}>
             {profile.logo_url && /^https?:\/\//i.test(profile.logo_url) && !savedLogoBroken ? (
               <img src={providerLogoSource(profile.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(profile.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setSavedLogoBroken(true)} />
@@ -160,7 +270,8 @@ export default function ProviderSettings() {
             </div>
           </dl>
         </div>
-        {saved && <p role="status" className="text-sm text-muted-foreground">{uiT("Provider details saved.")}</p>}
+        {saved && <p role="status" className="text-sm text-muted-foreground">{uiT(savedNotice || "Provider details saved.")}</p>}
+        {canManageIntegration && token && <PriceSource key={activeProviderId} token={token} providerId={activeProviderId} />}
         {canManageIntegration && (
           <IntegrationSettings
             compact
@@ -190,44 +301,81 @@ export default function ProviderSettings() {
           <>
             <DialogHeader>
               <DialogTitle>{uiT('Edit profile', '编辑资料')}</DialogTitle>
-              <DialogDescription>{uiT("These details identify the provider. API endpoints and credentials are managed in API keys.")}</DialogDescription>
+              <DialogDescription>{uiT("Display details only; keys and endpoints are managed in Keys & health.", "仅修改展示资料，接口与密钥在「密钥与健康」中管理。")}</DialogDescription>
             </DialogHeader>
             <form onSubmit={event => void save(event)} className="space-y-5">
               <fieldset disabled={busy} className="space-y-5">
-                <div className="flex items-start gap-4">
-                  <div className="flex size-16 shrink-0 items-center justify-center rounded-lg bg-muted overflow-hidden" aria-label={uiT("Provider logo preview")}>
-                    {draft.logo_url && /^https?:\/\//i.test(draft.logo_url) && !brokenLogo ? <img src={providerLogoSource(draft.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(draft.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBrokenLogo(true)} /> : builtInBrandIdentity?.logo ? <ProviderLogo provider={builtInBrandIdentity} size="large" /> : <IconServer2 className="size-7 text-muted-foreground" aria-hidden="true" />}
+                <div className="space-y-2"><Label htmlFor="supplier-profile-name">{uiT("Name")}</Label><Input ref={nameInput} id="supplier-profile-name" autoFocus required maxLength={100} value={draft.name} onChange={event => change('name', event.target.value)} /></div>
+                <div className="space-y-2"><Label htmlFor="supplier-website">{uiT("Website URL")}</Label><Input id="supplier-website" type="url" maxLength={2048} value={draft.website_url} onChange={event => change('website_url', event.target.value)} placeholder="https://example.com" /></div>
+                <div className="space-y-2"><Label htmlFor="supplier-description">{uiT("Description")}</Label><Textarea id="supplier-description" rows={3} maxLength={2000} value={draft.description} onChange={event => change('description', event.target.value)} placeholder={uiT("A short description of the provider and its services.")} /></div>
+                <div className="flex items-start gap-4 border-t border-border/60 pt-4">
+                  <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted" aria-label={uiT("Provider logo preview")}>
+                    {draft.logo_url && /^https?:\/\//i.test(draft.logo_url) && !brokenLogo ? <img src={providerLogoSource(draft.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(draft.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBrokenLogo(true)} /> : builtInBrandIdentity?.logo ? <ProviderLogo provider={builtInBrandIdentity} /> : <IconServer2 className="size-5 text-muted-foreground" aria-hidden="true" />}
                   </div>
                   <div className="min-w-0 flex-1 space-y-2">
-                    <Label htmlFor="supplier-logo">{uiT("Logo URL")}</Label>
-                    <Input id="supplier-logo" type="url" maxLength={2048} value={draft.logo_url} onChange={event => change('logo_url', event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="supplier-logo-help" />
-                    <p id="supplier-logo-help" className="text-xs text-muted-foreground">{uiT("Choose a preset or use a publicly accessible image URL. Leave it empty to use the default logo.")}{brokenLogo ? uiT("The image could not be loaded.") : ''}</p>
+                    <Label htmlFor="supplier-logo-preset">{uiT("Logo", "图标")}</Label>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild><Button id="supplier-logo-preset" type="button" variant="outline" size="sm">{providerLogoPresets.find(preset => preset.url === draft.logo_url)?.name ?? (draft.logo_url ? uiT("Custom logo") : uiT("Default logo"))}<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
+                      <DropdownMenuContent align="start">
+                        <DropdownMenuRadioGroup value={draft.logo_url} onValueChange={value => change('logo_url', value)}>
+                          <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
+                          {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <Input id="supplier-logo" type="url" maxLength={2048} value={draft.logo_url} onChange={event => change('logo_url', event.target.value)} placeholder={uiT("Or paste a public image URL", "或粘贴公开图片地址")} aria-label={uiT("Logo URL")} />
+                    {brokenLogo && <p className="text-xs text-destructive">{uiT("The image could not be loaded.")}</p>}
                   </div>
                 </div>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild><Button type="button" variant="outline">{providerLogoPresets.find(preset => preset.url === draft.logo_url)?.name ?? (draft.logo_url ? uiT("Custom logo") : uiT("Default logo"))}<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuRadioGroup value={draft.logo_url} onValueChange={value => change('logo_url', value)}>
-                      <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
-                      {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <div className="space-y-2"><Label htmlFor="supplier-profile-name">{uiT("Name")}</Label><Input ref={nameInput} id="supplier-profile-name" autoFocus required maxLength={100} value={draft.name} onChange={event => change('name', event.target.value)} /></div>
-                <div className="space-y-2"><Label htmlFor="supplier-description">{uiT("Description")}</Label><Textarea id="supplier-description" rows={4} maxLength={2000} value={draft.description} onChange={event => change('description', event.target.value)} placeholder={uiT("A short description of the provider and its services.")} /></div>
-                <div className="space-y-2"><Label htmlFor="supplier-website">{uiT("Website URL")}</Label><Input id="supplier-website" type="url" maxLength={2048} value={draft.website_url} onChange={event => change('website_url', event.target.value)} placeholder="https://example.com" /></div>
               </fieldset>
               {(error || conflict) && (
-                <div className="space-y-2">
-                  <p role="alert" className="text-sm text-destructive">{uiT(conflict ? conflictMessage : error)}</p>
-                  {conflict && error && error !== conflictMessage && <p role="alert" className="text-sm text-destructive">{uiT(error)}</p>}
-                  <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>{uiT("Reload saved details")}</Button>
-                  <p className="text-xs text-muted-foreground">{uiT("Reloading replaces your unsaved changes.")}</p>
+                <div className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3.5" role="alert">
+                  <p className="text-sm font-medium text-destructive">{uiT(conflict ? conflictMessage : error)}</p>
+                  {conflict && error && error !== conflictMessage && <p className="text-sm text-destructive">{uiT(error)}</p>}
+                  {conflict && conflictLatest && conflictingFields.length > 0 && (
+                    <dl className="divide-y divide-border/60 border-y border-border/60 text-xs">
+                      {conflictingFields.map(field => (
+                        <div key={field} className="grid gap-1 py-2">
+                          <dt className="font-medium text-foreground">
+                            {field === 'name'
+                              ? uiT('Name', '名称')
+                              : field === 'description'
+                                ? uiT('Description', '描述')
+                                : field === 'website_url'
+                                  ? uiT('Website URL', '网站地址')
+                                  : uiT('Logo URL', '标志图片地址')}
+                          </dt>
+                          <dd className="text-muted-foreground break-words">
+                            <span className="font-medium text-foreground">{uiT('Latest saved:', '最新已保存：')}</span>{' '}
+                            {conflictLatest[field] || uiT('(empty)', '（空）')}
+                          </dd>
+                          <dd className="text-muted-foreground break-words">
+                            <span className="font-medium text-foreground">{uiT('Your draft:', '你的草稿：')}</span>{' '}
+                            {draft[field] || uiT('(empty)', '（空）')}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  {conflict && conflictLatest ? (
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={keepLatestServerVersion}>
+                        {uiT('Keep latest version', '保留最新已保存版本')}
+                      </Button>
+                      <Button type="button" variant="destructive" size="sm" disabled={busy || !draft.name.trim()} onClick={() => void overwriteWithMyDraft()}>
+                        {busy ? uiT('Saving…', '保存中…') : uiT('Overwrite with my changes', '以我的修改覆盖保存')}
+                      </Button>
+                    </div>
+                  ) : conflict ? (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>{uiT("Reload saved details")}</Button>
+                  ) : null}
                 </div>
               )}
               <DialogFooter>
                 <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
-                <Button type="submit" disabled={busy || conflict || !dirty || !draft.name.trim()}>{busy ? uiT("Saving…") : uiT("Save changes")}</Button>
+                {!conflict && (
+                  <Button type="submit" disabled={busy || !dirty || !draft.name.trim()}>{busy ? uiT("Saving…") : uiT("Save changes")}</Button>
+                )}
               </DialogFooter>
             </form>
           </>

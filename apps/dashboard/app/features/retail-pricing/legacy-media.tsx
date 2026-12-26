@@ -1,6 +1,6 @@
 import { readLocale as readUILocale, useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { IconChevronDown, IconReceipt } from '@tabler/icons-react';
+import { IconChevronDown, IconLoader2, IconReceipt } from '@tabler/icons-react';
 import { ListRowsSkeleton } from '@/components/PageSkeletons';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -46,10 +46,10 @@ export default function LegacyMediaContracts({ token, onClose, returnFocus }: { 
     <DialogHeader><DialogTitle>{uiT("Existing media contracts")}</DialogTitle></DialogHeader>
     {companies.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" className="max-w-full justify-between"><span className="truncate">{company?.organization_name ?? uiT("Choose company")}</span><IconChevronDown size={16}/></Button></DropdownMenuTrigger><DropdownMenuContent align="start" collisionPadding={16} className="max-h-80 max-w-[calc(100vw-2rem)] overflow-y-auto"><DropdownMenuRadioGroup value={selected} onValueChange={setSelected}>{companies.map(row => <DropdownMenuRadioItem key={row.organization_id} value={row.organization_id} disabled={ambiguous(row)}><span className="whitespace-normal break-words">{row.organization_name}{duplicateName(row) && <span className="block text-xs text-muted-foreground">{uiT("Created")}{" "}{new Date(row.created_at).toLocaleDateString(readUILocale())}{ambiguous(row) ? uiT("· Rename to distinguish") : ''}</span>}</span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu>}
     {company && duplicateName(company) && <p className="text-sm text-muted-foreground">{uiT("Company created")}{" "}{new Date(company.created_at).toLocaleDateString(readUILocale())}.</p>}
-    {loading && (companies.length ? <p role="status" className="text-sm text-muted-foreground">{uiT("Loading companies…")}</p> : <ListRowsSkeleton rows={3} label={uiT("Loading companies…")} />)}
+    {loading && (companies.length ? <div role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground"><IconLoader2 size={14} className="animate-spin" aria-hidden="true" /><span>{uiT("Loading companies…")}</span></div> : <ListRowsSkeleton rows={3} label={uiT("Loading companies…")} />)}
     {error && <div role="alert" className="space-y-2"><p>{error}</p><Button variant="outline" disabled={loading} onClick={() => void load(failedCursor)}>{uiT("Retry companies")}</Button></div>}
     {cursor && !error && <Button variant="outline" disabled={loading} onClick={() => void load(cursor)}>{uiT("More companies")}</Button>}
     {!loading && !error && !companies.length && <Empty className="min-h-32"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No customer companies are available.")}</EmptyDescription></EmptyHeader></Empty>}
-    {company && <MediaRateHistory key={company.organization_id} token={token} organization={company.organization_id} allowPublish={false}/>}
+    {company && <MediaRateHistory withinDialog key={company.organization_id} token={token} organization={company.organization_id} allowPublish={false}/>}
   </DialogContent></Dialog>;
 }

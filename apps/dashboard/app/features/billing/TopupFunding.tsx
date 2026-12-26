@@ -17,6 +17,7 @@ import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableSkeleton } from '@/components/PageSkeletons';
+import { useDashboardContext } from '@/shell/dashboard-context';
 import { cachedGet, markCachedStale, peekCachedGet, ProviderRequestError, request } from '@/features/providers/api';
 import { amountToNanos, formatExactUnitAtoms, formatUnitAtoms, money } from '@/lib/money';
 
@@ -128,6 +129,7 @@ export default function TopupFunding({
   unitSnapshot,
   onPaid,
   onAvailabilityChange,
+  hideUnavailableNotice = false,
   className,
 }: {
   token: string;
@@ -140,8 +142,11 @@ export default function TopupFunding({
   unitSnapshot?: UnitBalanceSnapshot | null;
   onPaid: () => void;
   onAvailabilityChange?: (available: boolean | null) => void;
+  hideUnavailableNotice?: boolean;
   className?: string;
 }) {
+  const dashboardContext = useDashboardContext() as { organizations?: { id: string; slug?: string }[] } | null;
+  const orgSlug = dashboardContext?.organizations?.find(item => item.id === organization)?.slug || organization;
   const { t: uiT, format: uiF } = useUILocale();
  const { t } = useLocale();
   const {currency, billingMode: platformBillingMode, unit: platformUnit} = usePlatformCurrency();
@@ -438,7 +443,7 @@ export default function TopupFunding({
         <Button disabled={busy} onClick={event => { opener.current = event.currentTarget; begin(); }}>{effectiveBillingMode === 'credits' && activeUnit ? t(`Buy ${activeUnit.name}`, `购买 ${activeUnit.name}`) : t("Add credits")}</Button>
       </div>
     )}
-    {canCreate && availability && !availability.available && (
+    {canCreate && availability && !availability.available && !hideUnavailableNotice && (
       <div className="w-full space-y-3 rounded-lg border border-border/70 px-4 py-3.5" data-testid="topup-unavailable-panel">
         <p className="text-sm leading-relaxed text-muted-foreground">
           {availability.unavailable_reason === 'currency_account_missing'
@@ -461,7 +466,7 @@ export default function TopupFunding({
         <div className="flex flex-wrap items-center gap-2">
           {isPlatformAdmin && (
             <Button asChild size="sm" variant="default">
-              <Link to={`/admin/customers/${encodeURIComponent(organization)}`}>
+              <Link to={`/admin/customers/${encodeURIComponent(orgSlug)}`}>
                 {t("Arrange funding / grants", "去入账 / 授信")}
               </Link>
             </Button>
@@ -505,15 +510,13 @@ export default function TopupFunding({
             <IconRefresh size={15} className={loading ? 'animate-spin' : undefined} />
           </Button>
         </div>
-        <div className="w-full rounded-lg border border-dashed border-border/70">
-          <Empty className="py-8">
-            <EmptyHeader>
-              <EmptyMedia variant="icon"><IconReceipt aria-hidden="true"/></EmptyMedia>
-              <EmptyTitle>{t("No top-ups yet")}</EmptyTitle>
-              <EmptyDescription>{t("Track pending, completed and unsuccessful top-ups here.")}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        </div>
+        <Empty className="py-8">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><IconReceipt aria-hidden="true"/></EmptyMedia>
+            <EmptyTitle>{t("No top-ups yet")}</EmptyTitle>
+            <EmptyDescription>{t("Track pending, completed and unsuccessful top-ups here.")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       </section>
     )}
     {orders.length > 0 && <><div className="flex items-center justify-between gap-2"><h3 className="font-medium">{t("Payment orders")}</h3><Button variant="ghost" size="icon-sm" aria-label={t("Refresh top-ups")} title={t("Refresh top-ups")} disabled={busy || loading} onClick={() => setRevision(value => value + 1)}><IconRefresh size={15} className={loading ? 'animate-spin' : undefined} /></Button></div><Table className="table-fixed max-sm:[&_th]:px-2 max-sm:[&_td]:px-2" aria-label={t("Payment orders")}><TableHeader><TableRow><TableHead className="hidden sm:table-cell">{t("Date (UTC)")}</TableHead><TableHead className="text-right">{t("Amount")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="text-right">{t("Actions")}</TableHead></TableRow></TableHeader><TableBody>{orders.map(order => <TableRow key={order.id}><TableCell className="hidden sm:table-cell">{order.created_at ? new Date(order.created_at).toLocaleDateString(readUILocale(), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : '—'}</TableCell><TableCell className="whitespace-normal text-right tabular-nums [overflow-wrap:anywhere]"><div>{money(order.amount_nanos, order.currency)}</div>{order.credits && <div className="mt-0.5 text-xs text-muted-foreground">{t("Issued:")} {formatUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision)}{formatExactUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision) !== formatUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision) && <> ({formatExactUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision)})</>}</div>}<div className="mt-1 text-xs text-muted-foreground sm:hidden"><span className="whitespace-nowrap">{order.created_at ? new Date(order.created_at).toLocaleDateString(readUILocale(), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : '—'}</span>{" "}{uiT("(UTC)")}</div></TableCell><TableCell className="whitespace-normal"><span>{t(names[order.status])}{order.simulated && t(' · Simulated', ' · 模拟')}</span></TableCell><TableCell className="text-right"><Button variant="ghost" size="sm" className="h-auto max-w-full whitespace-normal py-2 text-left" disabled={busy} onClick={event => { opener.current = event.currentTarget; resume(order); }}>{checkoutLink(order) ? t("Continue payment") : t("View details")}</Button></TableCell></TableRow>)}</TableBody></Table>{next && <Button variant="ghost" disabled={busy} onClick={() => void loadOlder()}>{t("Older top-ups")}</Button>}</>}

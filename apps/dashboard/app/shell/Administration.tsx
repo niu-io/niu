@@ -20,7 +20,9 @@ export default function Administration() {
     const canActivateAdmin = Boolean(roles?.available.includes('admin') && roles.active !== 'admin');
     const returnWorkspacePath = context.workspace
       ? `/workspaces/${encodeURIComponent(workspacePathSegment(context.workspace, context.workspaces))}`
-      : '/workspaces/default/';
+      : context.workspaces[0]
+        ? `/workspaces/${encodeURIComponent(workspacePathSegment(context.workspaces[0], context.workspaces))}`
+        : '/workspaces';
     return <Alert><AlertTitle>{uiT("Administrator access required")}</AlertTitle><AlertDescription>
       {canActivateAdmin ? <>
         <p>{uiT("Your account has Platform administrator access assigned, but this session is in User mode.")}</p>

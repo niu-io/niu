@@ -1,10 +1,14 @@
 use crate::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Postgres, Transaction};
+use std::collections::HashSet;
 use std::net::IpAddr;
 use url::Url;
 use uuid::Uuid;
+
+const MAX_MODEL_ALIAS_CHARS: usize = 200;
 
 const VENDOR_COLUMNS: &str = "id,name,adapter,api_base,enabled,revision,(octet_length(credential_ciphertext) > 0) AS has_credential";
 
@@ -184,6 +188,8 @@ pub struct PooledRouteSelection {
     pub all_disabled: bool,
     pub all_excluded: bool,
     pub all_cooling_down: bool,
+    pub all_unhealthy: Option<crate::ModelHealthExclusion>,
+    pub cooldown_retry_after_seconds: Option<i32>,
     pub active_offer_text_pricing: Option<(String, i64, i64)>,
     pub platform_retail_text_pricing: Option<(String, i64, i64)>,
 }
@@ -363,8 +369,18 @@ struct PooledRouteJoinedRow {
     cand_has_credential: Option<bool>,
     cand_credential_ciphertext: Option<Vec<u8>>,
     cand_cooling_down: Option<bool>,
+    cand_cooldown_retry_after: Option<i32>,
     cand_rate_limited: Option<bool>,
     cand_unhealthy: Option<bool>,
+    cand_unhealthy_status: Option<String>,
+    cand_unhealthy_http_status: Option<i32>,
+    cand_unhealthy_until: Option<String>,
+    cand_unhealthy_cooling_down: Option<bool>,
+    cand_unhealthy_retry_after: Option<i32>,
+    cand_unhealthy_retry_after_until: Option<String>,
+    cand_unhealthy_retry_after_remaining: Option<i32>,
+    cand_unhealthy_auto_state: Option<String>,
+    cand_unhealthy_auto_reason: Option<String>,
 }
 
 struct PooledCandidateRow {
@@ -377,8 +393,9 @@ struct PooledCandidateRow {
     has_credential: bool,
     credential_ciphertext: Vec<u8>,
     cooling_down: bool,
+    cooldown_retry_after: Option<i32>,
     rate_limited: bool,
-    unhealthy: bool,
+    unhealthy: Option<crate::ModelHealthExclusion>,
 }
 
 static POOL_ROUND_ROBIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -553,22 +570,49 @@ impl Store {
         &self,
         supplier: Option<Uuid>,
     ) -> Result<Vec<Value>, StoreError> {
+        // Group the scoped serving keys once. A correlated lateral aggregate
+        // can walk the entire sibling mapping branch for every connection.
         Ok(sqlx::query_scalar(
             "SELECT jsonb_build_object(\
-                'id',v.id,'name',v.name,'adapter',v.adapter,\
+                'id',v.id,'name',COALESCE(NULLIF(m.key_alias,''),v.name),'vendor_name',v.name,'key_alias',m.key_alias,\
+                'short_label',m.short_label,'key_last4',m.key_last4,'same_last4_disambiguator',m.same_last4_disambiguator,\
+                'account_scope_key',m.account_scope_key,\
+                'paused_at',CASE WHEN m.paused_at IS NOT NULL THEN to_char(m.paused_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,\
+                'last_verified_at',CASE WHEN m.last_verified_at IS NOT NULL THEN to_char(m.last_verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,\
+                'last_verified_revision',m.last_verified_revision,\
+                'last_verification_status',m.last_verification_status,\
+                'last_verification_summary',m.last_verification_summary,\
+                'active_vendor_revision',COALESCE(m.active_vendor_revision,v.revision),\
+                'adapter',v.adapter,\
                 'api_base',v.api_base,'enabled',v.enabled,'revision',v.revision,\
                 'has_credential',octet_length(v.credential_ciphertext) > 0,\
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),\
                 'access_scope',COALESCE((SELECT po.access_scope FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),'commercial'),\
-                'cooling_down',EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'cooling_down',niu_vendor_cooldown_isolated(v.id),\
                 'cooldown_until',(SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'cooldown_awaiting_verification',niu_vendor_cooldown_isolated(v.id) AND NOT EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'unhealthy_model_count',(SELECT COUNT(*) FROM vendor_model_health mh WHERE mh.vendor_id=v.id AND niu_vendor_model_health_isolated(v.id, mh.model_alias)),\
+                'rotation_pending',EXISTS (SELECT FROM vendor_onboarding_jobs j WHERE j.vendor_id=v.id AND j.job_kind='rotate_candidate' AND j.status IN ('queued','running','waiting_pricing','waiting_confirmation')),\
+                'served_models_count',COALESCE(serving.total,0),\
+                'healthy_served_models_count',COALESCE(serving.healthy,0),\
                 'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
              ) \
              FROM vendors v \
+             LEFT JOIN vendor_credential_metadata m ON m.vendor_id=v.id \
              LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id \
              LEFT JOIN provider_businesses p ON p.id=o.provider_id \
+             LEFT JOIN (
+                SELECT vm.vendor_id, count(*) AS total,
+                       count(*) FILTER (WHERE NOT niu_vendor_cooldown_isolated(vm.vendor_id)
+                                    AND NOT niu_vendor_model_health_isolated(vm.vendor_id,vm.alias)) AS healthy
+                FROM niu_model_serving_keys vm
+                WHERE vm.enabled AND ($1::uuid IS NULL OR vm.vendor_id IN (
+                    SELECT vendor_id FROM vendor_supplier_ownership WHERE provider_id=$1
+                ))
+                GROUP BY vm.vendor_id
+             ) serving ON serving.vendor_id=v.id
              WHERE ($1::uuid IS NULL OR p.id=$1) \
-             ORDER BY p.name NULLS LAST,v.name,v.id",
+             ORDER BY p.name NULLS LAST,COALESCE(NULLIF(m.key_alias,''),v.name),v.id",
         )
         .bind(supplier)
         .fetch_all(&self.pool)
@@ -708,6 +752,9 @@ impl Store {
             .bind(supplier)
             .execute(&mut *tx)
             .await?;
+        Self::ensure_key_identity(&mut tx, vendor, None)
+            .await?
+            .ok_or(StoreError::Conflict)?;
         sqlx::query("UPDATE vendors SET revision=revision+1,updated_at=now() WHERE id=$1")
             .bind(vendor)
             .execute(&mut *tx)
@@ -863,20 +910,45 @@ impl Store {
             )
             .await?;
         }
+        Self::ensure_key_identity(&mut transaction, vendor.id, None)
+            .await?
+            .ok_or(StoreError::Conflict)?;
         self.commit_route_write(transaction).await?;
         Ok(vendor)
     }
 
     /// Import catalog discoveries without changing existing routes or prices.
     /// Shared commercial discoveries start disabled until explicitly configured.
+    /// Collisions against aliases already owned by other Providers or route pools
+    /// are deterministically disambiguated within the serialized route-write
+    /// transaction so connecting another Provider never aborts import with 409.
     pub async fn import_discovered_vendor_models(
         &self,
         vendor: Uuid,
         expected_revision: i64,
         entries: Vec<VendorModelInput>,
     ) -> Result<usize, StoreError> {
+        Ok(self
+            .import_vendor_models_with_aliases(vendor, expected_revision, entries)
+            .await?
+            .0)
+    }
+
+    /// Return persisted aliases so probes and pricing use the same routes as discovery.
+    pub async fn import_vendor_models_with_aliases(
+        &self,
+        vendor: Uuid,
+        expected_revision: i64,
+        entries: Vec<VendorModelInput>,
+    ) -> Result<(usize, std::collections::BTreeMap<String, String>), StoreError> {
         for entry in &entries {
             validate_model(entry)?;
+        }
+        if entries
+            .iter()
+            .any(|e| e.pricing.is_some() || e.public_catalog || e.expected_revision.is_some())
+        {
+            return Err(StoreError::InvalidVendor);
         }
         let mut tx = self.begin_route_write().await?;
         let current: Option<i64> =
@@ -904,35 +976,110 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         let publish_public_catalog = !personal_only;
-        if entries
+
+        let upstreams = entries
             .iter()
-            .any(|e| e.pricing.is_some() || e.public_catalog || e.expected_revision.is_some())
-        {
-            return Err(StoreError::InvalidVendor);
+            .map(|e| e.upstream_model.as_str())
+            .collect::<Vec<_>>();
+        // Paused siblings still own their mappings. Prefer the planned alias
+        // when multiple explicit mappings exist for the same upstream.
+        let existing: Vec<(String, String)> = sqlx::query_as(
+            "SELECT upstream_model, alias FROM vendor_models
+             WHERE upstream_model = ANY($2) AND niu_vendor_matches_model_pool($1, alias)
+             ORDER BY alias",
+        )
+        .bind(vendor)
+        .bind(&upstreams)
+        .fetch_all(&mut *tx)
+        .await?;
+        let existing_set: HashSet<_> = existing.iter().collect();
+        let mut aliases = std::collections::BTreeMap::new();
+        for (upstream, alias) in &existing {
+            aliases
+                .entry(upstream.clone())
+                .or_insert_with(|| alias.clone());
         }
-        let mut inserted = 0;
+        let mut seen = HashSet::new();
+        let mut pending = Vec::new();
         for entry in entries {
+            if !seen.insert(entry.upstream_model.clone()) {
+                continue;
+            }
+            if existing_set.contains(&(entry.upstream_model.clone(), entry.alias.clone())) {
+                aliases.insert(entry.upstream_model, entry.alias);
+            } else if !aliases.contains_key(&entry.upstream_model) {
+                pending.push(entry);
+            }
+        }
+        // Reserve every preferred alias before allocating suffixes. Search only
+        // this batch's candidates, including names held by route pools.
+        let preferred = pending.iter().map(|e| e.alias.clone()).collect::<Vec<_>>();
+        let mut taken: HashSet<String> = occupied_import_aliases(&mut tx, &preferred).await?;
+        let mut unresolved = Vec::new();
+        for entry in &pending {
+            if taken.insert(entry.alias.clone()) {
+                aliases.insert(entry.upstream_model.clone(), entry.alias.clone());
+            } else {
+                if entry.capabilities.get("video_schema").is_some() {
+                    return Err(StoreError::Conflict);
+                }
+                unresolved.push(entry);
+            }
+        }
+        while !unresolved.is_empty() {
+            let candidates = unresolved
+                .iter()
+                .map(|entry| {
+                    let alias =
+                        resolve_available_import_alias(&entry.alias, &entry.upstream_model, &taken);
+                    taken.insert(alias.clone());
+                    alias
+                })
+                .collect::<Vec<_>>();
+            let occupied = occupied_import_aliases(&mut tx, &candidates).await?;
+            unresolved = unresolved
+                .into_iter()
+                .zip(candidates)
+                .filter_map(|(entry, alias)| {
+                    if occupied.contains(&alias) {
+                        return Some(entry);
+                    }
+                    aliases.insert(entry.upstream_model.clone(), alias);
+                    None
+                })
+                .collect();
+        }
+
+        let mut inserted = 0;
+        for entry in pending {
+            let resolved_alias = &aliases[&entry.upstream_model];
             let policy_enabled = match access_mode.as_str() {
-                "allowlist" => allowlisted.iter().any(|item| item == &entry.alias),
-                "blocklist" => !blocklisted.iter().any(|item| item == &entry.alias),
+                "allowlist" => allowlisted
+                    .iter()
+                    .any(|item| item == resolved_alias || item == &entry.alias),
+                "blocklist" => !blocklisted
+                    .iter()
+                    .any(|item| item == resolved_alias || item == &entry.alias),
                 _ => true,
             };
             let result = sqlx::query(
                 "INSERT INTO vendor_models(alias,vendor_id,upstream_model,public_catalog,enabled,capabilities,pricing) \
-                 SELECT $1,$2,$3,$4,$5,$6,NULL \
-                 WHERE NOT EXISTS( \
-                     SELECT 1 FROM vendor_models existing \
-                     WHERE existing.upstream_model=$3 \
-                       AND niu_vendor_serves_model($2, existing.alias) \
-                 )",
+                 VALUES($1,$2,$3,$4,$5,$6,NULL)",
             )
-                .bind(&entry.alias).bind(vendor).bind(&entry.upstream_model).bind(publish_public_catalog).bind(entry.enabled && owner_funded && policy_enabled).bind(entry.capabilities)
-                .execute(&mut *tx).await.map_err(map_vendor_write_error)?;
+            .bind(resolved_alias)
+            .bind(vendor)
+            .bind(&entry.upstream_model)
+            .bind(publish_public_catalog)
+            .bind(entry.enabled && owner_funded && policy_enabled)
+            .bind(entry.capabilities)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_vendor_write_error)?;
             if result.rows_affected() > 0 {
                 insert_audit(
                     &mut tx,
                     vendor,
-                    Some(&entry.alias),
+                    Some(resolved_alias),
                     "vendor_model_created",
                     1,
                 )
@@ -941,7 +1088,7 @@ impl Store {
             }
         }
         self.commit_route_write(tx).await?;
-        Ok(inserted)
+        Ok((inserted, aliases))
     }
 
     /// Disable a Provider connection without deleting its historical rows.
@@ -1002,6 +1149,18 @@ impl Store {
             .await
             .map_err(map_vendor_write_error)?;
         }
+        sqlx::query(
+            "UPDATE vendor_credential_metadata
+             SET retired_at = COALESCE(retired_at, clock_timestamp()),
+                 active_vendor_revision = $2,
+                 updated_at = clock_timestamp()
+             WHERE vendor_id = $1",
+        )
+        .bind(id)
+        .bind(revision)
+        .execute(&mut *transaction)
+        .await
+        .map_err(map_vendor_write_error)?;
         insert_audit(&mut transaction, id, None, "vendor_retired", revision).await?;
         self.commit_route_write(transaction).await?;
         self.vendor(id).await
@@ -1018,11 +1177,22 @@ impl Store {
         Ok(vendor)
     }
 
-    /// Update an upstream connection; when rotating ONLY `api_key` on an
-    /// unchanged `api_base` with `enabled == true` and `preserve_active_offers == true`,
-    /// atomically re-authorize and keep all previously active commercial offers
-    /// online under the rotating admin actor's immutable audit identity, and
-    /// clear stale per-model health flags for this connection.
+    /// Update an upstream connection's metadata (`name`, `api_base`, `enabled`)
+    /// or attach an initial credential to a credential-less connection.
+    ///
+    /// Security & health-evidence invariants:
+    /// - Connections that ALREADY store a credential (`has_credential = true`)
+    ///   CANNOT overwrite `credential_ciphertext` directly via PUT; they MUST
+    ///   use candidate-before-cutover verified rotation (`POST /rotate`).
+    /// - Reconnecting a credential-less connection rejects re-submitting the
+    ///   identical previous key (`credential_hmac_sha256` match), never deletes
+    ///   `vendor_model_health` or `vendor_cooldowns`, and never silently
+    ///   re-authorizes commercial offers without live execution evidence.
+    /// - Metadata-only edits (rename, `api_base` edit, disable/enable toggle)
+    ///   NEVER clear or launder per-model health / `Retry-After` / cooldown
+    ///   isolation (including on legacy connections without a
+    ///   `vendor_credential_metadata` row), and cannot bypass `POST /resume`
+    ///   re-verification for paused credentials (`paused_at IS NOT NULL`).
     pub async fn update_vendor_with_actor(
         &self,
         id: Uuid,
@@ -1030,46 +1200,75 @@ impl Store {
         actor: crate::OperatorAuditActor,
         preserve_active_offers: bool,
     ) -> Result<(VendorView, usize), StoreError> {
+        self.update_vendor_with_actor_and_hmac(id, update, actor, preserve_active_offers, None)
+            .await
+    }
+
+    pub async fn update_vendor_with_actor_and_hmac(
+        &self,
+        id: Uuid,
+        update: VendorUpdate,
+        _actor: crate::OperatorAuditActor,
+        _preserve_active_offers: bool,
+        new_credential_hmac: Option<&[u8]>,
+    ) -> Result<(VendorView, usize), StoreError> {
         validate_vendor_update(&update)?;
         let mut transaction = self.begin_route_write().await?;
-        let current: Option<(String, i64)> =
-            sqlx::query_as("SELECT api_base, revision FROM vendors WHERE id=$1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-        let Some((current_api_base, current_revision)) = current else {
+        let current: Option<(String, bool, i64, bool)> = sqlx::query_as(
+            "SELECT api_base, enabled, revision, octet_length(credential_ciphertext) > 0 \
+             FROM vendors WHERE id=$1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((_current_api_base, current_enabled, current_revision, current_has_credential)) =
+            current
+        else {
             return Err(StoreError::Conflict);
         };
         if current_revision != update.expected_revision {
             return Err(StoreError::Conflict);
         }
-        let key_changed = update.credential_ciphertext.is_some();
-        let key_only_rotation = preserve_active_offers
-            && key_changed
-            && update.enabled
-            && update.api_base.trim().trim_end_matches('/')
-                == current_api_base.trim().trim_end_matches('/');
 
-        let active_offers_to_preserve: Vec<(Uuid, Uuid, Uuid)> = if key_only_rotation {
-            sqlx::query_as(
-                "SELECT o.id, o.provider_id, o.current_revision \
-                 FROM provider_offers o \
-                 JOIN vendor_models m ON m.alias = o.model_alias AND m.vendor_id = o.vendor_id \
-                 JOIN provider_businesses p ON p.id = o.provider_id \
-                 WHERE o.vendor_id = $1 \
-                   AND o.active \
-                   AND o.current_revision IS NOT NULL \
-                   AND m.enabled \
-                   AND p.deleted_at IS NULL \
-                   AND niu_offer_qualification_current(o.provider_id, o.id, o.current_revision) \
-                 FOR UPDATE OF o",
+        type MetaGuardRow = (Option<i64>, Option<bool>, Option<bool>, Option<Vec<u8>>);
+        let meta: Option<MetaGuardRow> = sqlx::query_as(
+            "SELECT active_vendor_revision, paused_at IS NOT NULL, retired_at IS NOT NULL, \
+                    credential_hmac_sha256 \
+             FROM vendor_credential_metadata WHERE vendor_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let meta_active_rev = meta.as_ref().and_then(|m| m.0);
+        let meta_is_paused = meta.as_ref().and_then(|m| m.1).unwrap_or(false);
+        let meta_prev_hmac = meta.as_ref().and_then(|m| m.3.as_deref());
+
+        let key_changed = update.credential_ciphertext.is_some();
+        if key_changed {
+            // Active / already-configured connections MUST go through verified
+            // candidate rotation (`POST /rotate`), never blind PUT overwrite.
+            if current_has_credential {
+                return Err(StoreError::SafeKeyRotationRequired);
+            }
+            let has_active_offers: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM provider_offers WHERE vendor_id = $1 AND active)",
             )
             .bind(id)
-            .fetch_all(&mut *transaction)
-            .await?
-        } else {
-            Vec::new()
-        };
+            .fetch_one(&mut *transaction)
+            .await?;
+            if has_active_offers {
+                return Err(StoreError::SafeKeyRotationRequired);
+            }
+            // Reject re-submitting the identical old secret after retirement/erasure.
+            if let (Some(incoming), Some(prev)) = (new_credential_hmac, meta_prev_hmac)
+                && incoming == prev
+            {
+                return Err(StoreError::DuplicateCredential);
+            }
+        } else if !current_enabled && update.enabled && meta_is_paused {
+            // Paused connections MUST be re-verified via POST /resume before serving again.
+            return Err(StoreError::ResumeReverificationRequired);
+        }
 
         let query = format!(
             "UPDATE vendors SET name=$1,api_base=$2,enabled=$3, \
@@ -1097,87 +1296,115 @@ impl Store {
         )
         .await?;
 
-        // A new key may belong to a different org/tier with restored model access;
-        // reset any stale per-model 403/404 health exclusions for this vendor.
-        if key_changed {
+        // NEVER delete `vendor_model_health` or `vendor_cooldowns`, and NEVER
+        // allow metadata-only revision bumps (rename / disable-enable / api_base
+        // edit) or unverified credential reconnects to launder unrecovered
+        // health, Retry-After, or cooldown isolation!
+        //
+        // When `vendor_credential_metadata` is absent (legacy connection),
+        // `COALESCE(m.active_vendor_revision, v.revision)` falls back to
+        // `v.revision`. Carry forward any unrecovered isolation rows bound to
+        // `current_revision` so bumping `v.revision` cannot silently detach them.
+        if meta_active_rev.is_none() {
             let has_model_health: Option<String> =
                 sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
                     .fetch_one(&mut *transaction)
                     .await?;
             if has_model_health.is_some() {
-                sqlx::query("DELETE FROM vendor_model_health WHERE vendor_id=$1")
-                    .bind(id)
-                    .execute(&mut *transaction)
-                    .await?;
+                sqlx::query(
+                    "UPDATE vendor_model_health \
+                     SET vendor_revision = $2 \
+                     WHERE vendor_id = $1 \
+                       AND status <> 'healthy' \
+                       AND vendor_revision = $3",
+                )
+                .bind(id)
+                .bind(vendor.revision)
+                .bind(current_revision)
+                .execute(&mut *transaction)
+                .await?;
             }
+            sqlx::query(
+                "UPDATE vendor_cooldowns \
+                 SET tripped_vendor_revision = $2 \
+                 WHERE vendor_id = $1 \
+                   AND recovery_required \
+                   AND tripped_vendor_revision = $3",
+            )
+            .bind(id)
+            .bind(vendor.revision)
+            .bind(current_revision)
+            .execute(&mut *transaction)
+            .await?;
         }
 
-        let mut reauthorized = 0usize;
-        if key_only_rotation && !active_offers_to_preserve.is_empty() {
-            let (actor_kind, operator) = actor.kind_and_id();
-            for (offer_id, provider_id, rate_revision) in active_offers_to_preserve {
-                let authorization = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO provider_offer_authorizations(id,provider_id,offer_id,rate_revision,actor_kind,actor_operator_id) \
-                     VALUES($1,$2,$3,$4,$5,$6)",
-                )
-                .bind(authorization)
-                .bind(provider_id)
-                .bind(offer_id)
-                .bind(rate_revision)
-                .bind(actor_kind)
-                .bind(operator)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO provider_audit_events(provider_id,actor_kind,actor_operator_id,action,resource_id) \
-                     VALUES($1,$2,$3,'offer_authorized',$4)",
-                )
-                .bind(provider_id)
-                .bind(actor_kind)
-                .bind(operator)
-                .bind(authorization)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "UPDATE provider_offers \
-                     SET current_qualification_review=NULL,current_authorization=$3 \
-                     WHERE provider_id=$1 AND id=$2",
-                )
-                .bind(provider_id)
-                .bind(offer_id)
-                .bind(authorization)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "UPDATE provider_offers SET active=TRUE WHERE provider_id=$1 AND id=$2",
-                )
-                .bind(provider_id)
-                .bind(offer_id)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO provider_audit_events(provider_id,actor_kind,actor_operator_id,action,resource_id) \
-                     VALUES($1,$2,$3,'offer_resumed',$4)",
-                )
-                .bind(provider_id)
-                .bind(actor_kind)
-                .bind(operator)
-                .bind(offer_id)
-                .execute(&mut *transaction)
-                .await?;
-                reauthorized += 1;
-            }
+        // For credential-less reconnects with a metadata row, preserve any
+        // active health/cooldown isolation rather than advancing past it; only
+        // update secret metadata (`credential_hmac_sha256` / `retired_at`) when
+        // no unrecovered health/cooldown isolation exists on the previous rev.
+        if key_changed && meta.is_some() {
+            let has_unrecovered_isolation: bool = sqlx::query_scalar(
+                "SELECT niu_vendor_cooldown_isolated($1) OR EXISTS(\
+                    SELECT 1 FROM vendor_model_health mh \
+                    WHERE mh.vendor_id = $1 \
+                      AND niu_vendor_model_health_isolated($1, mh.model_alias)\
+                )",
+            )
+            .bind(id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            sqlx::query(
+                "UPDATE vendor_credential_metadata \
+                 SET credential_secret_revision = CASE WHEN $4 THEN credential_secret_revision ELSE $2 END, \
+                     active_vendor_revision = CASE WHEN $4 THEN active_vendor_revision ELSE $2 END, \
+                     credential_hmac_sha256 = COALESCE($3, credential_hmac_sha256), \
+                     retired_at = NULL, \
+                     last_rotated_at = clock_timestamp(), \
+                     updated_at = clock_timestamp() \
+                 WHERE vendor_id = $1",
+            )
+            .bind(vendor.id)
+            .bind(vendor.revision)
+            .bind(new_credential_hmac)
+            .bind(has_unrecovered_isolation)
+            .execute(&mut *transaction)
+            .await?;
         }
 
+        // Direct PUT never silently re-authorizes commercial offers without
+        // verified candidate execution evidence (`reauthorized = 0`).
         self.commit_route_write(transaction).await?;
-        Ok((vendor, reauthorized))
+        Ok((vendor, 0))
     }
 
     /// Compatibility list: return every mapping; this contract has no continuation cursor.
     pub async fn vendor_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
         let query =
             format!("SELECT {MODEL_COLUMNS} FROM vendor_models WHERE vendor_id=$1 ORDER BY alias");
+        Ok(sqlx::query_as::<_, VendorModelView>(&query)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Candidate mappings for an explicit verification. This lookup does not
+    /// authorize a key for inference.
+    pub async fn vendor_pool_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
+        let query = format!(
+            "SELECT {MODEL_COLUMNS} FROM vendor_models WHERE niu_vendor_matches_model_pool($1, alias) ORDER BY alias"
+        );
+        Ok(sqlx::query_as::<_, VendorModelView>(&query)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Return all models served by this connection, including pooled sibling
+    /// keys that serve routes registered under another key on the same Provider.
+    pub async fn vendor_served_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
+        let query = format!(
+            "SELECT {MODEL_COLUMNS} FROM vendor_models WHERE niu_vendor_serves_model($1, alias) ORDER BY alias"
+        );
         Ok(sqlx::query_as::<_, VendorModelView>(&query)
             .bind(id)
             .fetch_all(&self.pool)
@@ -1192,18 +1419,35 @@ impl Store {
         id: Uuid,
     ) -> Result<Vec<Value>, StoreError> {
         Ok(sqlx::query_scalar::<_, Value>(concat!(
+            "WITH model_scope AS MATERIALIZED (SELECT alias FROM vendor_models WHERE vendor_id=$1)",
+            include_str!("provider_model_health.sql"),
+            include_str!("provider_offer_state.sql"),
             "SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
                 'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
-                    AND NOT (m.capabilities ? 'video_schema') THEN niu_public_model_id(v.api_base,m.upstream_model) END,
+                    AND NOT (m.capabilities ? 'video_schema') THEN COALESCE(
+                        niu_public_model_id(v.api_base,m.upstream_model),
+                        (SELECT p.alias
+                         FROM model_route_pools p
+                         WHERE p.organization_id IS NULL
+                           AND p.provider_managed
+                           AND p.enabled
+                           AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                         ORDER BY p.alias ASC
+                         LIMIT 1)
+                    ) END,
                 'public_catalog',m.public_catalog,'enabled',m.enabled,
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",
                 'capabilities',m.capabilities,'pricing',m.pricing,'revision',m.revision,
-                'available',m.enabled AND niu_model_has_enabled_vendor(m.alias)
+                'configured_enabled',m.enabled AND h.has_key,
+                'upstream_isolated',m.enabled AND h.has_key AND NOT h.healthy,
+                'health_issue',CASE WHEN m.enabled AND h.has_key AND NOT h.healthy THEN h.isolation_reason END,
+                'available',m.enabled AND h.healthy
                     AND (EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id)
-                         OR niu_supplier_model_route_available(m.alias)))
-             FROM vendor_models m JOIN vendors v ON v.id=m.vendor_id
+                         OR (state.id IS NULL OR (state.active AND state.qualified AND state.vendor_id=m.vendor_id))))
+             FROM vendor_models m JOIN model_health h ON h.alias=m.alias JOIN vendors v ON v.id=m.vendor_id
+             LEFT JOIN offer_state state ON state.model_alias=m.alias
              WHERE m.vendor_id=$1 ORDER BY m.alias",
         ))
         .bind(id)
@@ -1214,8 +1458,16 @@ impl Store {
     pub async fn upsert_vendor_model(
         &self,
         vendor_id: Uuid,
-        input: VendorModelInput,
+        mut input: VendorModelInput,
     ) -> Result<VendorModelView, StoreError> {
+        // The marker is derived from the locked mapping, never from a client flag.
+        if let Some(catalog) = input
+            .capabilities
+            .get_mut("catalog")
+            .and_then(Value::as_object_mut)
+        {
+            catalog.remove("name_pinned");
+        }
         validate_model(&input)?;
         let mut transaction = self.begin_route_write().await?;
         // Serialize the ownership check with personal-owner assignment, including
@@ -1256,6 +1508,50 @@ impl Store {
                 (model, "vendor_model_created")
             }
             Some(expected_revision) => {
+                let previous = sqlx::query_as::<_, VendorModelView>(&format!(
+                    "SELECT {MODEL_COLUMNS} FROM vendor_models WHERE alias=$1 AND vendor_id=$2 AND revision=$3 FOR UPDATE"
+                ))
+                .bind(&input.alias)
+                .bind(vendor_id)
+                .bind(expected_revision)
+                .fetch_optional(&mut *transaction)
+                .await?
+                .ok_or(StoreError::Conflict)?;
+                let name_only = apply_catalog_name(&previous, &mut input)?;
+                if name_only {
+                    // Reuse the descriptive refresh guard only for an exact name edit.
+                    sqlx::query(
+                        "SELECT set_config('niu.capability_backfill', 'catalog_refresh', true)",
+                    )
+                    .execute(&mut *transaction)
+                    .await?;
+                } else if previous.upstream_model == input.upstream_model
+                    && previous.pricing == input.pricing
+                    && previous.enabled == input.enabled
+                    && previous.public_catalog == input.public_catalog
+                    && only_gemini_output_flags_changed(&previous.capabilities, &input.capabilities)
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT adapter='gemini' FROM vendors WHERE id=$1",
+                    )
+                    .bind(vendor_id)
+                    .fetch_one(&mut *transaction)
+                    .await?
+                {
+                    // The database independently checks the same three keys.
+                    sqlx::query("SELECT set_config('niu.capability_backfill', 'v2', true)")
+                        .execute(&mut *transaction)
+                        .await?;
+                } else if previous.upstream_model == input.upstream_model
+                    && previous.pricing == input.pricing
+                    && only_native_text_protocol_capabilities_changed(
+                        &previous.capabilities,
+                        &input.capabilities,
+                    )
+                {
+                    sqlx::query("SELECT set_config('niu.protocol_qualification', 'v1', true)")
+                        .execute(&mut *transaction)
+                        .await?;
+                }
                 let query = format!(
                     "UPDATE vendor_models SET upstream_model=$1,public_catalog=$2,enabled=$3, \
                      capabilities=$4,pricing=$5,revision=revision+1,updated_at=now() \
@@ -1289,6 +1585,69 @@ impl Store {
         Ok(model)
     }
 
+    /// Persist verified native text protocol capability flags (`supports_responses`,
+    /// `supports_messages*`) without invalidating active supplier offers or forcing
+    /// procurement agreements to be re-signed.
+    pub async fn update_vendor_model_native_protocols(
+        &self,
+        vendor_id: Uuid,
+        alias: &str,
+        capabilities: Value,
+        expected_revision: Option<i64>,
+    ) -> Result<VendorModelView, StoreError> {
+        let mut transaction = self.begin_route_write().await?;
+        sqlx::query("SELECT id FROM vendors WHERE id=$1 FOR SHARE")
+            .bind(vendor_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(StoreError::Conflict)?;
+        let current: Option<(i64, Value)> = sqlx::query_as(
+            "SELECT revision, capabilities FROM vendor_models \
+             WHERE alias=$1 AND vendor_id=$2 FOR UPDATE",
+        )
+        .bind(alias)
+        .bind(vendor_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((current_revision, current_caps)) = current else {
+            return Err(StoreError::Conflict);
+        };
+        if let Some(expected) = expected_revision
+            && current_revision != expected
+        {
+            return Err(StoreError::Conflict);
+        }
+        if !only_native_text_protocol_capabilities_changed(&current_caps, &capabilities) {
+            return Err(StoreError::InvalidVendor);
+        }
+        sqlx::query("SELECT set_config('niu.protocol_qualification', 'v1', true)")
+            .execute(&mut *transaction)
+            .await?;
+        let query = format!(
+            "UPDATE vendor_models SET capabilities=$1, revision=revision+1, updated_at=now() \
+             WHERE alias=$2 AND vendor_id=$3 AND revision=$4 RETURNING {MODEL_COLUMNS}"
+        );
+        let model = sqlx::query_as::<_, VendorModelView>(&query)
+            .bind(&capabilities)
+            .bind(alias)
+            .bind(vendor_id)
+            .bind(current_revision)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(map_vendor_write_error)?
+            .ok_or(StoreError::Conflict)?;
+        insert_audit(
+            &mut transaction,
+            vendor_id,
+            Some(&model.alias),
+            "vendor_model_protocols_qualified",
+            model.revision,
+        )
+        .await?;
+        self.commit_route_write(transaction).await?;
+        Ok(model)
+    }
+
     /// Resolve stored database routes whether enabled or disabled. Callers must
     /// inspect both enabled flags before dispatch; retaining disabled records
     /// prevents an older static alias from silently becoming active again.
@@ -1311,7 +1670,7 @@ impl Store {
             "SELECT route.*,niu_supplier_model_route_available(route.alias) AS supplier_available, \
              EXISTS(SELECT 1 FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision \
              WHERE o.model_alias=route.alias AND r.rate_kind='media') AS uses_media_offer, \
-             EXISTS(SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=route.vendor_id AND c.cooldown_until>statement_timestamp()) AS cooling_down \
+             niu_vendor_cooldown_isolated(route.vendor_id) AS cooling_down \
              FROM ({}) route",
             route_query("WHERE m.alias=$1")
         );
@@ -1352,12 +1711,33 @@ impl Store {
         alias: &str,
         excluded_vendors: &[Uuid],
     ) -> Result<Option<PooledRouteSelection>, StoreError> {
-        let unhealthy_expr = if has_model_health {
-            "EXISTS(SELECT 1 FROM vendor_model_health mh \
-                    WHERE mh.vendor_id = v.id AND mh.model_alias = pr.alias \
-                      AND mh.unhealthy_until > statement_timestamp())"
+        let unhealthy_select = if has_model_health {
+            "niu_vendor_model_health_isolated(v.id, pr.alias) AS unhealthy, \
+             mh_live.status AS unhealthy_status, \
+             mh_live.http_status AS unhealthy_http_status, \
+             CASE WHEN mh_live.unhealthy_until IS NOT NULL THEN to_char(mh_live.unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END AS unhealthy_until, \
+             COALESCE(mh_live.unhealthy_until > statement_timestamp(), FALSE) AS unhealthy_cooling_down, \
+             CASE WHEN mh_live.unhealthy_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh_live.unhealthy_until - statement_timestamp())))::int) ELSE NULL END AS unhealthy_retry_after, \
+             CASE WHEN mh_live.retry_after_until IS NOT NULL THEN to_char(mh_live.retry_after_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END AS unhealthy_retry_after_until, \
+             CASE WHEN mh_live.retry_after_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh_live.retry_after_until - statement_timestamp())))::int) ELSE NULL END AS unhealthy_retry_after_remaining, \
+             mh_live.auto_recheck_state AS unhealthy_auto_state, \
+             mh_live.auto_recheck_blocked_reason AS unhealthy_auto_reason"
         } else {
-            "false"
+            "false AS unhealthy, \
+             NULL::text AS unhealthy_status, \
+             NULL::int AS unhealthy_http_status, \
+             NULL::text AS unhealthy_until, \
+             false AS unhealthy_cooling_down, \
+             NULL::int AS unhealthy_retry_after, \
+             NULL::text AS unhealthy_retry_after_until, \
+             NULL::int AS unhealthy_retry_after_remaining, \
+             NULL::text AS unhealthy_auto_state, \
+             NULL::text AS unhealthy_auto_reason"
+        };
+        let unhealthy_join = if has_model_health {
+            "LEFT JOIN vendor_model_health mh_live ON mh_live.vendor_id = v.id AND mh_live.model_alias = pr.alias AND niu_vendor_model_health_isolated(v.id, pr.alias)"
+        } else {
+            ""
         };
         let query = format!(
             "WITH primary_route AS (\
@@ -1366,9 +1746,7 @@ impl Store {
                        EXISTS(SELECT 1 FROM provider_offers o \
                               JOIN provider_offer_revisions r ON r.id = o.current_revision \
                               WHERE o.model_alias = route.alias AND r.rate_kind = 'media') AS uses_media_offer, \
-                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                              WHERE c.vendor_id = route.vendor_id \
-                                AND c.cooldown_until > statement_timestamp()) AS cooling_down \
+                       niu_vendor_cooldown_isolated(route.vendor_id) AS cooling_down \
                 FROM ({}) route\
              ) \
              SELECT pr.*, \
@@ -1387,8 +1765,18 @@ impl Store {
                     cand.has_credential AS cand_has_credential, \
                     cand.credential_ciphertext AS cand_credential_ciphertext, \
                     cand.cooling_down AS cand_cooling_down, \
+                    cand.cooldown_retry_after AS cand_cooldown_retry_after, \
                     cand.rate_limited AS cand_rate_limited, \
-                    cand.unhealthy AS cand_unhealthy \
+                    cand.unhealthy AS cand_unhealthy, \
+                    cand.unhealthy_status AS cand_unhealthy_status, \
+                    cand.unhealthy_http_status AS cand_unhealthy_http_status, \
+                    cand.unhealthy_until AS cand_unhealthy_until, \
+                    cand.unhealthy_cooling_down AS cand_unhealthy_cooling_down, \
+                    cand.unhealthy_retry_after AS cand_unhealthy_retry_after, \
+                    cand.unhealthy_retry_after_until AS cand_unhealthy_retry_after_until, \
+                    cand.unhealthy_retry_after_remaining AS cand_unhealthy_retry_after_remaining, \
+                    cand.unhealthy_auto_state AS cand_unhealthy_auto_state, \
+                    cand.unhealthy_auto_reason AS cand_unhealthy_auto_reason \
              FROM primary_route pr \
              LEFT JOIN LATERAL (\
                 SELECT r.currency, r.prompt_rate, r.completion_rate \
@@ -1429,24 +1817,28 @@ impl Store {
                 SELECT v.id, v.name, v.adapter, v.api_base, v.enabled, v.revision, \
                        (octet_length(v.credential_ciphertext) > 0) AS has_credential, \
                        v.credential_ciphertext, \
-                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                              WHERE c.vendor_id = v.id \
-                                AND c.cooldown_until > statement_timestamp()) AS cooling_down, \
+                       niu_vendor_cooldown_isolated(v.id) AS cooling_down, \
+                       (SELECT CASE WHEN c.cooldown_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (c.cooldown_until - statement_timestamp())))::int) END FROM vendor_cooldowns c WHERE c.vendor_id = v.id) AS cooldown_retry_after, \
                        EXISTS(SELECT 1 FROM vendor_request_rate_limits rl \
                               WHERE rl.vendor_id = v.id AND rl.requests_per_minute IS NOT NULL \
                                 AND (SELECT count(*) FROM vendor_request_rate_admissions ra \
                                      WHERE ra.vendor_id = v.id \
                                        AND ra.admitted_at > statement_timestamp() - INTERVAL '60 seconds') \
                                     >= rl.requests_per_minute) AS rate_limited, \
-                       {unhealthy_expr} AS unhealthy \
+                       {unhealthy_select} \
                 FROM vendors v \
                 LEFT JOIN personal_vendor_ownership po_v ON po_v.vendor_id = v.id \
+                LEFT JOIN vendor_credential_metadata meta_v ON meta_v.vendor_id = v.id \
+                {unhealthy_join} \
                 WHERE v.enabled \
                   AND octet_length(v.credential_ciphertext) > 0 \
+                  AND meta_v.paused_at IS NULL \
+                  AND meta_v.retired_at IS NULL \
                   AND (\
                       v.id = pr.vendor_id \
                       OR (\
                           pr.provider_id IS NOT NULL \
+                          AND niu_vendor_serves_model(v.id, pr.alias) \
                           AND v.adapter = pr.adapter \
                           AND rtrim(v.api_base, '/') = rtrim(pr.api_base, '/') \
                           AND EXISTS (\
@@ -1471,34 +1863,24 @@ impl Store {
         let Some(first) = iter.next() else {
             return Ok(None);
         };
+        let mut first = first;
         let supplier_available = first.base.supplier_available;
         let uses_media_offer = first.base.uses_media_offer;
         let active_offer_text_pricing = first
             .offer_currency
-            .zip(first.offer_prompt_rate)
-            .zip(first.offer_completion_rate)
+            .take()
+            .zip(first.offer_prompt_rate.take())
+            .zip(first.offer_completion_rate.take())
             .map(|((c, p), comp)| (c, p, comp));
         let platform_retail_text_pricing = first
             .retail_currency
-            .zip(first.retail_prompt_rate)
-            .zip(first.retail_completion_rate)
+            .take()
+            .zip(first.retail_prompt_rate.take())
+            .zip(first.retail_completion_rate.take())
             .map(|((c, p), comp)| (c, p, comp));
-        let mut route = first.base.route.into_route();
-        let primary_vendor_id = route.vendor.id;
-        let primary_vendor_revision = route.vendor.revision;
 
         let mut candidates = Vec::new();
-        let mut push_candidate = |id: Option<Uuid>,
-                                  name: Option<String>,
-                                  adapter: Option<String>,
-                                  api_base: Option<String>,
-                                  enabled: Option<bool>,
-                                  revision: Option<i64>,
-                                  has_credential: Option<bool>,
-                                  credential_ciphertext: Option<Vec<u8>>,
-                                  cooling_down: Option<bool>,
-                                  rate_limited: Option<bool>,
-                                  unhealthy: Option<bool>| {
+        let mut push_candidate = |row: &mut PooledRouteJoinedRow| {
             if let (
                 Some(id),
                 Some(name),
@@ -1510,20 +1892,45 @@ impl Store {
                 Some(credential_ciphertext),
                 Some(cooling_down),
                 Some(rate_limited),
-                Some(unhealthy),
+                Some(is_unhealthy),
             ) = (
-                id,
-                name,
-                adapter,
-                api_base,
-                enabled,
-                revision,
-                has_credential,
-                credential_ciphertext,
-                cooling_down,
-                rate_limited,
-                unhealthy,
+                row.cand_id.take(),
+                row.cand_name.take(),
+                row.cand_adapter.take(),
+                row.cand_api_base.take(),
+                row.cand_enabled.take(),
+                row.cand_revision.take(),
+                row.cand_has_credential.take(),
+                row.cand_credential_ciphertext.take(),
+                row.cand_cooling_down.take(),
+                row.cand_rate_limited.take(),
+                row.cand_unhealthy.take(),
             ) {
+                let unhealthy = if is_unhealthy {
+                    let cd = row.cand_unhealthy_cooling_down.take().unwrap_or(false);
+                    Some(crate::ModelHealthExclusion {
+                        status: row
+                            .cand_unhealthy_status
+                            .take()
+                            .unwrap_or_else(|| "refused".to_owned()),
+                        http_status: row.cand_unhealthy_http_status.take(),
+                        unhealthy_until: row.cand_unhealthy_until.take(),
+                        cooling_down: cd,
+                        awaiting_verification: !cd,
+                        retry_after_seconds: row.cand_unhealthy_retry_after.take(),
+                        retry_after_until: row.cand_unhealthy_retry_after_until.take(),
+                        retry_after_remaining_seconds: row
+                            .cand_unhealthy_retry_after_remaining
+                            .take(),
+                        auto_recheck_state: row
+                            .cand_unhealthy_auto_state
+                            .take()
+                            .unwrap_or_else(|| "idle".to_owned()),
+                        auto_recheck_blocked_reason: row.cand_unhealthy_auto_reason.take(),
+                    })
+                } else {
+                    None
+                };
                 candidates.push(PooledCandidateRow {
                     id,
                     name,
@@ -1534,38 +1941,18 @@ impl Store {
                     has_credential,
                     credential_ciphertext,
                     cooling_down,
+                    cooldown_retry_after: row.cand_cooldown_retry_after.take(),
                     rate_limited,
                     unhealthy,
                 });
             }
         };
-        push_candidate(
-            first.cand_id,
-            first.cand_name,
-            first.cand_adapter,
-            first.cand_api_base,
-            first.cand_enabled,
-            first.cand_revision,
-            first.cand_has_credential,
-            first.cand_credential_ciphertext,
-            first.cand_cooling_down,
-            first.cand_rate_limited,
-            first.cand_unhealthy,
-        );
-        for row in iter {
-            push_candidate(
-                row.cand_id,
-                row.cand_name,
-                row.cand_adapter,
-                row.cand_api_base,
-                row.cand_enabled,
-                row.cand_revision,
-                row.cand_has_credential,
-                row.cand_credential_ciphertext,
-                row.cand_cooling_down,
-                row.cand_rate_limited,
-                row.cand_unhealthy,
-            );
+        push_candidate(&mut first);
+        let mut route = first.base.route.into_route();
+        let primary_vendor_id = route.vendor.id;
+        let primary_vendor_revision = route.vendor.revision;
+        for mut row in iter {
+            push_candidate(&mut row);
         }
 
         let pool_size = candidates.len();
@@ -1580,6 +1967,8 @@ impl Store {
                 all_disabled: true,
                 all_excluded: false,
                 all_cooling_down: false,
+                all_unhealthy: None,
+                cooldown_retry_after_seconds: None,
                 active_offer_text_pricing,
                 platform_retail_text_pricing,
             }));
@@ -1600,11 +1989,17 @@ impl Store {
                 all_disabled: false,
                 all_excluded: true,
                 all_cooling_down: false,
+                all_unhealthy: None,
+                cooldown_retry_after_seconds: None,
                 active_offer_text_pricing,
                 platform_retail_text_pricing,
             }));
         }
 
+        let min_cooldown_retry_after = non_excluded
+            .iter()
+            .filter_map(|c| c.cooldown_retry_after)
+            .min();
         let non_cooling: Vec<PooledCandidateRow> = non_excluded
             .into_iter()
             .filter(|candidate| !candidate.cooling_down)
@@ -1620,20 +2015,52 @@ impl Store {
                 all_disabled: false,
                 all_excluded: false,
                 all_cooling_down: true,
+                all_unhealthy: None,
+                cooldown_retry_after_seconds: min_cooldown_retry_after,
                 active_offer_text_pricing,
                 platform_retail_text_pricing,
             }));
         }
 
-        let healthy_non_cooling: Vec<PooledCandidateRow> =
-            if non_cooling.iter().any(|candidate| !candidate.unhealthy) {
-                non_cooling
-                    .into_iter()
-                    .filter(|candidate| !candidate.unhealthy)
-                    .collect()
-            } else {
-                non_cooling
-            };
+        let first_unhealthy = non_cooling
+            .iter()
+            .filter_map(|candidate| candidate.unhealthy.as_ref())
+            .min_by_key(|excl| {
+                let rank = match excl.status.as_str() {
+                    "rate_limited" => 1,
+                    "region_unavailable" => 2,
+                    "refused" => 3,
+                    "not_found" => 4,
+                    _ => 5,
+                };
+                let wait = excl
+                    .retry_after_remaining_seconds
+                    .or(excl.retry_after_seconds)
+                    .unwrap_or(i32::MAX);
+                (rank, wait)
+            })
+            .cloned();
+        let healthy_non_cooling: Vec<PooledCandidateRow> = non_cooling
+            .into_iter()
+            .filter(|candidate| candidate.unhealthy.is_none())
+            .collect();
+        if healthy_non_cooling.is_empty() {
+            return Ok(Some(PooledRouteSelection {
+                route,
+                primary_vendor_id,
+                primary_vendor_revision,
+                pool_size,
+                supplier_available,
+                uses_media_offer,
+                all_disabled: false,
+                all_excluded: false,
+                all_cooling_down: false,
+                all_unhealthy: first_unhealthy,
+                cooldown_retry_after_seconds: None,
+                active_offer_text_pricing,
+                platform_retail_text_pricing,
+            }));
+        }
 
         let has_unthrottled = healthy_non_cooling
             .iter()
@@ -1670,6 +2097,8 @@ impl Store {
             all_disabled: false,
             all_excluded: false,
             all_cooling_down: false,
+            all_unhealthy: None,
+            cooldown_retry_after_seconds: None,
             active_offer_text_pricing,
             platform_retail_text_pricing,
         }))
@@ -1693,6 +2122,123 @@ impl Store {
         .bind(vendor_id)
         .fetch_one(&mut **tx)
         .await?)
+    }
+
+    /// List ALL enabled commercial model aliases matching one canonical public model ID
+    /// (or exact alias) across all Providers and credentials, ranked by:
+    ///   1. Active qualified commercial offer readiness
+    ///   2. Lowest effective agreement-adjusted cost score (`prompt + completion` after active
+    ///      `procurement_agreements` rational multiplier)
+    ///   3. Exact alias match tie-breaker
+    ///   4. Deterministic alias order
+    ///
+    /// Used by runtime multi-source routing so pausing, cooling down, or failing source #1
+    /// seamlessly routes the EXACT same calling model name to source #2 without 404.
+    pub async fn list_canonical_commercial_aliases(
+        &self,
+        canonical_or_alias: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "WITH matched AS (
+                SELECT m.alias,
+                       m.vendor_id,
+                       v.revision AS vendor_revision,
+                       meta.account_scope_key,
+                       o.provider_id,
+                       COALESCE(
+                           o.active
+                           AND niu_offer_qualification_current(o.provider_id, o.id, o.current_revision),
+                           FALSE
+                       ) AS offer_ready,
+                       r.currency,
+                       r.prompt_rate,
+                       r.completion_rate
+                FROM vendor_models m
+                JOIN vendors v ON v.id = m.vendor_id
+                LEFT JOIN vendor_credential_metadata meta ON meta.vendor_id = m.vendor_id
+                LEFT JOIN provider_offers o ON o.model_alias = m.alias AND o.vendor_id = m.vendor_id
+                LEFT JOIN provider_offer_revisions r ON r.id = o.current_revision AND r.rate_kind = 'text'
+                WHERE m.enabled
+                  AND NOT EXISTS (
+                      SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = m.vendor_id
+                  )
+                  AND NOT (m.capabilities ? 'video_schema')
+                  AND (
+                      m.alias = $1
+                      OR niu_public_model_id(v.api_base, m.upstream_model) = $1
+                      OR EXISTS (
+                          SELECT 1
+                          FROM model_route_pools p
+                          WHERE p.alias = $1
+                            AND p.organization_id IS NULL
+                            AND p.provider_managed
+                            AND p.enabled
+                            AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                      )
+                  )
+            ), scored AS (
+                SELECT mt.alias,
+                       mt.offer_ready,
+                       CASE
+                           WHEN mt.prompt_rate IS NULL OR mt.completion_rate IS NULL THEN NULL
+                           ELSE (
+                               (mt.prompt_rate::numeric + mt.completion_rate::numeric)
+                               * COALESCE((
+                                   SELECT (
+                                       SELECT COALESCE(
+                                           (elem->>'multiplier_num')::numeric / NULLIF((elem->>'multiplier_den')::numeric, 0),
+                                           1
+                                       )
+                                       FROM jsonb_array_elements(a.terms_json) elem
+                                       WHERE elem->>'term_kind' IN ('multiplier', 'free_allowance', 'tiered_cap')
+                                         AND elem->>'applies_to_dimension' IS NULL
+                                       LIMIT 1
+                                   )
+                                   FROM procurement_agreements a
+                                   WHERE a.provider_id = mt.provider_id
+                                     AND a.status IN ('active', 'scheduled')
+                                     AND a.parse_status = 'deterministic'
+                                     AND a.currency = mt.currency
+                                     AND a.effective_from <= clock_timestamp()
+                                     AND (a.effective_until IS NULL OR a.effective_until > clock_timestamp())
+                                     AND (cardinality(a.model_aliases) = 0 OR mt.alias = ANY(a.model_aliases))
+                                     AND (
+                                         (a.scope_kind = 'credential' AND a.vendor_id = mt.vendor_id
+                                             AND (a.vendor_revision IS NULL OR a.vendor_revision = mt.vendor_revision))
+                                         OR (a.scope_kind = 'account' AND mt.account_scope_key IS NOT NULL
+                                             AND a.account_scope_key IS NOT NULL
+                                             AND a.account_scope_key = mt.account_scope_key)
+                                         OR (a.scope_kind = 'model' AND mt.alias = ANY(a.model_aliases)
+                                             AND (a.vendor_id IS NULL OR a.vendor_id = mt.vendor_id)
+                                             AND (a.vendor_revision IS NULL OR a.vendor_revision = mt.vendor_revision)
+                                             AND (a.account_scope_key IS NULL OR (mt.account_scope_key IS NOT NULL AND a.account_scope_key = mt.account_scope_key)))
+                                     )
+                                   ORDER BY CASE
+                                       WHEN a.scope_kind = 'credential' AND a.vendor_revision IS NOT NULL THEN 1
+                                       WHEN a.scope_kind = 'credential' THEN 2
+                                       WHEN a.scope_kind = 'account' THEN 3
+                                       ELSE 4
+                                   END ASC,
+                                   a.effective_from DESC,
+                                   a.revision DESC
+                                   LIMIT 1
+                               ), 1)
+                           )
+                       END AS effective_cost_score
+                FROM matched mt
+            )
+            SELECT alias
+            FROM scored
+            ORDER BY offer_ready DESC,
+                     effective_cost_score ASC NULLS LAST,
+                     (alias = $1) DESC,
+                     alias ASC
+            LIMIT 32",
+        )
+        .bind(canonical_or_alias)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 
     /// Read the bounded pool's eligible mappings in one database statement.
@@ -1786,6 +2332,7 @@ impl Store {
                 && !selection.all_disabled
                 && !selection.all_excluded
                 && !selection.all_cooling_down
+                && selection.all_unhealthy.is_none()
             {
                 routes.push(selection.route);
             }
@@ -1934,7 +2481,7 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         let cooling_down: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until>transaction_timestamp()",
+            "SELECT v.id FROM vendors v WHERE niu_vendor_cooldown_isolated(v.id)",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -1944,21 +2491,66 @@ impl Store {
                 .await?;
         let mut unhealthy_models = std::collections::BTreeMap::new();
         if has_model_health.is_some() {
-            let health_rows: Vec<(Uuid, String, String, Option<i32>, String)> = sqlx::query_as(
-                "SELECT vendor_id, model_alias, status, http_status, \
-                        to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-                 FROM vendor_model_health \
-                 WHERE unhealthy_until > transaction_timestamp()",
+            type HealthRow = (
+                Uuid,
+                String,
+                String,
+                Option<i32>,
+                Option<String>,
+                bool,
+                bool,
+                Option<i32>,
+                Option<String>,
+                Option<i32>,
+                String,
+                Option<String>,
+            );
+            let health_rows: Vec<HealthRow> = sqlx::query_as(
+                "SELECT mh.vendor_id,
+                        mh.model_alias,
+                        mh.status,
+                        mh.http_status,
+                        CASE WHEN mh.unhealthy_until IS NOT NULL THEN to_char(mh.unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
+                        COALESCE(mh.unhealthy_until > transaction_timestamp(), FALSE),
+                        NOT COALESCE(mh.unhealthy_until > transaction_timestamp(), FALSE),
+                        CASE WHEN mh.unhealthy_until > transaction_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh.unhealthy_until - transaction_timestamp())))::int) ELSE NULL END,
+                        CASE WHEN mh.retry_after_until IS NOT NULL THEN to_char(mh.retry_after_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
+                        CASE WHEN mh.retry_after_until > transaction_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh.retry_after_until - transaction_timestamp())))::int) ELSE NULL END,
+                        mh.auto_recheck_state,
+                        mh.auto_recheck_blocked_reason
+                 FROM vendor_model_health mh
+                 WHERE niu_vendor_model_health_isolated(mh.vendor_id, mh.model_alias)",
             )
             .fetch_all(&mut *tx)
             .await?;
-            for (vendor_id, model_alias, status, http_status, unhealthy_until) in health_rows {
+            for (
+                vendor_id,
+                model_alias,
+                status,
+                http_status,
+                unhealthy_until,
+                cooling_down,
+                awaiting_verification,
+                retry_after_seconds,
+                retry_after_until,
+                retry_after_remaining_seconds,
+                auto_recheck_state,
+                auto_recheck_blocked_reason,
+            ) in health_rows
+            {
                 unhealthy_models.insert(
                     (vendor_id, model_alias),
                     crate::ModelHealthExclusion {
                         status,
                         http_status,
                         unhealthy_until,
+                        cooling_down,
+                        awaiting_verification,
+                        retry_after_seconds,
+                        retry_after_until,
+                        retry_after_remaining_seconds,
+                        auto_recheck_state,
+                        auto_recheck_blocked_reason,
                     },
                 );
             }
@@ -2085,6 +2677,9 @@ impl Store {
         )
         .await?;
 
+        Self::ensure_key_identity(transaction, vendor.id, None)
+            .await?
+            .ok_or(StoreError::Conflict)?;
         let insert_model = format!(
             "INSERT INTO vendor_models(alias,vendor_id,upstream_model,public_catalog,enabled,capabilities,pricing) \
              VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING {MODEL_COLUMNS}"
@@ -2222,6 +2817,111 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
+// An explicit rename belongs to this mapping and upstream. Clearing the name
+// releases it to catalog sync. All other catalog fields continue to refresh.
+fn apply_catalog_name(
+    previous: &VendorModelView,
+    input: &mut VendorModelInput,
+) -> Result<bool, StoreError> {
+    if previous.upstream_model != input.upstream_model {
+        return Ok(false);
+    }
+    let old = &previous.capabilities;
+    let changed = old["catalog"]["name"] != input.capabilities["catalog"]["name"];
+    if (changed || old["catalog"]["name_pinned"] == true)
+        && let Some(name) = input.capabilities["catalog"]["name"].as_str()
+        && !name.is_empty()
+    {
+        input.capabilities["catalog"]["name_pinned"] = Value::Bool(true);
+        validate_model(input)?;
+    }
+    if !changed
+        || previous.enabled != input.enabled
+        || previous.public_catalog != input.public_catalog
+        || previous.pricing != input.pricing
+    {
+        return Ok(false);
+    }
+    fn without_name(mut caps: Value) -> Value {
+        if let Some(fields) = caps.as_object_mut()
+            && let Some(catalog) = fields.get_mut("catalog").and_then(Value::as_object_mut)
+        {
+            catalog.remove("name");
+            catalog.remove("name_pinned");
+            if catalog.is_empty() {
+                fields.remove("catalog");
+            }
+        }
+        caps
+    }
+    Ok(without_name(old.clone()) == without_name(input.capabilities.clone()))
+}
+
+async fn occupied_import_aliases(
+    tx: &mut Transaction<'_, Postgres>,
+    candidates: &[String],
+) -> Result<HashSet<String>, StoreError> {
+    let aliases: Vec<String> = sqlx::query_scalar(
+        "SELECT alias FROM vendor_models WHERE alias = ANY($1)
+        UNION ALL SELECT alias FROM model_route_pools WHERE alias = ANY($1)",
+    )
+    .bind(candidates)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(aliases.into_iter().collect())
+}
+
+fn short_import_alias_hash(value: &str) -> String {
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn imported_alias_with_suffix(base: &str, suffix: usize, upstream: &str) -> String {
+    let numeric = format!("-{suffix}");
+    if base.len() + numeric.len() <= MAX_MODEL_ALIAS_CHARS
+        && base.chars().count() + numeric.len() <= MAX_MODEL_ALIAS_CHARS
+    {
+        return format!("{base}{numeric}");
+    }
+    let tail = format!("{numeric}-{}", short_import_alias_hash(upstream));
+    let max_head_chars = MAX_MODEL_ALIAS_CHARS.saturating_sub(tail.len());
+    let mut head = String::new();
+    for ch in base.chars() {
+        if head.chars().count() + 1 > max_head_chars || head.len() + ch.len_utf8() > max_head_chars
+        {
+            break;
+        }
+        head.push(ch);
+    }
+    while head.ends_with(['-', '.', '_']) {
+        head.pop();
+    }
+    if head.is_empty() {
+        head.push_str("model");
+    }
+    format!("{head}{tail}")
+}
+
+fn resolve_available_import_alias(
+    preferred: &str,
+    upstream: &str,
+    taken: &HashSet<String>,
+) -> String {
+    if !taken.contains(preferred) {
+        return preferred.to_owned();
+    }
+    for suffix in 2usize.. {
+        let candidate = imported_alias_with_suffix(preferred, suffix, upstream);
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded suffix range always finds a free alias")
+}
+
 fn validate_model(input: &VendorModelInput) -> Result<(), StoreError> {
     validate_text(&input.alias, 200)?;
     validate_text(&input.upstream_model, 200)?;
@@ -2244,6 +2944,47 @@ fn validate_model(input: &VendorModelInput) -> Result<(), StoreError> {
         }
     }
     Ok(())
+}
+
+const NATIVE_TEXT_PROTOCOL_CAPABILITY_KEYS: &[&str] = &[
+    "supports_responses",
+    "supports_messages",
+    "supports_messages_streaming",
+    "supports_messages_tools",
+    "supports_messages_streaming_tools",
+];
+
+fn only_gemini_output_flags_changed(old: &Value, new: &Value) -> bool {
+    if old["supports_generate_content"] != true || old == new {
+        return false;
+    }
+    let strip = |caps: &Value| {
+        let mut fields = caps.as_object()?.clone();
+        for key in [
+            "supports_tool_calls",
+            "supports_streaming_tool_calls",
+            "supports_structured_output",
+        ] {
+            if fields.remove(key).is_some_and(|v| !v.is_boolean()) {
+                return None;
+            }
+        }
+        Some(fields)
+    };
+    matches!((strip(old), strip(new)), (Some(a),Some(b)) if a==b)
+}
+
+fn only_native_text_protocol_capabilities_changed(old: &Value, new: &Value) -> bool {
+    let (Some(old_obj), Some(new_obj)) = (old.as_object(), new.as_object()) else {
+        return false;
+    };
+    let strip = |obj: &serde_json::Map<String, Value>| {
+        obj.iter()
+            .filter(|(key, _)| !NATIVE_TEXT_PROTOCOL_CAPABILITY_KEYS.contains(&key.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<serde_json::Map<String, Value>>()
+    };
+    strip(old_obj) == strip(new_obj)
 }
 
 fn validate_text(value: &str, max_chars: usize) -> Result<(), StoreError> {
@@ -2358,43 +3099,54 @@ impl Store {
             return Err(StoreError::Conflict);
         }
 
+        // A running job checks each model revision after upstream I/O. Descriptive
+        // refreshes can wait until the next pass instead of invalidating those checks.
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM vendor_onboarding_jobs WHERE vendor_id=$1 AND status IN ('queued','running'))")
+            .bind(vendor_id).fetch_one(&mut *tx).await? {
+            return Ok(0);
+        }
+
         // Preserve active commercial offers when refreshing descriptive-only
         // `capabilities->'catalog'` metadata (migration 0464 trigger guard).
         sqlx::query("SELECT set_config('niu.capability_backfill', 'catalog_refresh', true)")
             .execute(&mut *tx)
             .await?;
 
-        let updated = if entries.is_empty() {
-            0
-        } else if !has_duplicates {
-            let mut upstreams = Vec::with_capacity(entries.len());
-            let mut metadatas = Vec::with_capacity(entries.len());
-            for (upstream, metadata) in entries {
-                upstreams.push(upstream);
-                metadatas.push(metadata);
-            }
-            sqlx::query(
-                "UPDATE vendor_models m \
-                 SET capabilities=jsonb_set(m.capabilities, '{catalog}', u.metadata), \
-                     revision=m.revision+1 \
-                 FROM UNNEST($2::text[], $3::jsonb[]) AS u(upstream, metadata) \
-                 WHERE m.vendor_id=$1 AND m.upstream_model=u.upstream \
-                   AND m.capabilities->'catalog' IS DISTINCT FROM u.metadata",
+        // Apply the override per alias. Two aliases for one upstream may have
+        // different operator names. Compare the merged result for idempotence.
+        let batch_size = if has_duplicates {
+            1
+        } else {
+            entries.len().max(1)
+        };
+        let mut updated = 0;
+        for batch in entries.chunks(batch_size) {
+            let (upstreams, metadatas): (Vec<_>, Vec<_>) =
+                batch.iter().map(|(id, data)| (id, data)).unzip();
+            updated += sqlx::query(
+                "WITH incoming AS (
+                    SELECT vm.alias, CASE WHEN vm.capabilities->'catalog'->'name_pinned' = 'true'::jsonb
+                        THEN u.metadata || jsonb_build_object('name',vm.capabilities->'catalog'->'name','name_pinned',true)
+                        ELSE u.metadata - 'name_pinned' END AS metadata
+                    FROM vendor_models vm
+                    JOIN UNNEST($2::text[], $3::jsonb[]) AS u(upstream, metadata)
+                      ON vm.upstream_model=u.upstream
+                    WHERE vm.vendor_id=$1
+                )
+                UPDATE vendor_models m
+                SET capabilities=jsonb_set(m.capabilities, '{catalog}', i.metadata),
+                    revision=m.revision+1
+                FROM incoming i
+                WHERE m.vendor_id=$1 AND m.alias=i.alias
+                  AND m.capabilities->'catalog' IS DISTINCT FROM i.metadata",
             )
             .bind(vendor_id)
             .bind(upstreams)
             .bind(metadatas)
             .execute(&mut *tx)
             .await?
-            .rows_affected()
-        } else {
-            let mut count = 0;
-            for (upstream, metadata) in entries {
-                count += sqlx::query("UPDATE vendor_models SET capabilities=jsonb_set(capabilities, '{catalog}', $3), revision=revision+1 WHERE vendor_id=$1 AND upstream_model=$2 AND capabilities->'catalog' IS DISTINCT FROM $3")
-                    .bind(vendor_id).bind(upstream).bind(metadata).execute(&mut *tx).await?.rows_affected();
-            }
-            count
-        };
+            .rows_affected();
+        }
         self.commit_route_write(tx).await?;
         Ok(updated)
     }
@@ -2998,5 +3750,29 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn import_alias_disambiguation_handles_collisions_and_long_ids() {
+        let mut taken = HashSet::from([
+            "openai/gpt-4.1-mini".to_owned(),
+            "openai/gpt-4.1-mini-2".to_owned(),
+        ]);
+        assert_eq!(
+            resolve_available_import_alias("openai/gpt-4o", "gpt-4o", &taken),
+            "openai/gpt-4o"
+        );
+        assert_eq!(
+            resolve_available_import_alias("openai/gpt-4.1-mini", "gpt-4.1-mini", &taken),
+            "openai/gpt-4.1-mini-3"
+        );
+        let long_alias = format!("openai/{}", "a".repeat(193));
+        assert_eq!(long_alias.len(), MAX_MODEL_ALIAS_CHARS);
+        taken.insert(long_alias.clone());
+        let resolved = resolve_available_import_alias(&long_alias, "upstream-long-model", &taken);
+        assert_ne!(resolved, long_alias);
+        assert!(resolved.len() <= MAX_MODEL_ALIAS_CHARS);
+        assert!(resolved.chars().count() <= MAX_MODEL_ALIAS_CHARS);
+        assert!(validate_text(&resolved, MAX_MODEL_ALIAS_CHARS).is_ok());
     }
 }

@@ -1,19 +1,24 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import ProviderConnectDialog from '../../../app/features/providers/components/ProviderConnectDialog';
 import { providerPreset } from '../../../app/features/providers/provider-presets';
-import { request, ProviderRequestError } from '../../../app/features/providers/api';
+import { request } from '../../../app/features/providers/api';
 
 const refreshWorkspace = vi.fn(async () => {});
+const refreshModels = vi.fn(async () => {});
 vi.mock('../../../app/shell/dashboard-context', () => ({
   useDashboardContext: () => ({
     token: 'fixture',
     session: { operating_mode: 'resale' },
     organization: { id: 'account', name: 'Personal account' },
     refreshWorkspace,
+    refreshModels,
   }),
+}));
+vi.mock('../../../app/shell/platform-currency', () => ({
+  usePlatformCurrency: () => ({ currency: 'USD', failed: false, reload: () => {} }),
 }));
 vi.mock('../../../app/features/providers/api', async original => ({
   ...(await original<typeof import('../../../app/features/providers/api')>()),
@@ -23,20 +28,29 @@ vi.mock('../../../app/features/providers/api', async original => ({
 beforeEach(() => {
   vi.mocked(request).mockReset();
   refreshWorkspace.mockClear();
+  refreshModels.mockClear();
 });
 
-function show(onSaved = vi.fn(), onClose = vi.fn()) {
+function show(
+  presetOverrides: Partial<Parameters<typeof providerPreset>[0]> = {},
+  onSaved = vi.fn(),
+  onClose = vi.fn(),
+) {
   render(
     <MemoryRouter>
       <ProviderConnectDialog
         preset={providerPreset({
-          id: 'deepseek',
-          name: 'DeepSeek',
-          protocol: 'openai',
-          api_base: 'https://api.deepseek.com',
-          website: 'https://platform.deepseek.com/api_keys',
-          price_source: 'https://api-docs.deepseek.com/quick_start/pricing/',
-          price_support: 'official_catalog_unqualified',
+          id: 'google',
+          name: 'Google AI Studio',
+          protocol: 'gemini',
+          api_base: 'https://generativelanguage.googleapis.com/v1beta',
+          website: 'https://aistudio.google.com/apikey',
+          price_source: 'https://aistudio.google.com/docs/pricing.md',
+          price_support: 'official_markdown',
+          adapter_version: '1',
+          capabilities: [],
+          price_currency: 'USD',
+          ...presetOverrides,
         })}
         onSaved={onSaved}
         onClose={onClose}
@@ -46,113 +60,245 @@ function show(onSaved = vi.fn(), onClose = vi.fn()) {
   return { user: userEvent.setup(), onSaved, onClose };
 }
 
-it('prefills official settings and cancelling never creates a connection', async () => {
+function submitButton(dialog: HTMLElement) {
+  const btn = dialog.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+  if (!btn) throw new Error('Submit button not found');
+  return btn;
+}
+
+it('defaults to free catalog discovery and collapses advanced options and verification mode', async () => {
   const { user, onClose } = show();
-  await user.click(screen.getByText('Connection settings'));
-  expect((screen.getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com');
-  await user.type(screen.getByLabelText('Provider API key'), 'draft-secret');
-  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByLabelText('API key')).toBeTruthy();
+  expect(within(dialog).getByText('Free catalog and price lookup. Nothing is charged or published.')).toBeTruthy();
+  expect(submitButton(dialog).textContent).toBe('Connect & check prices');
+
+  const details = dialog.querySelector('details');
+  expect(details).toBeTruthy();
+  expect(details?.open).toBe(false);
+  await user.click(within(dialog).getByText('Advanced options'));
+  expect((within(dialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe(
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
+  await user.type(within(dialog).getByLabelText('API key'), 'draft-secret');
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(onClose).toHaveBeenCalledOnce();
   expect(request).not.toHaveBeenCalled();
 });
 
-it('blocks blind replay after uncertain key creation and clears the secret', async () => {
+it('blocks blind replay after uncertain onboarding submission and clears the secret', async () => {
   vi.mocked(request).mockRejectedValue(new TypeError('Network failure'));
   const { user } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
+  await user.type(screen.getByLabelText('API key'), 'private-key');
+  const dialog = screen.getByRole('dialog');
+  await user.click(submitButton(dialog));
   await screen.findByRole('alert');
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(
-    (within(screen.getByRole('dialog')).getByRole('button', { name: 'Connect and import models' }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
+  expect(screen.queryByLabelText('API key')).toBeNull();
+  expect(submitButton(screen.getByRole('dialog')).disabled).toBe(true);
   expect(request).toHaveBeenCalledOnce();
 });
 
-it('discovers models under the unified workflow and links directly to Provider configuration with autosync', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) =>
-    path.endsWith('/supplier')
-      ? { data: { id: 'resale-provider', slug: 'deepseek' } }
-      : path.endsWith('/integration')
-        ? { data: { effective_type: 'deepseek', revision: 0 } }
-        : path.endsWith('/import')
-          ? { data: { imported: 2, discovered: 2 } }
-          : { data: { id: 'resale-key', revision: 1 } },
-  );
-  const { user } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Configure Provider' });
-  expect(nextLink.getAttribute('href')).toBe('/admin/providers/deepseek?autosync=1');
-  expect(screen.getByRole('status').textContent).toContain('2 models discovered');
-  expect(vi.mocked(request).mock.calls.filter(([, path]) => path.endsWith('/import'))).toHaveLength(1);
-  expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('personal_organization_id');
-  expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('access_scope');
-});
-
-it('keeps a saved connection recoverable when discovery has no catalog without saving the secret twice', async () => {
-  let imports = 0;
-  vi.mocked(request).mockImplementation(async (_token, path) => {
-    if (path === '/api/v1/admin/providers/connections') return { data: { id: 'saved-resale-key', revision: 1 } };
-    if (path.endsWith('/supplier')) return { data: { id: 'resale-provider' } };
-    if (path.endsWith('/integration')) return { data: { effective_type: 'deepseek', revision: 0 } };
-    if (path.endsWith('/import')) {
-      imports += 1;
-      throw new ProviderRequestError('Catalog unavailable.', 502);
-    }
-    throw new Error('Unexpected request');
+it('explicit Verify & publish at cost authorizes verification ($0.002 cap) and retail publication at cost', async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    data: {
+      deduplicated: false,
+      vendor: { id: 'vendor-google-1', name: 'Google AI Studio K-01', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: true, revision: 1, has_credential: true },
+      identity: { vendor_id: 'vendor-google-1', provider_id: 'prov-google', short_label: 'K-01', key_alias: null, key_last4: '9876', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: null, retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: null, last_verification_summary: null, active_vendor_revision: 1 },
+      provider_id: 'prov-google',
+      provider_slug: 'google-ai-studio',
+      provider_name: 'Google AI Studio',
+      job: {
+        id: 'job-1',
+        vendor_id: 'vendor-google-1',
+        provider_id: 'prov-google',
+        job_kind: 'connect',
+        expected_vendor_revision: 1,
+        candidate_revision: null,
+        candidate_last4: null,
+        candidate_account_scope_key: null,
+        status: 'succeeded',
+        phase: 'done',
+        claim_generation: 1,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 2_000_000,
+        probe_spent_nanos: 10_500,
+        probe_payer: 'platform',
+        auto_publish_standard_price: true,
+        retail_publication_consent: true,
+        auto_publish_retail_margin_bps: 0,
+        retail_publication_policy: { mode: 'pass_through_at_cost', consent_recorded: true },
+        discovered_count: 5,
+        priced_count: 3,
+        verified_count: 2,
+        ready_count: 2,
+        missing_pricing_count: 2,
+        error_code: null,
+        error_category: null,
+        error_message: null,
+        coverage_diff: {},
+        attempt_count: 1,
+        next_retry_at: null,
+        created_at: '2026-12-15T10:00:00Z',
+        updated_at: '2026-12-15T10:00:05Z',
+        completed_at: '2026-12-15T10:00:05Z',
+      },
+    },
   });
   const { user, onSaved } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Catalog unavailable.');
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Retry model import' })).toBeTruthy();
+  const dialog = screen.getByRole('dialog');
+  const details = dialog.querySelector('details')!;
+  await user.type(screen.getByLabelText('API key'), 'AIzaSyTestKey9876');
+  await user.click(screen.getByText('Advanced options'));
+  await user.click(within(details).getByRole('button', { name: 'Connect & check prices' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Verify & publish at cost' }));
+  await user.click(submitButton(dialog));
+
+  const nextLink = await screen.findByRole('link', { name: 'View models & costs' });
+  expect(nextLink.getAttribute('href')).toBe('/admin/providers/google-ai-studio/models?scope=1&key=K-01');
+  expect(screen.getByText('K-01')).toBeTruthy();
+  expect(screen.getByText('••••9876')).toBeTruthy();
+  expect(screen.getByText('Found 5 · priced 3 · verified 2 · ready 2')).toBeTruthy();
   expect(onSaved).toHaveBeenCalledOnce();
-  await user.click(screen.getByRole('button', { name: 'Retry model import' }));
-  await waitFor(() => expect(imports).toBe(2));
-  const creates = vi
-    .mocked(request)
-    .mock.calls.filter(([, path, method]) => path === '/api/v1/admin/providers/connections' && method === 'POST');
-  expect(creates).toHaveLength(1);
-  expect(creates[0][3]).toMatchObject({ api_key: 'resale-private-key' });
-  expect(creates[0][3]).not.toHaveProperty('personal_organization_id');
-  expect(creates[0][3]).not.toHaveProperty('access_scope');
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/onboard',
+    'POST',
+    expect.objectContaining({
+      preset_id: 'google',
+      api_key: 'AIzaSyTestKey9876',
+      probe_budget_authorized: true,
+      probe_budget_cap_nanos: 2_000_000,
+      auto_publish_standard_price: true,
+      retail_publication_consent: true,
+    }),
+  );
 });
 
-it('guides official manual-pricing providers to review and publish prices instead of claiming auto-enable', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) =>
-    path.endsWith('/supplier')
-      ? { data: { id: 'anthropic-provider', slug: 'anthropic' } }
-      : path.endsWith('/integration')
-        ? { data: { effective_type: 'anthropic', revision: 0 } }
-        : path.endsWith('/import')
-          ? { data: { imported: 5, discovered: 5 } }
-          : { data: { id: 'anthropic-key', revision: 1 } },
+it('supports independent Connect & verify mode and preset verification caps', async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    data: {
+      deduplicated: false,
+      vendor: { id: 'vendor-google-2', name: 'Google AI Studio K-02', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: true, revision: 1, has_credential: true },
+      identity: { vendor_id: 'vendor-google-2', provider_id: 'prov-google', short_label: 'K-02', key_alias: null, key_last4: '5555', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: null, retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: null, last_verification_summary: null, active_vendor_revision: 1 },
+      provider_id: 'prov-google',
+      provider_slug: 'google-ai-studio',
+      provider_name: 'Google AI Studio',
+      job: {
+        id: 'job-2',
+        vendor_id: 'vendor-google-2',
+        provider_id: 'prov-google',
+        job_kind: 'connect',
+        expected_vendor_revision: 1,
+        candidate_revision: null,
+        candidate_last4: null,
+        candidate_account_scope_key: null,
+        status: 'succeeded',
+        phase: 'done',
+        claim_generation: 1,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 10_000_000,
+        probe_spent_nanos: 5_000,
+        probe_payer: 'platform',
+        auto_publish_standard_price: false,
+        retail_publication_consent: false,
+        auto_publish_retail_margin_bps: 0,
+        retail_publication_policy: { mode: 'manual_pending', consent_recorded: false },
+        discovered_count: 3,
+        priced_count: 2,
+        verified_count: 2,
+        ready_count: 0,
+        missing_pricing_count: 1,
+        error_code: null,
+        error_category: null,
+        error_message: null,
+        coverage_diff: {},
+        attempt_count: 1,
+        next_retry_at: null,
+        created_at: '2026-12-15T10:00:00Z',
+        updated_at: '2026-12-15T10:00:05Z',
+        completed_at: '2026-12-15T10:00:05Z',
+      },
+    },
+  });
+  const { user } = show();
+  const dialog = screen.getByRole('dialog');
+  const details = dialog.querySelector('details')!;
+  await user.type(screen.getByLabelText('API key'), 'AIzaSyVerifyOnly5555');
+  await user.click(screen.getByText('Advanced options'));
+  await user.click(within(details).getByRole('button', { name: 'Connect & check prices' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Connect & verify' }));
+  await user.click(document.getElementById('preset-probe-cap')!);
+  await user.click(await screen.findByRole('menuitem', { name: 'USD 0.01' }));
+  await user.click(submitButton(dialog));
+
+  await screen.findByText('K-02');
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/onboard',
+    'POST',
+    expect.objectContaining({
+      probe_budget_authorized: true,
+      probe_budget_cap_nanos: 10_000_000,
+      auto_publish_standard_price: false,
+      retail_publication_consent: false,
+    }),
   );
-  render(
-    <MemoryRouter>
-      <ProviderConnectDialog
-        preset={providerPreset({
-          id: 'anthropic',
-          name: 'Anthropic',
-          protocol: 'anthropic',
-          api_base: 'https://api.anthropic.com/v1',
-          website: 'https://console.anthropic.com/settings/keys',
-          price_source: 'https://docs.anthropic.com/en/docs/about-claude/pricing',
-          price_support: 'official_catalog_unqualified',
-        })}
-        onSaved={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </MemoryRouter>,
+});
+
+it('supports discovery-only mode without spend authorization and handles deduplicated paused keys honestly', async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    data: {
+      deduplicated: true,
+      vendor: { id: 'vendor-paused', name: 'Google AI Studio K-01', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: false, revision: 2, has_credential: true },
+      identity: { vendor_id: 'vendor-paused', provider_id: 'prov-google', short_label: 'K-01', key_alias: null, key_last4: '4321', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: '2026-12-15T10:05:00Z', retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: null, last_verification_summary: null, active_vendor_revision: 2 },
+      provider_id: 'prov-google',
+      provider_slug: 'google-ai-studio',
+      provider_name: 'Google AI Studio',
+      job: null,
+    },
+  });
+  const { user } = show();
+  await user.type(screen.getByLabelText('API key'), 'AIzaSyPaused4321');
+  await user.click(submitButton(screen.getByRole('dialog')));
+
+  await screen.findByText('Paused');
+  expect(screen.getByText('Existing key stays paused.')).toBeTruthy();
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/onboard',
+    'POST',
+    expect.objectContaining({
+      probe_budget_authorized: false,
+      probe_budget_cap_nanos: 0,
+      auto_publish_standard_price: false,
+      retail_publication_consent: false,
+    }),
   );
-  const user = userEvent.setup();
-  expect(screen.getByText(/do not publish machine-readable prices/i)).toBeTruthy();
-  await user.type(screen.getByLabelText('Provider API key'), 'sk-ant-synthetic');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Review & publish prices' });
-  expect(nextLink.getAttribute('href')).toBe('/admin/providers/anthropic?openPricing=1');
-  expect(screen.getByRole('status').textContent).toContain('Review and publish model prices');
+});
+
+it('shows an inline Token Plan hint when pasting an sk-sp- key on the pay-as-you-go Qwen preset and clears it on the Token Plan endpoint', async () => {
+  const { user } = show({
+    id: 'qwen',
+    name: 'Qwen (Qianwen AI)',
+    protocol: 'openai',
+    api_base: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    website: 'https://platform.qianwenai.com/api-key',
+    price_source: 'https://www.qianwenai.com/pricing',
+    price_support: 'official_catalog_unqualified',
+    price_currency: null,
+  });
+  const keyInput = screen.getByLabelText('API key');
+  await user.type(keyInput, 'sk-ws-standard-key');
+  expect(screen.queryByText(/Qwen Token Plan key/i)).toBeNull();
+
+  await user.clear(keyInput);
+  await user.type(keyInput, 'sk-sp-plan-key');
+  expect(screen.getByText(/Qwen Token Plan key/i)).toBeTruthy();
+  expect(screen.getByText('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1')).toBeTruthy();
+
+  await user.click(screen.getByText('Advanced options'));
+  const baseInput = screen.getByLabelText('API base URL');
+  await user.clear(baseInput);
+  await user.type(baseInput, 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1');
+  expect(screen.queryByText(/Qwen Token Plan key/i)).toBeNull();
 });

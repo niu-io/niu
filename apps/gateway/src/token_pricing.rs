@@ -5,6 +5,8 @@ use uuid::Uuid;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenRateInput {
+    #[serde(default, deserialize_with = "minimum_field")]
+    pub purchase_request_fee_nanos: Option<String>,
     #[serde(default, deserialize_with = "context_tiers_field")]
     pub context_tiers: Option<Vec<niu_storage::ContextPriceTier>>,
     pub model_alias: String,

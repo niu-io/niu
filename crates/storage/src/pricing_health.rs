@@ -64,8 +64,41 @@ fn build_pricing_health(schedule: &Value, currency: &str, matching: &[&Value]) -
     if checks.is_empty() {
         checks.push(json!({"status":"comparison_unavailable","message":"No active Provider supply route is available for comparison.","dimensions":[]}));
     }
+    // Preserve enabled sources awaiting official pricing or procurement agreements
+    // so operators comparing costs NEVER lose visibility into pending keys (never fabricated as $0).
+    let pending_sources: Vec<Value> = matching
+        .iter()
+        .filter(|c| {
+            c["configured"] == true
+                && c["supply_ready"] != true
+                && (c["vendor_enabled"] == true || c["pricing_status"].is_string())
+                && c["schedule"].is_null()
+        })
+        .map(|c| {
+            let wait_status = match c["pricing_status"].as_str() {
+                Some("awaiting_official_reference") | Some("missing_official") => {
+                    "awaiting_official_reference"
+                }
+                _ => "missing_agreement",
+            };
+            json!({
+                "route": c["route"],
+                "vendor_id": c["vendor_id"],
+                "provider": c["provider"],
+                "provider_id": c["provider_id"],
+                "key_short_label": c["key_short_label"],
+                "key_last4": c["key_last4"],
+                "same_last4_disambiguator": c["same_last4_disambiguator"],
+                "account_scope_key": c["account_scope_key"],
+                "pricing_wait_status": wait_status,
+                "pricing_observed_at": c["pricing_observed_at"],
+                "next_check_at": c["next_check_at"],
+            })
+        })
+        .collect();
     json!({
         "checks": checks,
+        "pending_sources": pending_sources,
         "advisory": true,
         "supply_status": supply_status,
         "active_supply_routes": active_supply_routes,
@@ -94,7 +127,18 @@ fn at(schedule: &Value, input: i64) -> &Value {
         .unwrap_or(schedule)
 }
 fn compare(sell: &Value, currency: &str, cost: &Value) -> Value {
-    let mut result = json!({"route":cost["route"],"provider":cost["provider"],"status":"comparison_unavailable","dimensions":[]});
+    let mut result = json!({
+        "route": cost["route"],
+        "vendor_id": cost["vendor_id"],
+        "provider": cost["provider"],
+        "key_short_label": cost["key_short_label"],
+        "key_last4": cost["key_last4"],
+        "same_last4_disambiguator": cost["same_last4_disambiguator"],
+        "account_scope_key": cost["account_scope_key"],
+        "pricing_observed_at": cost["pricing_observed_at"],
+        "status": "comparison_unavailable",
+        "dimensions": []
+    });
     if cost["configured"] != true {
         result["message"] =
             json!("No managed Provider price is available for this route comparison.");

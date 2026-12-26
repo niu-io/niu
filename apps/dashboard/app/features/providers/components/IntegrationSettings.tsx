@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { cachedGet, gatewayIntegrationTypes, integrationLabels, isBuiltinBrandIntegration, peekCachedGet, ProviderRequestError, request, type ProviderIntegration, type ProviderIntegrationType } from '../api';
+import { cachedGet, gatewayIntegrationTypes, integrationLabels, isBuiltinBrandIntegration, peekCachedGet, ProviderRequestError, request, resolveBuiltinBrandSlug, type ProviderIntegration, type ProviderIntegrationType } from '../api';
 
 /** Niu's revision-checked Provider default and connection inheritance workflow. */
 export default function IntegrationSettings({ token, resource, id, providerSlug, compact = false, onSaved }: {
@@ -60,13 +60,13 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
     return () => { controller.abort(); pending.current?.abort(); pending.current = null; };
   }, [token, path, reload]);
 
-  const normalizedSlug = providerSlug === 'google-ai-studio' ? 'google' : providerSlug?.trim().toLowerCase() ?? '';
+  const normalizedSlug = providerSlug?.trim().toLowerCase() ?? '';
+  const resolvedBrand = resolveBuiltinBrandSlug(normalizedSlug);
   const lockedBrand = !connection
-    ? isBuiltinBrandIntegration(normalizedSlug)
-      ? normalizedSlug
-      : !normalizedSlug && current?.source === 'provider' && isBuiltinBrandIntegration(current.effective_type)
+    ? resolvedBrand ??
+      (!normalizedSlug && current?.source === 'provider' && isBuiltinBrandIntegration(current.effective_type)
         ? current.effective_type
-        : null
+        : null)
     : null;
   const brandMismatch = Boolean(
     lockedBrand && current && current.source === 'provider' && current.effective_type !== lockedBrand,
@@ -86,10 +86,11 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
-        setNeedsReload(true);
-        setError(reason instanceof ProviderRequestError && reason.status === 409
+        const isConflict = reason instanceof ProviderRequestError && reason.status === 409;
+        setNeedsReload(isConflict);
+        setError(isConflict
           ? 'This integration changed elsewhere. Reload the saved integration before saving again.'
-          : 'The save could not be confirmed. Reload the saved integration before retrying.');
+          : 'Could not save integration. Please try again.');
       }
     } finally { if (!controller.signal.aborted) { pending.current = null; setBusy(false); } }
   }
@@ -125,12 +126,14 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
   );
 
   const guidanceText = current && (
-    <p className="text-sm text-muted-foreground">
+    <p className="text-xs text-muted-foreground">
       {current.effective_type === 'openrouter'
-        ? uiT("Suggested API base: https://openrouter.ai/api/v1. You can edit the endpoint in the API key configuration.")
+        ? uiT("Default base: https://openrouter.ai/api/v1.", "默认地址：https://openrouter.ai/api/v1。")
         : current.effective_type === 'newapi' || current.effective_type === 'litellm'
-          ? uiT("Use your instance’s API base URL, usually ending in /v1. Configure it in the API key settings; no public endpoint is assumed.")
-          : uiT("Configure the API base URL and model mappings manually in the API key settings.")}
+          ? uiT("Use your instance base URL (usually ending in /v1).", "请填写实例接口地址（通常以 /v1 结尾）。")
+          : connection
+            ? null
+            : uiT("Configure endpoint and models in Keys & health.", "请在「密钥与健康」中配置地址和模型。")}
     </p>
   );
 
@@ -210,7 +213,7 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
         )}
       </div>
     ) : (
-      <div className="space-y-4 rounded-[var(--radius-panel)] bg-card p-5">
+      <div className="space-y-4 border-t border-border/60 pt-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <h3 id={`${controlId}-heading`} className="font-medium">{uiT("Default integration")}</h3>

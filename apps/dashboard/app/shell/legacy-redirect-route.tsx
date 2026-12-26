@@ -121,7 +121,7 @@ export function resolveLegacyRedirectTarget(
     parts[2] === 'consumption'
   ) {
     const target = params.provider ?? params.supplier ?? decodeURIComponent(parts[1]);
-    return `/providers/${encodeURIComponent(target)}/usage${suffix}`;
+    return `/admin/providers/${encodeURIComponent(target)}/usage${suffix}`;
   }
 
   if (parts[0] === 'supplier-accounts' && parts.length >= 2) {
@@ -129,7 +129,7 @@ export function resolveLegacyRedirectTarget(
     const sec = params.section ?? (parts[2] ? decodeURIComponent(parts[2]) : '');
     const mapped = sec ? providerSectionPath(sec) : '';
     const secSuffix = mapped ? `/${mapped}` : '';
-    return `/providers/${encodeURIComponent(target)}${secSuffix}${suffix}`;
+    return `/admin/providers/${encodeURIComponent(target)}${secSuffix}${suffix}`;
   }
 
   if ((parts[0] === 'providers' || parts[0] === 'suppliers') && parts.length >= 2) {

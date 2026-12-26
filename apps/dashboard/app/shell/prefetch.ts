@@ -66,6 +66,7 @@ export const routeImporters = {
   adminOverview: memoImport('adminOverview', () => import('@/features/admin-overview/page')),
   commercialPosition: memoImport('commercialPosition', () => import('@/features/commercial-position/page')),
   platformSettings: memoImport('platformSettings', () => import('@/features/platform-settings/page')),
+  adminFilters: memoImport('adminFilters', () => import('@/features/filters/page')),
   customers: memoImport('customers', () => import('@/features/customers/page')),
   customerDetail: memoImport('customerDetail', () => import('@/features/customers/detail-page')),
   retailPricing: memoImport('retailPricing', () => import('@/features/retail-pricing/page')),
@@ -155,8 +156,10 @@ export function preloadRouteChunk(pathname: string): void {
     else if (sub === 'payments' || sub === 'payment-gateways') void routeImporters.payments();
     else if (sub === 'branding') void routeImporters.branding();
     else if (sub === 'audit' || sub === 'audit-logs') void routeImporters.auditLogs();
+    else if (sub === 'requests') void routeImporters.globalActivity();
     else if (sub === 'incidents') void routeImporters.incidents();
     else if (sub === 'settings') void routeImporters.platformSettings();
+    else if (sub === 'filters') void routeImporters.adminFilters();
     return;
   }
   if (parts[0] === 'workspaces') {

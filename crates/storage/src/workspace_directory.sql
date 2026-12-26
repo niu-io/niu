@@ -15,7 +15,9 @@ SELECT p.id,p.name,p.route_slug,p.route_slug AS slug,
            AND r.created_at<date_trunc('day',now(), 'UTC')+interval '1 day'
          GROUP BY 1
      ) daily ON daily.bucket_day=d.day) AS requests_by_day,
-    EXISTS(SELECT 1 FROM default_workspace d WHERE d.organization_id=p.organization_id AND d.project_id=p.id AND d.singleton) AS is_default
+    EXISTS(SELECT 1 FROM default_workspace d WHERE d.organization_id=p.organization_id AND d.project_id=p.id AND d.singleton) AS is_default,
+    to_jsonb(p.deactivated_at) #>> '{}' AS deactivated_at,
+    p.deactivated_reason AS deactivated_reason
 FROM projects p JOIN organizations o ON o.id=p.organization_id
 WHERE ($1::uuid IS NULL OR o.id=$1) AND ($2::uuid IS NULL OR p.id=$2)
   AND ($3::text IS NULL OR (o.created_at,o.id,p.created_at,p.id)>($3::timestamptz,$4::uuid,$5::timestamptz,$6::uuid))

@@ -2,7 +2,14 @@ import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { IconKey, IconLoader2, IconSparkles } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { workspaceKeyPath, type ProjectKey } from '@/features/keys/api';
 import { submitKeyMutation } from '@/features/keys/mutation-recovery';
 import type { SessionChatKey } from '@/shell/dashboard-context';
@@ -22,6 +29,7 @@ export async function provisionQuickPlaygroundKey({
   token,
   organizationId,
   workspaceId,
+  trialModels,
   rememberChatKey,
   reloadWorkspaces,
   signal,
@@ -29,10 +37,15 @@ export async function provisionQuickPlaygroundKey({
   token: string;
   organizationId: string;
   workspaceId: string;
+  trialModels?: string[];
   rememberChatKey?: (key: SessionChatKey) => void;
   reloadWorkspaces?: () => void;
   signal?: AbortSignal;
 }): Promise<ProvisionedPlaygroundKey> {
+  if (trialModels && (!trialModels.length || trialModels.some((m) => !m.trim() || m === '*'))) {
+    throw new Error('Select a model before creating a trial key.');
+  }
+  const ttl = trialModels ? 3600 : QUICK_PLAYGROUND_KEY_TTL_SECONDS;
   const collectionPath = workspaceKeyPath(workspaceId);
   const outcome = await submitKeyMutation(
     token,
@@ -44,7 +57,8 @@ export async function provisionQuickPlaygroundKey({
       label: QUICK_PLAYGROUND_KEY_NAME,
       body: {
         name: QUICK_PLAYGROUND_KEY_NAME,
-        ttl_seconds: QUICK_PLAYGROUND_KEY_TTL_SECONDS,
+        ttl_seconds: ttl,
+        ...(trialModels ? { allowed_models: trialModels } : {}),
       },
     },
     signal,
@@ -58,9 +72,11 @@ export async function provisionQuickPlaygroundKey({
           id: outcome.issued.id,
           slug: outcome.issued.key?.slug,
           name: outcome.issued.key?.name ?? QUICK_PLAYGROUND_KEY_NAME,
-          allowed_models: outcome.issued.allowed_models ?? outcome.issued.key?.allowed_models ?? ['*'],
+          allowed_models: outcome.issued.allowed_models ??
+            outcome.issued.key?.allowed_models ??
+            trialModels ?? ['*'],
           invocation_allowed: outcome.issued.key?.invocation_allowed ?? true,
-          expires_at_ms: outcome.issued.key?.expires_at_ms ?? Date.now() + QUICK_PLAYGROUND_KEY_TTL_SECONDS * 1000,
+          expires_at_ms: outcome.issued.key?.expires_at_ms ?? Date.now() + ttl * 1000,
           revoked: false,
           expired: false,
           token: outcome.issued.token,
@@ -87,6 +103,8 @@ export function QuickKeyDialog({
   open,
   onOpenChange,
   mode,
+  trialModels,
+  workspaceName,
   canWrite,
   workspaceRoot,
   returnTo,
@@ -98,6 +116,8 @@ export function QuickKeyDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  trialModels?: string[];
+  workspaceName?: string;
   mode: 'create' | 'try' | 'setup';
   canWrite: boolean;
   workspaceRoot: string;
@@ -118,10 +138,15 @@ export function QuickKeyDialog({
         : uiT('Auto-create & open Generations', '自动创建并开始生成');
 
   return (
-    <Dialog open={open} onOpenChange={next => { if (!busy) onOpenChange(next); }}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!busy) onOpenChange(next);
+      }}
+    >
       <DialogContent
         className="sm:max-w-md"
-        onCloseAutoFocus={event => {
+        onCloseAutoFocus={(event) => {
           if (triggerRef?.current?.isConnected) {
             event.preventDefault();
             triggerRef.current.focus();
@@ -138,15 +163,24 @@ export function QuickKeyDialog({
             </span>
           </DialogTitle>
           <DialogDescription>
-            {canWrite
-              ? uiT(
-                  'The “Playground” key can use all workspace models for 90 days. You can revoke it anytime.',
-                  '「Playground」密钥可使用此工作空间的全部模型，90 天有效，可随时撤销。',
-                )
-              : uiT(
-                  'Ask a workspace administrator to create a key.',
-                  '请联系工作空间管理员创建密钥。',
+            {canWrite && trialModels ? (
+              <span className="block break-words">
+                {uiT(
+                  'Only these models for one hour. Usage is charged to the workspace. Revoke at any time.',
+                  '仅限下列模型，有效期 1 小时，可随时撤销。费用计入所选工作空间。',
                 )}
+                <span className="mt-2 block break-all font-medium">
+                  {workspaceName} · {trialModels.join(' / ')}
+                </span>
+              </span>
+            ) : canWrite ? (
+              uiT(
+                'The “Playground” key can use all workspace models for 90 days. You can revoke it anytime.',
+                '「Playground」密钥可使用此工作空间的全部模型，90 天有效，可随时撤销。',
+              )
+            ) : (
+              uiT('Ask a workspace administrator to create a key.', '请联系工作空间管理员创建密钥。')
+            )}
           </DialogDescription>
         </DialogHeader>
         {error && (

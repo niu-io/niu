@@ -47,13 +47,43 @@ export default function AuditLogsPage() {
   return <AuditLogs key={token} token={token} />;
 }
 
+type AuditTimezoneMode = 'utc' | 'local';
+const AUDIT_TZ_STORAGE_KEY = 'niu.audit-timezone';
+
+function readAuditTimezone(): AuditTimezoneMode {
+  try {
+    return window.localStorage.getItem(AUDIT_TZ_STORAGE_KEY) === 'utc' ? 'utc' : 'local';
+  } catch {
+    return 'local';
+  }
+}
+
 function AuditLogs({ token }: { token: string }) {
   const { t: uiT } = useUILocale();
+  const [tzMode, setTzMode] = useState<AuditTimezoneMode>(readAuditTimezone);
+  function changeTimezone(next: AuditTimezoneMode) {
+    setTzMode(next);
+    try {
+      window.localStorage.setItem(AUDIT_TZ_STORAGE_KEY, next);
+      window.dispatchEvent(new CustomEvent('niu:audit-tz-changed', { detail: next }));
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+  }
+  function formatAuditTimestamp(value: string) {
+    return new Intl.DateTimeFormat(readUILocale(), {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+      ...(tzMode === 'utc' ? { timeZone: 'UTC' } : {}),
+    }).format(new Date(value));
+  }
   function targetName(event: PlatformAuditEvent) {
     if (event.source !== 'vendor') return event.target_label;
     const [connection, ...model] = event.target_label.split(' / ');
+    // Never expose internal UUIDs in audit display labels.
     const reference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(connection)
-      ? `ID ${connection}` : connection;
+      ? uiT('Saved connection', '已保存连接')
+      : connection;
     return [uiT("Provider connection", "供应商连接"), reference, ...model].join(' · ');
   }
   function eventAction(action: string) {
@@ -96,7 +126,7 @@ function AuditLogs({ token }: { token: string }) {
     ].filter(([, label]) => label.toLowerCase().includes(search.toLowerCase())).map(([key]) => key);
     if (labels.length) params.set('labels', labels.join(','));
   }
-  const path = '/api/v1/admin/audit?' + params;
+  const path = `/api/v1/admin/audit?${params}`;
   const pending = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -131,7 +161,7 @@ function AuditLogs({ token }: { token: string }) {
     const controller = new AbortController(); pending.current?.abort(); pending.current = controller;
     setLoading(true); setError('');
     try {
-      const page: PlatformAuditPage = await request(token, path + '&cursor=' + encodeURIComponent(cursor), 'GET', undefined, controller.signal);
+      const page: PlatformAuditPage = await request(token, `${path}&cursor=${encodeURIComponent(cursor)}`, 'GET', undefined, controller.signal);
       if (controller.signal.aborted) return;
       if (page.next_cursor === cursor) throw new Error('Audit history did not advance.');
       setRows(previous => {
@@ -160,12 +190,28 @@ function AuditLogs({ token }: { token: string }) {
       }
     />
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild><Button variant="outline" aria-label={uiT("Audit category")}>{translateUI(categories[category])}<IconChevronDown size={16} /></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="start"><DropdownMenuRadioGroup value={category} onValueChange={value => setCategory(value as typeof category)}>
-          {Object.entries(categories).map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{uiT(label)}</DropdownMenuRadioItem>)}
-        </DropdownMenuRadioGroup></DropdownMenuContent>
-      </DropdownMenu>
+      <div className="flex flex-wrap items-center gap-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="outline" aria-label={uiT("Audit category")}>{translateUI(categories[category])}<IconChevronDown size={16} /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="start"><DropdownMenuRadioGroup value={category} onValueChange={value => setCategory(value as typeof category)}>
+            {Object.entries(categories).map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{uiT(label)}</DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup></DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" aria-label={uiT("Timestamp timezone", "时间时区")}>
+              {tzMode === 'utc' ? uiT('UTC', 'UTC 时间') : uiT('Local time', '本地时间')}
+              <IconChevronDown size={16} />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuRadioGroup value={tzMode} onValueChange={value => changeTimezone(value === 'local' ? 'local' : 'utc')}>
+              <DropdownMenuRadioItem value="utc">{uiT('UTC', 'UTC 时间')}</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="local">{uiT('Local time', '本地时间')}</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
         <div className="relative w-full sm:w-64">
           <IconSearch size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -190,10 +236,10 @@ function AuditLogs({ token }: { token: string }) {
         searchInput.current?.focus();
       }}>{uiT("Clear filters")}</Button></EmptyContent>}
     </Empty> : <Table>
-      <TableHeader className="max-sm:hidden"><TableRow><TableHead className="w-48">{uiT("Time (UTC)")}</TableHead><TableHead>{uiT("Action")}</TableHead><TableHead className="hidden md:table-cell">{uiT("Actor")}</TableHead><TableHead className="hidden md:table-cell">{uiT("Target")}</TableHead></TableRow></TableHeader>
+      <TableHeader className="max-sm:hidden"><TableRow><TableHead className="w-48">{tzMode === 'utc' ? uiT("Time (UTC)") : uiT("Time (Local)", "时间（本地）")}</TableHead><TableHead>{uiT("Action")}</TableHead><TableHead className="hidden md:table-cell">{uiT("Actor")}</TableHead><TableHead className="hidden md:table-cell">{uiT("Target")}</TableHead></TableRow></TableHeader>
       <TableBody>{(rows ?? []).map(event => <TableRow key={event.id} className="max-sm:flex max-sm:flex-col max-sm:gap-1 max-sm:py-3 max-sm:[&>td]:p-0">
-        <TableCell className="align-top whitespace-normal text-xs tabular-nums sm:whitespace-nowrap"><span className="sm:hidden">UTC </span><time dateTime={event.created_at}>{new Intl.DateTimeFormat(readUILocale(), { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' }).format(new Date(event.created_at))}</time></TableCell>
-        <TableCell className="align-top whitespace-normal break-words"><span>{eventAction(event.action)}{event.action === 'role_changed' && event.before_role && event.after_role ? ' · ' + roleName(event.before_role) + ' → ' + roleName(event.after_role) : ''}</span><small className="mt-1 block text-muted-foreground">{translateUI(categories[event.category])}</small><dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs md:hidden"><div><dt className="inline text-xs text-muted-foreground">{uiT("Actor:")}{" "}</dt><dd className="inline">{actorName(event)}</dd></div><div><dt className="inline text-xs text-muted-foreground">{uiT("Target:")}{" "}</dt><dd className="inline">{targetName(event)}</dd></div></dl></TableCell>
+        <TableCell className="align-top whitespace-normal text-xs tabular-nums sm:whitespace-nowrap"><span className="sm:hidden">{tzMode === 'utc' ? 'UTC ' : ''}</span><time dateTime={event.created_at}>{formatAuditTimestamp(event.created_at)}</time></TableCell>
+        <TableCell className="align-top whitespace-normal break-words"><span>{eventAction(event.action)}{event.action === 'role_changed' && event.before_role && event.after_role ? ` · ${roleName(event.before_role)} → ${roleName(event.after_role)}` : ''}</span><small className="mt-1 block text-muted-foreground">{translateUI(categories[event.category])}</small><dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs md:hidden"><div><dt className="inline text-xs text-muted-foreground">{uiT("Actor:")}{" "}</dt><dd className="inline">{actorName(event)}</dd></div><div><dt className="inline text-xs text-muted-foreground">{uiT("Target:")}{" "}</dt><dd className="inline">{targetName(event)}</dd></div></dl></TableCell>
         <TableCell className="hidden align-top whitespace-normal break-words md:table-cell">{actorName(event)}</TableCell>
         <TableCell className="hidden align-top whitespace-normal break-words md:table-cell">{targetName(event)}</TableCell>
       </TableRow>)}</TableBody>

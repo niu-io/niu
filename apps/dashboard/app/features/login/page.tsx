@@ -202,8 +202,8 @@ export default function LoginRoute() {
     if (!directDemo || !context.sessionChecked || checking || configurationFailed || context.token || demoAttempted.current) return;
     demoAttempted.current = true;
     if (demoLogin) void signIn('demo');
-    else setLocalError('Demo sign-in is not available on this installation.');
-  }, [directDemo, context.sessionChecked, checking, configurationFailed, context.token, demoLogin, signIn]);
+    else setLocalError(t('Demo sign-in is not available on this installation.', '当前实例未开启演示登录。'));
+  }, [directDemo, context.sessionChecked, checking, configurationFailed, context.token, demoLogin, signIn, t]);
 
   function clearCredentialFeedback(field: 'local-username' | 'local-password') {
     setPendingApprovalNotice(false);

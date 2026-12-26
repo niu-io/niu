@@ -35,6 +35,10 @@ ARG NIU_CORE_GIT_COMMIT
 ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
 COPY apps/gateway apps/gateway
+# Cargo resolves all workspace manifests. The historical upgrade build also
+# uses this recipe with releases that predate the CLI workspace member.
+RUN --mount=type=bind,source=apps,target=/source-apps,readonly \
+    if [ -f /source-apps/cli/Cargo.toml ]; then cp -R /source-apps/cli apps/cli; fi
 COPY crates crates
 COPY plugins plugins
 COPY tests/extensions/reference-extension tests/extensions/reference-extension
@@ -66,6 +70,12 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=gateway-build /workspace/niu-gateway /usr/local/bin/niu-gateway
 COPY LICENSE /app/licenses/LICENSE
+# The upgrade workflow also rebuilds historical MIT releases with this recipe.
+# Copy both transition notices when present, preserving the historical license.
+RUN --mount=type=bind,source=.,target=/source,ro \
+    if [ -f /source/LICENSING.md ] || [ -f /source/NOTICE ]; then \
+        cp /source/LICENSING.md /source/NOTICE /app/licenses/; \
+    fi
 COPY THIRD-PARTY-NOTICES.md /app/licenses/THIRD-PARTY-NOTICES.md
 COPY vendor/litellm-rust/LICENSE /app/licenses/litellm-MIT.txt
 COPY vendor/litellm-rust/SOURCE-MANIFEST.json /app/licenses/litellm-source-manifest.json

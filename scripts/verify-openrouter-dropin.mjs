@@ -14,9 +14,13 @@
  */
 
 import process from 'node:process';
+import { readFileSync } from 'node:fs';
 
-const TINY_PNG_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+// Use the public product mark at a realistic vision input size.
+function visionInput() {
+  const png = readFileSync(new URL('../branding/assets/niu-mark-180.png', import.meta.url));
+  return `data:image/png;base64,${png.toString('base64')}`;
+}
 
 const VIDEO_MODEL_PATTERN =
   /(?:^|\/|-)(?:seedance|wan2|kling|veo|sora|vidu|hailuo|luma|runway)(?:$|\/|-|\.)/i;
@@ -169,6 +173,11 @@ function parseSsePayloads(raw) {
 function isLikelyChatModel(entry) {
   const id = String(entry?.id ?? '');
   if (!id) return false;
+  // Native GenerateContent and Messages routes are not Chat Completions
+  // targets. Use name heuristics only for legacy catalogs without flags.
+  if (typeof entry?.capabilities?.chat_completions === 'boolean') {
+    return entry.capabilities.chat_completions;
+  }
   if (VIDEO_MODEL_PATTERN.test(id)) return false;
   if (/(?:^|\/|-)(?:embedding|embed|rerank|whisper|tts|moderation|dall-e|imagen)(?:$|\/|-|\.)/i.test(id)) {
     return false;
@@ -450,7 +459,7 @@ async function runDropInJourneys(opts, modelId, recorder) {
             role: 'user',
             content: [
               { type: 'text', text: 'Reply with the single word SEEN.' },
-              { type: 'image_url', image_url: { url: TINY_PNG_DATA_URL } },
+              { type: 'image_url', image_url: { url: visionInput() } },
             ],
           },
         ],
@@ -573,7 +582,7 @@ async function main() {
 
   // Step 2: Deep 7-journey drop-in conformance on selected model
   const chatModels = models.filter(isLikelyChatModel);
-  const selectedModel = opts.model || chatModels[0]?.id || models[0]?.id;
+  const selectedModel = opts.model || chatModels[0]?.id;
   if (!selectedModel) {
     recorder.record('dropin.select_model', 'FAIL', 'No chat model available for conformance suite');
   } else {

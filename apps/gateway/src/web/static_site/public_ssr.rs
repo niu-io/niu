@@ -252,6 +252,12 @@ fn summarize_capabilities(model: &Value) -> String {
     if caps["messages"].as_bool() == Some(true) {
         tags.push("Messages");
     }
+    if caps["generate_content"].as_bool() == Some(true) {
+        tags.push("GenerateContent");
+    }
+    if caps["image_generation"].as_bool() == Some(true) {
+        tags.push("Images");
+    }
     if caps["embeddings"].as_bool() == Some(true) {
         tags.push("Embeddings");
     }
@@ -261,8 +267,12 @@ fn summarize_capabilities(model: &Value) -> String {
     if caps["reasoning"].as_bool() == Some(true) {
         tags.push("Reasoning");
     }
-    if caps["tool_calls"].as_bool() == Some(true) {
+    if caps["tool_calls"].as_bool() == Some(true) || caps["messages_tools"].as_bool() == Some(true)
+    {
         tags.push("Tools");
+    }
+    if caps["structured_output"].as_bool() == Some(true) {
+        tags.push("Structured Output");
     }
     if caps["input_modalities"]
         .as_array()
@@ -528,5 +538,63 @@ mod tests {
                 .contains("<title>Models — Niu | Unified Multi-Protocol AI Model Catalog</title>")
         );
         assert!(models_page.contains("<h1>Niu Model Catalog</h1>"));
+    }
+
+    #[test]
+    fn renders_native_gemini_capabilities_and_max_output_without_claiming_chat() {
+        let template = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"/><title>Niu</title></head><body><main class=\"route-loading\"></main><script>window.__reactRouterContext = {};</script></body></html>";
+        let gemini = json!({
+            "id": "google/gemini-4-neon",
+            "name": "google/gemini-4-neon",
+            "context_length": 1_048_576,
+            "max_output_tokens": 65_536,
+            "generation_capabilities": {
+                "chat": false,
+                "image": false,
+                "video": false
+            },
+            "capabilities": {
+                "chat_completions": false,
+                "streaming": false,
+                "generate_content": true,
+                "generate_content_streaming": true,
+                "tool_calls": true,
+                "streaming_tool_calls": true,
+                "structured_output": true,
+                "input_modalities": ["text"]
+            },
+            "customer_pricing": {
+                "currency": "USD",
+                "prompt_per_million": "3",
+                "cached_prompt_per_million": "0.15",
+                "completion_per_million": "15"
+            }
+        });
+        assert_eq!(
+            summarize_capabilities(&gemini),
+            "GenerateContent, Tools, Structured Output"
+        );
+
+        let rendered = inject_public_page_ssr(
+            template,
+            PublicSsrPage::Models,
+            Some("https://staging.niu.io"),
+            "currency",
+            &[gemini],
+        );
+        assert!(rendered.contains("<td>GenerateContent, Tools, Structured Output</td>"));
+        assert!(rendered.contains("<td>65.5K</td>"));
+        assert!(!rendered.contains("<td>Chat"));
+
+        let opted_out = json!({
+            "capabilities": {
+                "chat_completions": false,
+                "generate_content": true,
+                "tool_calls": false,
+                "structured_output": false,
+                "input_modalities": ["text"]
+            }
+        });
+        assert_eq!(summarize_capabilities(&opted_out), "GenerateContent");
     }
 }

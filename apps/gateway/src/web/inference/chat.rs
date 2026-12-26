@@ -1695,7 +1695,8 @@ pub(in crate::web) fn model_supports_image_output_for_alias(
     alias: &str,
     model: &crate::config::ModelConfig,
 ) -> bool {
-    if !model.protocol().is_openai_compatible() {
+    let gemini_native = model.provider == "gemini" && model.supports_generate_content;
+    if !model.protocol().is_openai_compatible() && !gemini_native {
         return false;
     }
     if !model.catalog.output_modalities.is_empty() {

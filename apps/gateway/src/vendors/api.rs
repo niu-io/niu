@@ -12,10 +12,7 @@ use uuid::Uuid;
 
 const MAX_MODEL_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 
-async fn qiniu_public_metadata(
-    state: &AppState,
-    timeout: Duration,
-) -> Option<std::collections::BTreeMap<String, crate::catalog_metadata::CatalogMetadata>> {
+pub(super) async fn qiniu_public_document(state: &AppState, timeout: Duration) -> Option<String> {
     const URL: &str = "https://www.qiniu.com/ai/models";
     let client = crate::upstream::configured_client_for_endpoint(state, URL, timeout)
         .await
@@ -32,7 +29,7 @@ async fn qiniu_public_metadata(
         }
         bytes.extend_from_slice(&chunk);
     }
-    crate::providers::adapters::qiniu_model_square_metadata(std::str::from_utf8(&bytes).ok()?)
+    String::from_utf8(bytes).ok()
 }
 
 /// Diagnostics use only server-owned authentication, never client headers.
@@ -453,7 +450,7 @@ pub struct VendorFilter {
 ///           "writeOnly": true,
 ///           "minLength": 1,
 ///           "maxLength": 8192,
-///           "description": "Omit to retain the current credential."
+///           "description": "Omit for metadata updates. Only permitted when attaching an initial or reconnected secret to a connection with has_credential=false; connections already holding a key MUST use POST /api/v1/admin/providers/connections/{id}/rotate (otherwise 409 safe_key_rotation_required)."
 ///         },
 ///         "enabled": {
 ///           "type": "boolean"
@@ -465,7 +462,8 @@ pub struct VendorFilter {
 ///         "preserve_active_offers": {
 ///           "type": "boolean",
 ///           "default": true,
-///           "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
+///           "deprecated": true,
+///           "description": "Deprecated compatibility field (no-op). Direct PUT never clears upstream health/Retry-After isolation or silently re-authorizes commercial offers; use POST /api/v1/admin/providers/connections/{id}/rotate for candidate-verified rotation."
 ///         }
 ///       }
 ///     }
@@ -486,11 +484,40 @@ pub async fn list(
             .map_err(ApiError::from_store)?
             .ok_or_else(ApiError::not_found)?;
     }
-    let data = state
+    let mut data = state
         .store
         .vendors_with_supplier(filter.supplier)
         .await
         .map_err(ApiError::from_store)?;
+    let vendor_ids: Vec<Uuid> = data
+        .iter()
+        .filter_map(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        .collect();
+    if !vendor_ids.is_empty()
+        && let Ok(identities) = state
+            .store
+            .list_vendor_credential_identities(&vendor_ids)
+            .await
+    {
+        let map: std::collections::BTreeMap<Uuid, niu_storage::VendorCredentialIdentity> =
+            identities.into_iter().map(|i| (i.vendor_id, i)).collect();
+        for row in &mut data {
+            if let Some(id) = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                && let Some(ident) = map.get(&id)
+                && let Ok(val) = serde_json::to_value(ident)
+                && let Some(obj) = row.as_object_mut()
+            {
+                obj.insert("identity".to_owned(), val);
+            }
+        }
+    }
     Ok(Json(json!({"data":data})))
 }
 
@@ -704,8 +731,8 @@ pub async fn retire(
 ///   "method": "put",
 ///   "operation": {
 ///     "operationId": "updateVendor",
-///     "summary": "Update one Provider API-key configuration or rotate its credential",
-///     "description": "Adapter is immutable. Changes affect new requests; already dispatched work can finish using its original configuration. Requires installation administration or an explicitly granted platform administrator. Each configuration has independent credentials and model bindings. Credentials are write-only and never returned.",
+///     "summary": "Update Provider connection metadata or attach a key to a credential-less connection",
+///     "description": "Adapter is immutable. Updates metadata (name, api_base, enabled) without clearing upstream health, cooldown, or Retry-After isolation. Direct api_key replacement on an already-configured connection (has_credential=true) is rejected with 409 safe_key_rotation_required; use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover. Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume. Requires installation administration or an explicitly granted platform administrator. Credentials are write-only and never returned.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -738,7 +765,7 @@ pub async fn retire(
 ///                 "reauthorized_offers": {
 ///                   "type": "integer",
 ///                   "minimum": 0,
-///                   "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
+///                   "description": "Always 0 for direct PUT (deprecated compatibility field; verified offer re-authorization occurs only via POST /api/v1/admin/providers/connections/{id}/rotate)."
 ///                 }
 ///               }
 ///             }
@@ -755,7 +782,7 @@ pub async fn retire(
 ///         "description": "Vendor does not exist."
 ///       },
 ///       "409": {
-///         "description": "Stale revision or conflicting name."
+///         "description": "Stale revision, conflicting name, direct key overwrite on an active connection (safe_key_rotation_required), paused credential requiring POST /resume (resume_reverification_required), or duplicate secret (duplicate_credential)."
 ///       },
 ///       "401": {
 ///         "description": "Invalid or expired administrative credential."
@@ -828,21 +855,42 @@ pub async fn update(
             None,
         )?,
     )?;
-    let ciphertext = if let Some(key) = input.api_key {
-        Some(
-            state
-                .vendor_cipher
-                .as_ref()
-                .ok_or_else(ApiError::unavailable)?
-                .seal(id, &key)
-                .map_err(ApiError::invalid_request)?,
-        )
+    let (ciphertext, credential_hmac) = if let Some(key) = input.api_key {
+        if current.has_credential {
+            return Err(ApiError::from_store(
+                niu_storage::StoreError::SafeKeyRotationRequired,
+            ));
+        }
+        let cipher = state
+            .vendor_cipher
+            .as_ref()
+            .ok_or_else(ApiError::unavailable)?;
+        let personal_owner = state
+            .store
+            .personal_vendor_organization(id)
+            .await
+            .map_err(ApiError::from_store)?;
+        let security_domain_key = match personal_owner {
+            Some(org) => format!("org:{org}"),
+            None => "commercial".to_owned(),
+        };
+        let normalized_secret = key.trim();
+        let hmac = cipher
+            .fingerprint_credential(
+                &security_domain_key,
+                &current.adapter,
+                &input.api_base,
+                normalized_secret,
+            )
+            .map_err(ApiError::invalid_request)?;
+        let sealed = cipher.seal(id, &key).map_err(ApiError::invalid_request)?;
+        (Some(sealed), Some(hmac))
     } else {
-        None
+        (None, None)
     };
     let (vendor, reauthorized_offers) = state
         .store
-        .update_vendor_with_actor(
+        .update_vendor_with_actor_and_hmac(
             id,
             niu_storage::VendorUpdate {
                 name: input.name,
@@ -853,6 +901,7 @@ pub async fn update(
             },
             actor,
             input.preserve_active_offers,
+            credential_hmac.as_ref().map(|h| h.as_slice()),
         )
         .await
         .map_err(ApiError::from_store)?;
@@ -1090,6 +1139,11 @@ pub async fn update(
 ///             "null"
 ///           ],
 ///           "maxLength": 300
+///         },
+///         "name_pinned": {
+///           "type": "boolean",
+///           "readOnly": true,
+///           "description": "On administrator mappings, an edited name is retained across upstream catalog syncs. Clear the name to follow the upstream name again. The server derives this flag."
 ///         },
 ///         "description": {
 ///           "type": [
@@ -1759,6 +1813,79 @@ pub async fn list_models(
 ///     "x-niu-implementation": "implemented"
 ///   },
 ///   "schemas": {
+///     "ProviderTextPrice": {
+///       "type": "object",
+///       "description": "Published synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
+///       "required": [
+///         "source",
+///         "currency",
+///         "bands",
+///         "write_ceiling"
+///       ],
+///       "properties": {
+///         "source": {
+///           "type": "string",
+///           "format": "uri"
+///         },
+///         "currency": {
+///           "type": "string"
+///         },
+///         "effective_until_epoch": {
+///           "type": ["integer", "null"],
+///           "description": "Exclusive end of this price in Unix seconds, if scheduled."
+///         },
+///         "write_ceiling": {
+///           "type": "boolean"
+///         },
+///         "bands": {
+///           "type": "array",
+///           "minItems": 1,
+///           "items": {
+///             "type": "object",
+///             "required": [
+///               "minimum_input_tokens",
+///               "prompt_rate",
+///               "completion_rate"
+///             ],
+///             "properties": {
+///               "cached_prompt_rate": {
+///                 "type": [
+///                   "string",
+///                   "null"
+///                 ],
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "cache_write_prompt_rate": {
+///                 "type": [
+///                   "string",
+///                   "null"
+///                 ],
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "reasoning_completion_rate": {
+///                 "type": [
+///                   "string",
+///                   "null"
+///                 ],
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "minimum_input_tokens": {
+///                 "type": "string",
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "prompt_rate": {
+///                 "type": "string",
+///                 "pattern": "^[0-9]+$"
+///               },
+///               "completion_rate": {
+///                 "type": "string",
+///                 "pattern": "^[0-9]+$"
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
 ///     "ProviderCatalogModel": {
 ///       "type": "object",
 ///       "additionalProperties": false,
@@ -1769,6 +1896,8 @@ pub async fn list_models(
 ///         "catalog"
 ///       ],
 ///       "properties": {
+///         "public_text_price": {"$ref":"#/components/schemas/ProviderTextPrice"},
+///         "openrouter_text_price": {"$ref":"#/components/schemas/ProviderTextPrice","description":"Comparison only. Never a substitute for a direct provider's price."},
 ///         "catalog": {
 ///           "$ref": "#/components/schemas/CatalogMetadata"
 ///         },
@@ -1801,7 +1930,8 @@ pub async fn catalog(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, result) = read_catalog(&state, id, &headers).await?;
+    installation(&state, &headers).await?;
+    let (_, result) = read_inventory(&state, id, true).await?;
     Ok(Json(result))
 }
 
@@ -1821,6 +1951,14 @@ async fn read_catalog(
 pub(crate) async fn read_vendor_catalog_internal(
     state: &AppState,
     id: Uuid,
+) -> Result<(i64, Value), ApiError> {
+    read_inventory(state, id, false).await
+}
+
+async fn read_inventory(
+    state: &AppState,
+    id: Uuid,
+    preview: bool,
 ) -> Result<(i64, Value), ApiError> {
     let vendor = state
         .store
@@ -1998,8 +2136,18 @@ pub(crate) async fn read_vendor_catalog_internal(
     let models = catalog_models(&catalog, catalog_adapter).ok_or_else(|| {
         ApiError::upstream_message("The provider returned an invalid model catalog.")
     })?;
-    let pricing = crate::providers::adapters::find(&integration.effective_type).map(|adapter| {
-        if integration.effective_type == "openrouter" {
+    // Legacy connections may predate integration settings. The exact official
+    // endpoint establishes advertised units, never credential scope or entitlement.
+    let price_adapter = if vendor.api_base.trim_end_matches('/') == "https://openrouter.ai/api/v1"
+        && vendor.adapter == "openrouter"
+        && integration.source == "unspecified"
+    {
+        "openrouter"
+    } else {
+        integration.effective_type.as_str()
+    };
+    let pricing = crate::providers::adapters::find(price_adapter).map(|adapter| {
+        if price_adapter == "openrouter" {
             let mut pricing = adapter.pricing(&catalog);
             pricing.observed_at_ms = crate::providers::adapters::now_ms();
             pricing
@@ -2007,13 +2155,14 @@ pub(crate) async fn read_vendor_catalog_internal(
             adapter.pricing(&serde_json::Value::Null)
         }
     });
-    let qiniu_metadata = if integration.effective_type == "qiniu"
-        && vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1"
-    {
-        qiniu_public_metadata(state, timeout).await
+    let qiniu_html = if vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1" {
+        qiniu_public_document(state, timeout).await
     } else {
         None
     };
+    let qiniu_metadata = qiniu_html
+        .as_deref()
+        .and_then(crate::providers::adapters::qiniu_model_square_metadata);
     let data = models
         .iter()
         .filter_map(|model| {
@@ -2061,21 +2210,28 @@ pub(crate) async fn read_vendor_catalog_internal(
             }))
         })
         .collect::<Vec<_>>();
-    Ok((
-        vendor.revision,
-        json!({
-            "data": data,
-            "pricing": pricing,
-            "discovery": {
-                "integration": integration,
-                "inventory_scope": if credential_filtered { "credential_filtered" } else { "instance_reported" },
-                "credential_access": "catalog_read_succeeded",
-                "inference_verified": false,
-                "management_access": "not_checked",
-                "prices": "advertised_only",
-            }
-        }),
-    ))
+    let mut result = json!({
+        "data": data,
+        "pricing": pricing,
+        "discovery": {
+            "integration": integration,
+            "inventory_scope": if credential_filtered { "credential_filtered" } else { "instance_reported" },
+            "credential_access": "catalog_read_succeeded",
+            "inference_verified": false,
+            "management_access": "not_checked",
+            "prices": "advertised_only",
+        }
+    });
+    if preview {
+        super::onboarding::preview_public_rates(
+            state,
+            &vendor.api_base,
+            &mut result,
+            qiniu_html.as_deref(),
+        )
+        .await;
+    }
+    Ok((vendor.revision, result))
 }
 
 #[derive(Deserialize)]
@@ -2227,20 +2383,34 @@ pub async fn check_model(
     if input.alias.trim().is_empty() || input.alias.len() > 200 {
         return Err(ApiError::invalid_request("Invalid model alias"));
     }
-    let route = state
+    let vendor = state
         .store
-        .vendor_route(&input.alias)
+        .vendor(id)
         .await
         .map_err(ApiError::from_store)?
-        .filter(|route| route.vendor.id == id)
         .ok_or_else(ApiError::not_found)?;
+    let served_model = state
+        .store
+        .vendor_served_models(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .into_iter()
+        .find(|m| m.alias == input.alias)
+        .ok_or_else(ApiError::not_found)?;
+    let ciphertext = state
+        .store
+        .vendor_credential_ciphertext(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or_else(|| ApiError::invalid_request("Provider connection has no stored API key"))?;
     let api_key = state
         .vendor_cipher
         .as_ref()
         .ok_or_else(ApiError::unavailable)?
-        .open(id, &route.credential_ciphertext)
+        .open(id, &ciphertext)
         .map_err(|_| ApiError::unavailable())?;
-    let endpoint = format!("{}/models", route.vendor.api_base.trim_end_matches('/'));
+    let endpoint = format!("{}/models", vendor.api_base.trim_end_matches('/'));
     let timeout = Duration::from_secs(state.config.server.request_timeout_seconds.clamp(1, 5));
     let started = Instant::now();
 
@@ -2269,33 +2439,29 @@ pub async fn check_model(
                 ));
             }
         };
-    let mut response =
-        match model_catalog_request(&client, &endpoint, &route.vendor.adapter, &api_key)
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(_) => {
-                return Ok(check_response(
-                    "endpoint_unavailable",
-                    "unknown",
-                    None,
-                    started,
-                ));
-            }
-        };
+    let mut response = match model_catalog_request(&client, &endpoint, &vendor.adapter, &api_key)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(_) => {
+            return Ok(check_response(
+                "endpoint_unavailable",
+                "unknown",
+                None,
+                started,
+            ));
+        }
+    };
     let status = response.status();
     let status_code = status.as_u16();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         if status == reqwest::StatusCode::FORBIDDEN
-            && route.vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1"
+            && vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1"
         {
             let body = crate::provider_rejections::bounded_body(response).await;
-            if crate::provider_rejections::qiniu_chat_banned(
-                Some(&route.vendor.api_base),
-                status,
-                &body,
-            ) {
+            if crate::provider_rejections::qiniu_chat_banned(Some(&vendor.api_base), status, &body)
+            {
                 return Ok(check_response(
                     "account_chat_banned",
                     "unknown",
@@ -2376,7 +2542,7 @@ pub async fn check_model(
             started,
         ));
     };
-    let Some(models) = catalog_models(&catalog, &route.vendor.adapter) else {
+    let Some(models) = catalog_models(&catalog, &vendor.adapter) else {
         return Ok(check_response(
             "invalid_model_catalog",
             "unknown",
@@ -2385,13 +2551,13 @@ pub async fn check_model(
         ));
     };
     let listed = models.iter().any(|model| {
-        model.get("id").and_then(Value::as_str) == Some(route.model.upstream_model.as_str())
+        model.get("id").and_then(Value::as_str) == Some(served_model.upstream_model.as_str())
     });
     Ok(check_response(
         "connected",
         if listed {
             "listed"
-        } else if !catalog_complete(&catalog, &route.vendor.adapter) {
+        } else if !catalog_complete(&catalog, &vendor.adapter) {
             "unknown"
         } else {
             "not_listed"
@@ -2548,7 +2714,7 @@ pub async fn upsert_model(
 ///   "operation": {
 ///     "operationId": "refreshProviderCatalogMetadata",
 ///     "summary": "Refresh descriptive metadata for existing vendor model mappings",
-///     "description": "Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.",
+///     "description": "Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -2947,7 +3113,7 @@ pub async fn revoke_asset_management(
 
 /// Explicit discovery and atomic import for an already saved Provider connection.
 /// ```openapi
-/// {"path":"/api/v1/admin/providers/connections/{id}/import","method":"post","operation":{"operationId":"importPersonalProviderModels","security":[{"bearerAuth":[]}],"summary":"Discover and import Provider models","description":"Platform administration required. Reads the bounded upstream catalog, then atomically creates missing model mappings. Owner-funded mappings are enabled; shared commercial mappings start disabled and unpriced. Existing mappings, disabled choices, prices and grants are preserved. No inference or payment is performed. Catalog access is not inference verification or selling eligibility. Credential revision conflicts abort the import; retry is safe and adds only missing upstream IDs.","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Import counts and discovery evidence."},"400":{"description":"Unsupported catalog identifiers."},"409":{"description":"Connection changed or an alias conflicts; no models imported."},"502":{"description":"Upstream catalog read failed; saved connection is retained."}},"x-niu-implementation":"implemented"}}
+/// {"path":"/api/v1/admin/providers/connections/{id}/import","method":"post","operation":{"operationId":"importPersonalProviderModels","security":[{"bearerAuth":[]}],"summary":"Discover and import Provider models","description":"Platform administration required. Reads the bounded upstream catalog, then atomically creates missing model mappings. Owner-funded mappings are enabled; shared commercial mappings start disabled and unpriced. Existing mappings, disabled choices, prices and grants are preserved. Aliases already occupied by another Provider or route pool are deterministically disambiguated so multi-provider imports never fail on shared model names. No inference or payment is performed. Catalog access is not inference verification or selling eligibility. Credential revision conflicts abort the import; retry is safe and adds only missing upstream IDs.","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Import counts and discovery evidence."},"400":{"description":"Unsupported catalog identifiers."},"409":{"description":"Connection changed concurrently during import; no models imported."},"502":{"description":"Upstream catalog read failed; saved connection is retained."}},"x-niu-implementation":"implemented"}}
 /// ```
 pub async fn import_models(
     State(state): State<AppState>,
@@ -3193,7 +3359,11 @@ fn plan_imported_model_aliases(prefix: &str, upstreams: &[&str]) -> Vec<(String,
 /// DeepSeek, BabelArk, FastRouter, custom gateways). Non-chat modalities
 /// (embeddings, video, audio, image-only, rerank) and native adapters keep
 /// Chat capability flags off.
-fn imported_model_capabilities(adapter: &str, upstream_model: &str, catalog: &Value) -> Value {
+pub(super) fn imported_model_capabilities(
+    adapter: &str,
+    upstream_model: &str,
+    catalog: &Value,
+) -> Value {
     let openai_compatible_adapter = matches!(adapter, "openai" | "openrouter");
     let declares_embedding_output = catalog["output_modalities"]
         .as_array()
@@ -3263,12 +3433,23 @@ pub struct ProbeModelHealthInput {
     aliases: Option<Vec<String>>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    expected_revision: Option<i64>,
+    #[serde(default)]
+    probe_budget_authorized: bool,
+    #[serde(default)]
+    probe_budget_cap_nanos: Option<i64>,
+    #[serde(default)]
+    probe_budget_currency: super::onboarding::ProbeCurrency,
+    #[serde(default)]
+    idempotency_key: Option<Uuid>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ClearModelHealthQuery {
     #[serde(default)]
+    #[allow(dead_code)]
     alias: Option<String>,
 }
 
@@ -3279,10 +3460,22 @@ pub struct ClearModelHealthQuery {
 ///   "operation": {
 ///     "operationId": "listVendorModelHealth",
 ///     "summary": "List per-model upstream health observations for a Provider connection",
-///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.",
-///     "security": [{"bearerAuth": []}],
+///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
 ///     "parameters": [
-///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+///       {
+///         "name": "id",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
 ///     ],
 ///     "responses": {
 ///       "200": {
@@ -3291,20 +3484,81 @@ pub struct ClearModelHealthQuery {
 ///           "application/json": {
 ///             "schema": {
 ///               "type": "object",
-///               "required": ["data"],
+///               "required": [
+///                 "data"
+///               ],
 ///               "properties": {
+///                 "recovery": {
+///                   "type": [
+///                     "object",
+///                     "null"
+///                   ],
+///                   "required": [
+///                     "version",
+///                     "active",
+///                     "currency",
+///                     "cap_nanos",
+///                     "allocated_nanos",
+///                     "expires_at"
+///                   ],
+///                   "properties": {
+///                     "version": {
+///                       "type": "integer",
+///                       "minimum": 0
+///                     },
+///                     "active": {
+///                       "type": "boolean"
+///                     },
+///                     "currency": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "enum": [
+///                         "USD",
+///                         "CNY",
+///                         null
+///                       ]
+///                     },
+///                     "cap_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "allocated_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "expires_at": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "format": "date-time"
+///                     }
+///                   }
+///                 },
 ///                 "data": {
 ///                   "type": "array",
-///                   "items": {"$ref": "#/components/schemas/VendorModelHealthEntry"}
+///                   "items": {
+///                     "$ref": "#/components/schemas/VendorModelHealthEntry"
+///                   }
 ///                 }
 ///               }
 ///             }
 ///           }
 ///         }
 ///       },
-///       "401": {"description": "Invalid or expired administrative credential."},
-///       "403": {"description": "Platform administration permission required."},
-///       "404": {"description": "Provider connection does not exist."}
+///       "401": {
+///         "description": "Invalid or expired administrative credential."
+///       },
+///       "403": {
+///         "description": "Platform administration permission required."
+///       },
+///       "404": {
+///         "description": "Provider connection does not exist."
+///       }
 ///     },
 ///     "x-niu-implementation": "implemented"
 ///   },
@@ -3320,17 +3574,109 @@ pub struct ClearModelHealthQuery {
 ///         "consecutive_failures",
 ///         "last_checked_at",
 ///         "unhealthy_until",
-///         "active_unhealthy"
+///         "active_unhealthy",
+///         "cooling_down",
+///         "awaiting_verification",
+///         "auto_recheck_state"
 ///       ],
 ///       "properties": {
-///         "vendor_id": {"type": "string", "format": "uuid"},
-///         "model_alias": {"type": "string"},
-///         "status": {"type": "string", "enum": ["healthy", "refused", "not_found", "region_unavailable"]},
-///         "http_status": {"type": ["integer", "null"]},
-///         "consecutive_failures": {"type": "integer", "minimum": 0},
-///         "last_checked_at": {"type": "string", "format": "date-time"},
-///         "unhealthy_until": {"type": ["string", "null"], "format": "date-time"},
-///         "active_unhealthy": {"type": "boolean"}
+///         "vendor_id": {
+///           "type": "string",
+///           "format": "uuid"
+///         },
+///         "model_alias": {
+///           "type": "string"
+///         },
+///         "status": {
+///           "type": "string",
+///           "enum": [
+///             "healthy",
+///             "refused",
+///             "not_found",
+///             "region_unavailable",
+///             "rate_limited"
+///           ]
+///         },
+///         "http_status": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ]
+///         },
+///         "consecutive_failures": {
+///           "type": "integer",
+///           "minimum": 0
+///         },
+///         "last_checked_at": {
+///           "type": "string",
+///           "format": "date-time"
+///         },
+///         "last_failure_at": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "unhealthy_until": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "retry_after_seconds": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ],
+///           "minimum": 1
+///         },
+///         "retry_after_until": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "retry_after_remaining_seconds": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ],
+///           "minimum": 1
+///         },
+///         "active_unhealthy": {
+///           "type": "boolean"
+///         },
+///         "cooling_down": {
+///           "type": "boolean"
+///         },
+///         "awaiting_verification": {
+///           "type": "boolean"
+///         },
+///         "recovered_at": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "recovery_evidence_source": {
+///           "type": [
+///             "string",
+///             "null"
+///           ]
+///         },
+///         "auto_recheck_state": {
+///           "type": "string"
+///         },
+///         "auto_recheck_blocked_reason": {
+///           "type": [
+///             "string",
+///             "null"
+///           ]
+///         }
 ///       }
 ///     }
 ///   }
@@ -3353,7 +3699,214 @@ pub async fn list_model_health(
         .list_vendor_model_health(id)
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": data })))
+    let recovery = state
+        .store
+        .rate_recovery(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({ "data": data, "recovery":recovery })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RateRecoveryInput {
+    expected_revision: i64,
+    expected_version: i64,
+    authorize_rate_recovery: bool,
+    currency: super::onboarding::ProbeCurrency,
+    cap_nanos: i64,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/connections/{id}/recovery",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "setProviderRateRecovery",
+///     "x-niu-implementation": "implemented",
+///     "summary": "Authorize or revoke bounded HTTP 429 recovery for one Provider key",
+///     "description": "Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "id",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "required": [
+///               "expected_revision",
+///               "expected_version",
+///               "authorize_rate_recovery",
+///               "currency",
+///               "cap_nanos"
+///             ],
+///             "properties": {
+///               "expected_revision": {
+///                 "type": "integer",
+///                 "minimum": 1
+///               },
+///               "expected_version": {
+///                 "type": "integer",
+///                 "minimum": 0
+///               },
+///               "authorize_rate_recovery": {
+///                 "type": "boolean"
+///               },
+///               "currency": {
+///                 "type": "string",
+///                 "enum": [
+///                   "USD",
+///                   "CNY"
+///                 ]
+///               },
+///               "cap_nanos": {
+///                 "type": "integer",
+///                 "minimum": 0,
+///                 "maximum": 50000000
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Current recovery decision",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": [
+///                 "data"
+///               ],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": [
+///                     "version",
+///                     "active",
+///                     "currency",
+///                     "cap_nanos",
+///                     "allocated_nanos",
+///                     "expires_at"
+///                   ],
+///                   "properties": {
+///                     "version": {
+///                       "type": "integer",
+///                       "minimum": 0
+///                     },
+///                     "active": {
+///                       "type": "boolean"
+///                     },
+///                     "currency": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "enum": [
+///                         "USD",
+///                         "CNY",
+///                         null
+///                       ]
+///                     },
+///                     "cap_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "allocated_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "expires_at": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "format": "date-time"
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid authorization or limit"
+///       },
+///       "401": {
+///         "description": "Authentication required"
+///       },
+///       "403": {
+///         "description": "Platform administrator required"
+///       },
+///       "409": {
+///         "description": "Key or decision changed, or key not eligible"
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn set_rate_recovery(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let actor = match state.authorize_platform_headers(&headers).await? {
+        crate::state::AdminAuthorization::Operator(op) => {
+            niu_storage::OperatorAuditActor::Operator(op.id)
+        }
+        crate::state::AdminAuthorization::Installation => {
+            niu_storage::OperatorAuditActor::Installation
+        }
+    };
+    let input: RateRecoveryInput = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::invalid_request("Invalid recovery authorization"))?;
+    if !(0..=MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS).contains(&input.cap_nanos)
+        || input.authorize_rate_recovery != (input.cap_nanos > 0)
+        || input.expected_version < 0
+        || input.expected_revision < 1
+    {
+        return Err(ApiError::invalid_request(
+            "Invalid recovery limit or decision",
+        ));
+    }
+    state
+        .store
+        .set_rate_recovery(
+            id,
+            input.expected_revision,
+            input.expected_version,
+            input.currency.code(),
+            input.cap_nanos,
+            actor,
+        )
+        .await
+        .map_err(ApiError::from_store)?;
+    let data = state
+        .store
+        .rate_recovery(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({"data":data})))
 }
 
 /// ```openapi
@@ -3362,19 +3915,20 @@ pub async fn list_model_health(
 ///   "method": "post",
 ///   "operation": {
 ///     "operationId": "probeVendorModelHealth",
-///     "summary": "Probe enabled models on a Provider connection for live upstream access",
-///     "description": "Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.",
+///     "summary": "Run a budgeted, idempotent live verification probe on enabled models of a Provider connection",
+///     "description": "Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
 ///     ],
 ///     "requestBody": {
-///       "required": false,
+///       "required": true,
 ///       "content": {
 ///         "application/json": {
 ///           "schema": {
 ///             "type": "object",
 ///             "additionalProperties": false,
+///             "required": ["probe_budget_authorized", "idempotency_key"],
 ///             "properties": {
 ///               "aliases": {
 ///                 "type": "array",
@@ -3385,6 +3939,23 @@ pub async fn list_model_health(
 ///                 "type": "integer",
 ///                 "minimum": 1,
 ///                 "maximum": 50
+///               },
+///               "expected_revision": {
+///                 "type": "integer",
+///                 "minimum": 1
+///               },
+///               "probe_budget_authorized": {
+///                 "type": "boolean"
+///               },
+///               "probe_budget_currency": {"type":"string","enum":["USD","CNY"],"default":"USD"},
+///               "probe_budget_cap_nanos": {
+///                 "type": "integer",
+///                 "minimum": 0,
+///                 "maximum": 50000000
+///               },
+///               "idempotency_key": {
+///                 "type": "string",
+///                 "format": "uuid"
 ///               }
 ///             }
 ///           }
@@ -3393,7 +3964,7 @@ pub async fn list_model_health(
 ///     },
 ///     "responses": {
 ///       "200": {
-///         "description": "Bounded per-model probe summary wrapped in data.",
+///         "description": "Budgeted per-model probe summary and expense accounting wrapped in data.",
 ///         "content": {
 ///           "application/json": {
 ///             "schema": {
@@ -3402,11 +3973,16 @@ pub async fn list_model_health(
 ///               "properties": {
 ///                 "data": {
 ///                   "type": "object",
-///                   "required": ["probed", "healthy", "unhealthy", "results"],
+///                   "required": ["job_id", "replayed", "probed", "healthy", "unhealthy", "skipped", "probe_budget_cap_nanos", "probe_spent_nanos", "results"],
 ///                   "properties": {
+///                     "job_id": {"type": "string", "format": "uuid"},
+///                     "replayed": {"type": "boolean"},
 ///                     "probed": {"type": "integer", "minimum": 0},
 ///                     "healthy": {"type": "integer", "minimum": 0},
 ///                     "unhealthy": {"type": "integer", "minimum": 0},
+///                     "skipped": {"type": "integer", "minimum": 0},
+///                     "probe_budget_cap_nanos": {"type": "integer", "minimum": 0},
+///                     "probe_spent_nanos": {"type": "integer", "minimum": 0},
 ///                     "results": {
 ///                       "type": "array",
 ///                       "items": {
@@ -3415,9 +3991,13 @@ pub async fn list_model_health(
 ///                         "properties": {
 ///                           "alias": {"type": "string"},
 ///                           "upstream_model": {"type": "string"},
-///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "error"]},
+///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "capability_unconfirmed", "uncertain", "skipped_unpriced", "skipped_unbounded", "skipped_budget_exhausted", "skipped_retry_after_active", "error"]},
 ///                           "http_status": {"type": ["integer", "null"]},
-///                           "duration_ms": {"type": "integer", "minimum": 0}
+///                           "duration_ms": {"type": "integer", "minimum": 0},
+///                           "reserved_bound_nanos": {"type": ["integer", "null"]},
+///                           "actual_cost_nanos": {"type": ["integer", "null"]},
+///                           "retry_after_seconds": {"type": ["integer", "null"]},
+///                           "retry_after_until": {"type": ["string", "null"], "format": "date-time"}
 ///                         }
 ///                       }
 ///                     }
@@ -3428,10 +4008,12 @@ pub async fn list_model_health(
 ///           }
 ///         }
 ///       },
-///       "400": {"description": "Invalid probe request or connection has no stored API key."},
+///       "400": {"description": "Missing probe_budget_authorized=true, missing idempotency_key, invalid payload, or connection has no stored API key."},
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
 ///       "404": {"description": "Provider connection does not exist."},
+///       "409": {"description": "Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running."},
+///       "429": {"description": "An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses."},
 ///       "503": {"description": "Credential decryption or storage unavailable."}
 ///     },
 ///     "x-niu-implementation": "implemented"
@@ -3444,19 +4026,60 @@ pub async fn probe_model_health(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    installation(&state, &headers).await?;
+    let authorization = state.authorize_platform_headers(&headers).await?;
+    let actor = match authorization {
+        crate::state::AdminAuthorization::Operator(op) => {
+            niu_storage::OperatorAuditActor::Operator(op.id)
+        }
+        crate::state::AdminAuthorization::Installation => {
+            niu_storage::OperatorAuditActor::Installation
+        }
+    };
     let input: ProbeModelHealthInput = if body.is_empty() {
         ProbeModelHealthInput::default()
     } else {
         serde_json::from_slice(&body)
             .map_err(|_| ApiError::invalid_request("Invalid health probe payload"))?
     };
+    if !input.probe_budget_authorized {
+        return Err(ApiError::probe_budget_required(
+            "Live model health verification requires explicit probe_budget_authorized: true, probe_budget_cap_nanos, and an idempotency_key. Use POST /api/v1/admin/providers/connections/{id}/check for free read-only catalog inspection.",
+        ));
+    }
+    let idempotency_key = input
+        .idempotency_key
+        .or_else(|| {
+            headers
+                .get("idempotency-key")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        })
+        .ok_or_else(|| {
+            ApiError::invalid_request(
+                "Live model health verification requires an idempotency_key (UUID in body or Idempotency-Key header) to prevent duplicate probe charges.",
+            )
+        })?;
+    let budget_cap_nanos = input
+        .probe_budget_cap_nanos
+        .unwrap_or(DEFAULT_PROTOCOL_PROBE_BUDGET_CAP_NANOS);
+    if !(0..=MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS).contains(&budget_cap_nanos) {
+        return Err(ApiError::invalid_request(
+            "probe_budget_cap_nanos must be between 0 and 50000000",
+        ));
+    }
     let vendor = state
         .store
         .vendor(id)
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+    if let Some(expected) = input.expected_revision
+        && expected != vendor.revision
+    {
+        return Err(ApiError::conflict_message(
+            "Credential revision changed before verification started; refresh and retry.",
+        ));
+    }
     if !vendor.has_credential {
         return Err(ApiError::invalid_request(
             "Provider connection has no stored API key",
@@ -3478,20 +4101,20 @@ pub async fn probe_model_health(
 
     let all_models = state
         .store
-        .vendor_models(id)
+        .vendor_served_models(id)
         .await
         .map_err(ApiError::from_store)?;
     let limit = input.limit.unwrap_or(50).clamp(1, 50);
-    let targets: Vec<niu_storage::VendorModelView> = if let Some(aliases) = input.aliases {
+    let targets: Vec<niu_storage::VendorModelView> = if let Some(ref aliases) = input.aliases {
         if aliases.len() > 50 {
             return Err(ApiError::invalid_request(
                 "At most 50 aliases may be probed in one request",
             ));
         }
-        let wanted: std::collections::BTreeSet<String> = aliases.into_iter().collect();
+        let wanted: std::collections::BTreeSet<&str> = aliases.iter().map(String::as_str).collect();
         all_models
             .into_iter()
-            .filter(|m| wanted.contains(&m.alias))
+            .filter(|m| wanted.contains(m.alias.as_str()))
             .take(limit)
             .collect()
     } else {
@@ -3509,195 +4132,438 @@ pub async fn probe_model_health(
             .collect()
     };
 
-    const ADMIN_PROBE_UNHEALTHY_TTL_SECS: i64 = 604_800; // 7 days; cleared immediately on key rotation, DELETE /health, or 2xx
-    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-    let timeout = Duration::from_secs(12);
-    let base = vendor.api_base.trim_end_matches('/').to_owned();
-    let adapter = vendor.adapter.clone();
-    let api_key = std::sync::Arc::new(api_key);
-
-    let mut handles = Vec::with_capacity(targets.len());
+    // Respect explicit upstream hard Retry-After wait windows across ALL probe
+    // entrypoints: NEVER dispatch a paid probe before upstream's Retry-After elapses!
+    // (Local backoff without an upstream Retry-After still permits explicit admin verification.)
+    if let Some((rem, until)) = state
+        .store
+        .active_upstream_retry_after_wait(id, None)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+    let mut ready_targets = Vec::with_capacity(targets.len());
+    let mut blocked_retry_after_targets: Vec<(niu_storage::VendorModelView, i32, String)> =
+        Vec::new();
     for model in targets {
-        let permit = semaphore
-            .clone()
-            .acquire_owned()
+        if let Some((rem, until)) = state
+            .store
+            .active_upstream_retry_after_wait(id, Some(&model.alias))
             .await
-            .map_err(|_| ApiError::unavailable())?;
-        let state = state.clone();
-        let base = base.clone();
-        let adapter = adapter.clone();
-        let api_key = api_key.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = permit;
-            let started = Instant::now();
-            let endpoint = match adapter.as_str() {
-                "anthropic" => format!("{base}/messages"),
-                "gemini" => format!("{base}/models/{}:generateContent", model.upstream_model),
-                _ => format!("{base}/chat/completions"),
-            };
-            let client =
-                match crate::upstream::configured_client_for_endpoint(&state, &endpoint, timeout)
-                    .await
-                {
-                    Ok(client) => client,
-                    Err(_) => {
-                        return (
-                            model.alias,
-                            model.upstream_model,
-                            "error",
-                            None::<u16>,
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        );
-                    }
-                };
-            let req = match adapter.as_str() {
-                "anthropic" => client
-                    .post(&endpoint)
-                    .header("x-api-key", api_key.as_str())
-                    .header("anthropic-version", "2023-06-01")
-                    .json(&json!({
-                        "model": model.upstream_model,
-                        "max_tokens": 16,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })),
-                "gemini" => client
-                    .post(&endpoint)
-                    .header("x-goog-api-key", api_key.as_str())
-                    .json(&json!({
-                        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
-                        "generationConfig": {"maxOutputTokens": 16}
-                    })),
-                _ => client
-                    .post(&endpoint)
-                    .bearer_auth(api_key.as_str())
-                    .json(&json!({
-                        "model": model.upstream_model,
-                        "max_tokens": 16,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })),
-            };
-            let response = match req.send().await {
-                Ok(resp) => resp,
-                Err(_) => {
-                    return (
-                        model.alias,
-                        model.upstream_model,
-                        "error",
-                        None::<u16>,
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    );
+            .map_err(ApiError::from_store)?
+        {
+            blocked_retry_after_targets.push((model, rem, until));
+        } else {
+            ready_targets.push(model);
+        }
+    }
+    if ready_targets.is_empty() && !blocked_retry_after_targets.is_empty() {
+        let (_, rem, until) = blocked_retry_after_targets
+            .iter()
+            .min_by_key(|(_, rem, _)| *rem)
+            .cloned()
+            .unwrap_or_else(|| blocked_retry_after_targets[0].clone());
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+
+    let personal_owner = state
+        .store
+        .personal_vendor_organization(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let probe_payer = if personal_owner.is_some() {
+        "owner_account"
+    } else {
+        "platform"
+    };
+    let requested_aliases_for_fp: Option<Vec<String>> = input.aliases.as_ref().map(|aliases| {
+        let mut sorted: Vec<String> = aliases.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        sorted
+    });
+    let request_fingerprint = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(
+            json!({
+                "vendor_id": id,
+                "vendor_revision": vendor.revision,
+                "aliases": requested_aliases_for_fp,
+                "target_aliases": ready_targets.iter().map(|m| (&m.alias, &m.upstream_model)).collect::<Vec<_>>(),
+                "limit": limit,
+                "probe_budget_cap_nanos": budget_cap_nanos,
+                "probe_payer": probe_payer,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    };
+
+    let lease_owner = format!("health-probe-{}", Uuid::new_v4());
+    let job = match state
+        .store
+        .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            vendor_id: id,
+            provider_id: None,
+            job_kind: "health_probe",
+            expected_vendor_revision: Some(vendor.revision),
+            probe_budget_authorized: true,
+            probe_budget_cap_nanos: budget_cap_nanos,
+            probe_budget_currency: input.probe_budget_currency.code(),
+            probe_payer,
+            lease_owner: &lease_owner,
+            idempotency_key,
+            request_fingerprint: &request_fingerprint,
+            actor,
+        })
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        niu_storage::HealthProbeJobStart::Created(job) => job,
+        niu_storage::HealthProbeJobStart::Existing(existing) => {
+            if existing.status == "running" {
+                return Err(ApiError::conflict_message(
+                    "A health verification job with this idempotency_key is already running.",
+                ));
+            }
+            let mut snapshot = existing.coverage_diff;
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.insert("job_id".to_owned(), json!(existing.id));
+                obj.insert("replayed".to_owned(), json!(true));
+                obj.insert(
+                    "probe_budget_cap_nanos".to_owned(),
+                    json!(existing.probe_budget_cap_nanos),
+                );
+                obj.insert(
+                    "probe_spent_nanos".to_owned(),
+                    json!(existing.probe_spent_nanos),
+                );
+                return Ok(Json(json!({ "data": snapshot })));
+            }
+            return Ok(Json(json!({
+                "data": {
+                    "job_id": existing.id,
+                    "replayed": true,
+                    "probed": 0,
+                    "healthy": 0,
+                    "unhealthy": 0,
+                    "skipped": 0,
+                    "probe_budget_cap_nanos": existing.probe_budget_cap_nanos,
+                    "probe_spent_nanos": existing.probe_spent_nanos,
+                    "results": [],
                 }
-            };
-            let status = response.status();
-            let code = status.as_u16();
-            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if status.is_success() {
-                let _ = state
-                    .store
-                    .record_vendor_model_healthy(id, &model.alias, Some(i32::from(code)))
-                    .await;
-                return (
-                    model.alias,
-                    model.upstream_model,
-                    "healthy",
-                    Some(code),
-                    duration_ms,
-                );
-            }
-            if status == reqwest::StatusCode::FORBIDDEN {
-                let body = crate::provider_rejections::bounded_body(response).await;
-                let regional = serde_json::from_slice::<Value>(&body)
-                    .ok()
-                    .is_some_and(|value| {
-                        value.pointer("/error/message").and_then(Value::as_str)
-                            == Some("This model is not available in your region.")
-                    });
-                let health_status = if regional {
-                    "region_unavailable"
-                } else {
-                    "refused"
-                };
-                let _ = state
-                    .store
-                    .record_vendor_model_unhealthy(
-                        id,
-                        &model.alias,
-                        health_status,
-                        Some(403),
-                        ADMIN_PROBE_UNHEALTHY_TTL_SECS,
-                    )
-                    .await;
-                return (
-                    model.alias,
-                    model.upstream_model,
-                    health_status,
-                    Some(code),
-                    duration_ms,
-                );
-            }
-            if status == reqwest::StatusCode::NOT_FOUND {
-                let _ = state
-                    .store
-                    .record_vendor_model_unhealthy(
-                        id,
-                        &model.alias,
-                        "not_found",
-                        Some(404),
-                        ADMIN_PROBE_UNHEALTHY_TTL_SECS,
-                    )
-                    .await;
-                return (
-                    model.alias,
-                    model.upstream_model,
-                    "not_found",
-                    Some(code),
-                    duration_ms,
-                );
-            }
-            let outcome = if status == reqwest::StatusCode::UNAUTHORIZED {
-                "credentials_rejected"
-            } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                "rate_limited"
-            } else {
-                "error"
-            };
-            (
-                model.alias,
-                model.upstream_model,
-                outcome,
-                Some(code),
-                duration_ms,
-            )
+            })));
+        }
+    };
+
+    let mut probed = 0usize;
+    let mut healthy = 0usize;
+    let mut unhealthy = 0usize;
+    let mut skipped = 0usize;
+    let mut total_spent_nanos = 0_i64;
+    let mut recovered_any = false;
+    let mut results = Vec::with_capacity(ready_targets.len() + blocked_retry_after_targets.len());
+
+    for (blocked_model, rem, until) in blocked_retry_after_targets {
+        skipped += 1;
+        results.push(json!({
+            "alias": blocked_model.alias,
+            "upstream_model": blocked_model.upstream_model,
+            "status": "skipped_retry_after_active",
+            "http_status": Value::Null,
+            "duration_ms": 0,
+            "reserved_bound_nanos": Value::Null,
+            "actual_cost_nanos": Value::Null,
+            "retry_after_seconds": rem,
+            "retry_after_until": until,
         }));
     }
 
-    let mut healthy = 0usize;
-    let mut unhealthy = 0usize;
-    let mut results = Vec::with_capacity(handles.len());
-    for handle in handles {
-        if let Ok((alias, upstream_model, status, http_status, duration_ms)) = handle.await {
-            if status == "healthy" {
-                healthy += 1;
-            } else if matches!(status, "refused" | "region_unavailable" | "not_found") {
-                unhealthy += 1;
-            }
+    for model in ready_targets {
+        let started = Instant::now();
+        let pricing = state
+            .store
+            .resolve_verified_protocol_probe_pricing(id, &model.alias)
+            .await
+            .map_err(ApiError::from_store)?;
+        let Some(pricing) = pricing else {
+            skipped += 1;
             results.push(json!({
-                "alias": alias,
-                "upstream_model": upstream_model,
-                "status": status,
-                "http_status": http_status,
-                "duration_ms": duration_ms,
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_unpriced",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": Value::Null,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
             }));
+            continue;
+        };
+        let rates = super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
+        let Some(cap) = super::onboarding::verifiable_probe_hard_cap(
+            &vendor.adapter,
+            &vendor.api_base,
+            &model.upstream_model,
+            &rates,
+            input.probe_budget_currency.code(),
+        ) else {
+            skipped += 1;
+            results.push(json!({
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_unbounded",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": Value::Null,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
+            }));
+            continue;
+        };
+        let Some(reserved_bound_nanos) = rates.conservative_probe_bound_nanos(&cap) else {
+            skipped += 1;
+            results.push(json!({
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_unbounded",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": Value::Null,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
+            }));
+            continue;
+        };
+
+        let decision = state
+            .store
+            .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
+                job_id: job.id,
+                lease_owner: &lease_owner,
+                claim_generation: job.claim_generation,
+                vendor_id: id,
+                provider_id: job.provider_id.or(pricing.provider_id),
+                vendor_revision: vendor.revision,
+                model_alias: &model.alias,
+                upstream_model: &model.upstream_model,
+                currency: &rates.currency,
+                reserved_bound_nanos,
+                rate_snapshot: &rates.rate_snapshot,
+            })
+            .await
+            .map_err(ApiError::from_store)?;
+
+        if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+            skipped += 1;
+            results.push(json!({
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_budget_exhausted",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": reserved_bound_nanos,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
+            }));
+            continue;
         }
+
+        probed += 1;
+        let outcome = super::onboarding::run_single_bounded_probe(
+            &state,
+            &vendor.adapter,
+            &vendor.api_base,
+            &api_key,
+            &model.upstream_model,
+            &rates,
+            &cap,
+        )
+        .await;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        let _ = state
+            .store
+            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                job_id: job.id,
+                lease_owner: &lease_owner,
+                claim_generation: job.claim_generation,
+                model_alias: &model.alias,
+                new_state: outcome.ledger_state,
+                http_status: outcome.http_status,
+                response_model: outcome.response_model.as_deref(),
+                usage_json: outcome.usage.as_ref(),
+                actual_cost_nanos: outcome.actual_cost_nanos,
+                prompt_tokens: outcome.prompt_tokens,
+                cached_input_tokens: outcome.cached_input_tokens,
+                completion_tokens: outcome.completion_tokens,
+                reasoning_tokens: outcome.reasoning_tokens,
+            })
+            .await;
+
+        let settled_cost = match outcome.ledger_state {
+            "confirmed_not_executed" => 0,
+            "confirmed_verified" | "confirmed_unverified" => outcome.actual_cost_nanos.unwrap_or(0),
+            _ => reserved_bound_nanos,
+        };
+        total_spent_nanos = total_spent_nanos.saturating_add(settled_cost);
+
+        let status_label = match outcome.ledger_state {
+            "confirmed_verified" => {
+                let recovered = state
+                    .store
+                    .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
+                        vendor_id: id,
+                        expected_vendor_revision: vendor.revision,
+                        model_alias: &model.alias,
+                        expected_upstream_model: &model.upstream_model,
+                        http_status: outcome.http_status,
+                        source: "bounded_probe",
+                        job_id: job.id,
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, job_id = %job.id, "Could not persist model recovery");
+                        false
+                    });
+                if recovered {
+                    recovered_any = true;
+                    healthy += 1;
+                    "healthy"
+                } else {
+                    unhealthy += 1;
+                    "uncertain"
+                }
+            }
+            "confirmed_unverified" => "capability_unconfirmed",
+            "dispatched_uncertain" => "uncertain",
+            _ => {
+                let retry_after_i32 = outcome
+                    .retry_after_seconds
+                    .and_then(|s| i32::try_from(s).ok());
+                if outcome.regional_rejection || outcome.http_status == Some(451) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "region_unavailable",
+                            outcome.http_status.or(Some(451)),
+                            900,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "region_unavailable"
+                } else if outcome.http_status == Some(403) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "refused",
+                            Some(403),
+                            30,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "refused"
+                } else if outcome.http_status == Some(404) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "not_found",
+                            Some(404),
+                            30,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "not_found"
+                } else if outcome.http_status == Some(429) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "rate_limited",
+                            Some(429),
+                            30,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "rate_limited"
+                } else if outcome.http_status == Some(401) {
+                    "credentials_rejected"
+                } else {
+                    "error"
+                }
+            }
+        };
+
+        results.push(json!({
+            "alias": model.alias,
+            "upstream_model": model.upstream_model,
+            "status": status_label,
+            "http_status": outcome.http_status,
+            "duration_ms": duration_ms,
+            "reserved_bound_nanos": reserved_bound_nanos,
+            "actual_cost_nanos": outcome.actual_cost_nanos,
+            "retry_after_seconds": outcome.retry_after_seconds,
+        }));
     }
-    Ok(Json(json!({
-        "data": {
-            "probed": results.len(),
-            "healthy": healthy,
-            "unhealthy": unhealthy,
-            "results": results,
-        }
-    })))
+
+    let summary = json!({
+        "job_id": job.id,
+        "replayed": false,
+        "probed": probed,
+        "healthy": healthy,
+        "unhealthy": unhealthy,
+        "skipped": skipped,
+        "probe_budget_cap_nanos": budget_cap_nanos,
+        "probe_spent_nanos": total_spent_nanos,
+        "results": results,
+    });
+    let _ = state
+        .store
+        .finish_protocol_qualification_job(
+            job.id,
+            &lease_owner,
+            job.claim_generation,
+            "succeeded",
+            summary.clone(),
+            None,
+            None,
+            None,
+        )
+        .await;
+    if recovered_any {
+        super::publication::invalidate_local_snapshot();
+    }
+    Ok(Json(json!({ "data": summary })))
 }
 
 /// ```openapi
@@ -3706,37 +4572,18 @@ pub async fn probe_model_health(
 ///   "method": "delete",
 ///   "operation": {
 ///     "operationId": "clearVendorModelHealth",
-///     "summary": "Clear per-model upstream health exclusions for a Provider connection",
-///     "description": "Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.",
+///     "summary": "Manual health-flag bypass rejected (verification evidence required)",
+///     "description": "Platform administration required. Manual clearing of per-model health isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a budgeted verification probe via POST /api/v1/admin/providers/connections/{id}/health or wait for automatic bounded recovery.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
 ///       {"name": "alias", "in": "query", "required": false, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}
 ///     ],
 ///     "responses": {
-///       "200": {
-///         "description": "Count of cleared per-model health entries wrapped in data.",
-///         "content": {
-///           "application/json": {
-///             "schema": {
-///               "type": "object",
-///               "required": ["data"],
-///               "properties": {
-///                 "data": {
-///                   "type": "object",
-///                   "required": ["cleared"],
-///                   "properties": {
-///                     "cleared": {"type": "integer", "minimum": 0}
-///                   }
-///                 }
-///               }
-///             }
-///           }
-///         }
-///       },
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
-///       "404": {"description": "Provider connection does not exist."}
+///       "404": {"description": "Provider connection does not exist."},
+///       "409": {"description": "Manual health-flag clearing without new valid execution evidence is rejected."}
 ///     },
 ///     "x-niu-implementation": "implemented"
 ///   }
@@ -3745,7 +4592,7 @@ pub async fn probe_model_health(
 pub async fn clear_model_health(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Query(query): Query<ClearModelHealthQuery>,
+    Query(_query): Query<ClearModelHealthQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
@@ -3755,12 +4602,1294 @@ pub async fn clear_model_health(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
-    let cleared = state
+    Err(ApiError::verification_evidence_required(
+        "Model health isolation cannot be cleared manually without new valid execution evidence. Run a budgeted verification probe via POST /health with explicit probe_budget_authorized=true or allow automatic recovery to verify.",
+    ))
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeProtocolKind {
+    Messages,
+    Responses,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QualifyModelProtocolsInput {
+    alias: String,
+    #[serde(default)]
+    protocols: Option<Vec<NativeProtocolKind>>,
+    #[serde(default = "default_true")]
+    apply_verified: bool,
+    #[serde(default)]
+    expected_revision: Option<i64>,
+    #[serde(default)]
+    probe_budget_authorized: bool,
+    #[serde(default)]
+    probe_budget_cap_nanos: Option<i64>,
+    #[serde(default)]
+    probe_budget_currency: super::onboarding::ProbeCurrency,
+    idempotency_key: Uuid,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+const DEFAULT_PROTOCOL_PROBE_BUDGET_CAP_NANOS: i64 = 2_000_000; // $0.002 USD
+const MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS: i64 = 50_000_000; // $0.05 USD
+const PROTOCOL_PROBE_MAX_INPUT_TOKENS: i64 = 64;
+const PROTOCOL_PROBE_MAX_OUTPUT_TOKENS: i64 = 32;
+
+fn protocol_probe_upper_bound_nanos(
+    pricing: &niu_storage::VerifiedProtocolProbePricing,
+) -> Option<i64> {
+    super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(pricing)
+        .conservative_probe_bound_nanos(&super::onboarding::ProbeHardCap {
+            max_prompt_tokens: PROTOCOL_PROBE_MAX_INPUT_TOKENS,
+            max_output_tokens: PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
+            max_thinking_tokens: 0,
+            gemini_disable_thinking: false,
+            text_only_modality: false,
+        })
+}
+
+fn protocol_reasoning(usage: &Value) -> Option<i64> {
+    usage
+        .pointer("/output_tokens_details/reasoning_tokens")
+        .or_else(|| usage.pointer("/completion_tokens_details/reasoning_tokens"))
+        .and_then(Value::as_i64)
+}
+
+fn protocol_probe_actual_cost_nanos(
+    pricing: &niu_storage::VerifiedProtocolProbePricing,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+    cached_tokens: Option<i64>,
+    usage: &Value,
+) -> Option<i64> {
+    super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(pricing).protocol_cost(
+        prompt_tokens,
+        completion_tokens,
+        cached_tokens.unwrap_or(0),
+        protocol_reasoning(usage).unwrap_or(0),
+        usage,
+    )
+}
+
+fn protocol_probe_slot_alias(alias: &str, suffix: &str) -> String {
+    let max_prefix = 255usize.saturating_sub(suffix.len());
+    let prefix: String = alias.chars().take(max_prefix).collect();
+    format!("{prefix}{suffix}")
+}
+
+fn extract_messages_usage(body: &Value) -> Option<(i64, i64, Option<i64>, Value)> {
+    let u = body.get("usage")?.as_object()?;
+    let input = u.get("input_tokens").and_then(Value::as_i64)?;
+    let output = u.get("output_tokens").and_then(Value::as_i64)?;
+    if input < 0 || output < 0 {
+        return None;
+    }
+    let cached = u
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_i64)
+        .filter(|&v| v >= 0);
+    let cache_write = u
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_i64)
+        .filter(|&v| v >= 0);
+    let aggregate_input = input
+        .saturating_add(cached.unwrap_or(0))
+        .saturating_add(cache_write.unwrap_or(0));
+    Some((aggregate_input, output, cached, Value::Object(u.clone())))
+}
+
+fn extract_messages_sse_usage(body: &str) -> Option<(i64, i64, Option<i64>, Value)> {
+    let mut input: Option<i64> = None;
+    let mut output: Option<i64> = None;
+    let mut cached: Option<i64> = None;
+    let mut cache_write: Option<i64> = None;
+    for line in body.lines() {
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(data.trim()) else {
+            continue;
+        };
+        if let Some(u) = val.pointer("/message/usage").and_then(Value::as_object) {
+            if let Some(v) = u.get("input_tokens").and_then(Value::as_i64) {
+                input = Some(v);
+            }
+            if let Some(v) = u.get("output_tokens").and_then(Value::as_i64) {
+                output = Some(output.unwrap_or(0).max(v));
+            }
+            if let Some(v) = u.get("cache_read_input_tokens").and_then(Value::as_i64) {
+                cached = Some(v);
+            }
+            if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_i64) {
+                cache_write = Some(v);
+            }
+        }
+        if let Some(u) = val.get("usage").and_then(Value::as_object) {
+            if let Some(v) = u.get("input_tokens").and_then(Value::as_i64) {
+                input = Some(input.unwrap_or(0).max(v));
+            }
+            if let Some(v) = u.get("output_tokens").and_then(Value::as_i64) {
+                output = Some(output.unwrap_or(0).max(v));
+            }
+            if let Some(v) = u.get("cache_read_input_tokens").and_then(Value::as_i64) {
+                cached = Some(v);
+            }
+            if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_i64) {
+                cache_write = Some(v);
+            }
+        }
+    }
+    let (Some(i), Some(o)) = (input, output) else {
+        return None;
+    };
+    if i < 0 || o < 0 {
+        return None;
+    }
+    let agg = i
+        .saturating_add(cached.unwrap_or(0))
+        .saturating_add(cache_write.unwrap_or(0));
+    Some((
+        agg,
+        o,
+        cached,
+        json!({
+            "input_tokens": i,
+            "output_tokens": o,
+            "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": cache_write
+        }),
+    ))
+}
+
+fn extract_responses_usage(body: &Value) -> Option<(i64, i64, Option<i64>, Value)> {
+    let u = body.get("usage")?.as_object()?;
+    let input = u
+        .get("input_tokens")
+        .or_else(|| u.get("prompt_tokens"))
+        .and_then(Value::as_i64)?;
+    let output = u
+        .get("output_tokens")
+        .or_else(|| u.get("completion_tokens"))
+        .and_then(Value::as_i64)?;
+    if input < 0 || output < 0 {
+        return None;
+    }
+    let cached = body
+        .pointer("/usage/input_tokens_details/cached_tokens")
+        .or_else(|| body.pointer("/usage/prompt_tokens_details/cached_tokens"))
+        .and_then(Value::as_i64)
+        .filter(|&v| v >= 0);
+    Some((input, output, cached, Value::Object(u.clone())))
+}
+
+fn has_native_messages_structure_and_usage(body: &Value) -> (bool, bool) {
+    let Some(obj) = body.as_object() else {
+        return (false, false);
+    };
+    let has_content_array = obj.get("content").and_then(Value::as_array).is_some();
+    let has_message_shape = obj.get("type").and_then(Value::as_str) == Some("message")
+        || obj.get("role").and_then(Value::as_str) == Some("assistant")
+        || obj
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty());
+    let has_native_structure = has_content_array && has_message_shape;
+    let has_usage = extract_messages_usage(body).is_some();
+    (has_native_structure, has_usage)
+}
+
+fn has_native_messages_sse_events(body: &str) -> bool {
+    body.contains("event: message_start")
+        || body.contains("\"type\":\"message_start\"")
+        || body.contains("\"type\": \"message_start\"")
+        || body.contains("event: message_delta")
+        || body.contains("\"type\":\"message_delta\"")
+        || body.contains("event: content_block_delta")
+        || body.contains("\"type\":\"content_block_delta\"")
+}
+
+fn has_native_responses_structure_and_usage(body: &Value) -> (bool, bool) {
+    let Some(obj) = body.as_object() else {
+        return (false, false);
+    };
+    let has_object = obj.get("object").and_then(Value::as_str) == Some("response");
+    let has_id_and_output = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+        && obj.get("output").and_then(Value::as_array).is_some();
+    let has_native_structure = has_object || has_id_and_output;
+    let has_usage = extract_responses_usage(body).is_some();
+    (has_native_structure, has_usage)
+}
+
+fn is_deterministic_non_executing_http_status(status: u16) -> bool {
+    matches!(
+        status,
+        400 | 401 | 402 | 403 | 404 | 405 | 413 | 415 | 422 | 429 | 451 | 501
+    )
+}
+
+struct RecordedProtocolProbe {
+    verified: bool,
+    http_status: Option<i32>,
+    has_native_structure: bool,
+    has_usage: bool,
+    settlement_status: &'static str,
+    reserved_bound_nanos: i64,
+    actual_cost_nanos: Option<i64>,
+    detail: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_budgeted_protocol_probe(
+    state: &AppState,
+    job_id: Uuid,
+    lease_owner: &str,
+    claim_generation: i64,
+    vendor_id: Uuid,
+    vendor_revision: i64,
+    provider_id: Option<Uuid>,
+    slot_alias: &str,
+    upstream_model: &str,
+    pricing: &niu_storage::VerifiedProtocolProbePricing,
+    rate_snapshot: &Value,
+    reserved_bound_nanos: i64,
+    endpoint: &str,
+    adapter: &str,
+    api_key: &str,
+    payload: Value,
+    is_messages: bool,
+    is_stream: bool,
+) -> Result<RecordedProtocolProbe, ApiError> {
+    let decision = state
         .store
-        .clear_vendor_model_health(id, query.alias.as_deref())
+        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
+            job_id,
+            lease_owner,
+            claim_generation,
+            vendor_id,
+            vendor_revision,
+            provider_id,
+            model_alias: slot_alias,
+            upstream_model,
+            currency: &pricing.currency,
+            reserved_bound_nanos,
+            rate_snapshot,
+        })
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": { "cleared": cleared } })))
+    if !matches!(decision, niu_storage::ProbeDispatchDecision::DispatchNow) {
+        return Ok(RecordedProtocolProbe {
+            verified: false,
+            http_status: None,
+            has_native_structure: false,
+            has_usage: false,
+            settlement_status: "released_not_executed",
+            reserved_bound_nanos: 0,
+            actual_cost_nanos: Some(0),
+            detail: Some(
+                "Probe budget cap exhausted before dispatching this protocol check".to_owned(),
+            ),
+        });
+    }
+
+    let timeout = Duration::from_secs(12);
+    let client =
+        match crate::upstream::configured_client_for_endpoint(state, endpoint, timeout).await {
+            Ok(c) => c,
+            Err(_) => {
+                let _ = state
+                    .store
+                    .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                        job_id,
+                        lease_owner,
+                        claim_generation,
+                        model_alias: slot_alias,
+                        new_state: "confirmed_not_executed",
+                        http_status: None,
+                        response_model: None,
+                        usage_json: None,
+                        prompt_tokens: None,
+                        cached_input_tokens: None,
+                        completion_tokens: None,
+                        reasoning_tokens: None,
+                        actual_cost_nanos: Some(0),
+                    })
+                    .await;
+                return Ok(RecordedProtocolProbe {
+                    verified: false,
+                    http_status: None,
+                    has_native_structure: false,
+                    has_usage: false,
+                    settlement_status: "released_not_executed",
+                    reserved_bound_nanos,
+                    actual_cost_nanos: Some(0),
+                    detail: Some("Endpoint disallowed by outbound security policy".to_owned()),
+                });
+            }
+        };
+
+    let mut req = client.post(endpoint).header(
+        "accept",
+        if is_stream {
+            "text/event-stream"
+        } else {
+            "application/json"
+        },
+    );
+    if is_messages {
+        req = req.header("anthropic-version", "2023-06-01");
+        req = if adapter == "anthropic" {
+            req.header("x-api-key", api_key)
+        } else {
+            req.bearer_auth(api_key)
+        };
+    } else {
+        req = req.bearer_auth(api_key);
+    }
+
+    let response = match req.json(&payload).send().await {
+        Ok(r) => r,
+        Err(err) => {
+            let deterministic_before_send = err.is_connect() && !err.is_timeout();
+            let (new_state, settlement_status, actual_cost) = if deterministic_before_send {
+                ("confirmed_not_executed", "released_not_executed", Some(0))
+            } else {
+                ("dispatched_uncertain", "reconciliation_required", None)
+            };
+            let _ = state
+                .store
+                .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                    job_id,
+                    lease_owner,
+                    claim_generation,
+                    model_alias: slot_alias,
+                    new_state,
+                    http_status: None,
+                    response_model: None,
+                    usage_json: None,
+                    prompt_tokens: None,
+                    cached_input_tokens: None,
+                    completion_tokens: None,
+                    reasoning_tokens: None,
+                    actual_cost_nanos: actual_cost,
+                })
+                .await;
+            return Ok(RecordedProtocolProbe {
+                verified: false,
+                http_status: None,
+                has_native_structure: false,
+                has_usage: false,
+                settlement_status,
+                reserved_bound_nanos,
+                actual_cost_nanos: actual_cost,
+                detail: Some(format!("Upstream transport error: {}", err.without_url())),
+            });
+        }
+    };
+
+    let status_u16 = response.status().as_u16();
+    let status_i32 = i32::from(status_u16);
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if !(200..300).contains(&status_u16) {
+        let deterministic = is_deterministic_non_executing_http_status(status_u16);
+        let (new_state, settlement_status, actual_cost) = if deterministic {
+            ("confirmed_not_executed", "released_not_executed", Some(0))
+        } else {
+            ("dispatched_uncertain", "reconciliation_required", None)
+        };
+        let _ = state
+            .store
+            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                job_id,
+                lease_owner,
+                claim_generation,
+                model_alias: slot_alias,
+                new_state,
+                http_status: Some(status_i32),
+                response_model: None,
+                usage_json: None,
+                prompt_tokens: None,
+                cached_input_tokens: None,
+                completion_tokens: None,
+                reasoning_tokens: None,
+                actual_cost_nanos: actual_cost,
+            })
+            .await;
+        return Ok(RecordedProtocolProbe {
+            verified: false,
+            http_status: Some(status_i32),
+            has_native_structure: false,
+            has_usage: false,
+            settlement_status,
+            reserved_bound_nanos,
+            actual_cost_nanos: actual_cost,
+            detail: Some(format!("Upstream returned HTTP {status_u16}")),
+        });
+    }
+
+    let bytes = match response.bytes().await {
+        Ok(b) if b.len() <= 256 * 1024 => b,
+        _ => {
+            let _ = state
+                .store
+                .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                    job_id,
+                    lease_owner,
+                    claim_generation,
+                    model_alias: slot_alias,
+                    new_state: "dispatched_uncertain",
+                    http_status: Some(status_i32),
+                    response_model: None,
+                    usage_json: None,
+                    prompt_tokens: None,
+                    cached_input_tokens: None,
+                    completion_tokens: None,
+                    reasoning_tokens: None,
+                    actual_cost_nanos: None,
+                })
+                .await;
+            return Ok(RecordedProtocolProbe {
+                verified: false,
+                http_status: Some(status_i32),
+                has_native_structure: false,
+                has_usage: false,
+                settlement_status: "reconciliation_required",
+                reserved_bound_nanos,
+                actual_cost_nanos: None,
+                detail: Some("Upstream 2xx body unreadable or exceeded 256 KiB bound".to_owned()),
+            });
+        }
+    };
+
+    if is_stream {
+        let text = std::str::from_utf8(&bytes).unwrap_or("");
+        let has_native_structure =
+            content_type.contains("text/event-stream") && has_native_messages_sse_events(text);
+        let usage_extracted = extract_messages_sse_usage(text);
+        let has_usage = usage_extracted.is_some();
+        let verified = has_native_structure && has_usage;
+        let (prompt_tokens, completion_tokens, cached_tokens, usage_json) = match usage_extracted {
+            Some((p, c, ca, u)) => (Some(p), Some(c), ca, Some(u)),
+            None => (None, None, None, None),
+        };
+        let actual_cost = match (prompt_tokens, completion_tokens, usage_json.as_ref()) {
+            (Some(p), Some(c), Some(u)) => {
+                protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens, u)
+            }
+            _ => None,
+        };
+        let (new_state, settlement_status) = match (verified, actual_cost.is_some()) {
+            (true, true) => ("confirmed_verified", "settled"),
+            (false, true) => ("confirmed_unverified", "settled"),
+            _ => ("dispatched_uncertain", "reconciliation_required"),
+        };
+        let _ = state
+            .store
+            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                job_id,
+                lease_owner,
+                claim_generation,
+                model_alias: slot_alias,
+                new_state,
+                http_status: Some(status_i32),
+                response_model: None,
+                usage_json: usage_json.as_ref(),
+                prompt_tokens,
+                cached_input_tokens: cached_tokens,
+                completion_tokens,
+                reasoning_tokens: usage_json.as_ref().and_then(protocol_reasoning),
+                actual_cost_nanos: actual_cost,
+            })
+            .await;
+        let detail = if verified {
+            None
+        } else if !has_native_structure {
+            Some("Streaming /v1/messages did not return native Anthropic SSE events".to_owned())
+        } else {
+            Some(
+                "Streaming /v1/messages lacked native usage counts; marked pending reconciliation"
+                    .to_owned(),
+            )
+        };
+        return Ok(RecordedProtocolProbe {
+            verified,
+            http_status: Some(status_i32),
+            has_native_structure,
+            has_usage,
+            settlement_status,
+            reserved_bound_nanos,
+            actual_cost_nanos: actual_cost,
+            detail,
+        });
+    }
+
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        let _ = state
+            .store
+            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                job_id,
+                lease_owner,
+                claim_generation,
+                model_alias: slot_alias,
+                new_state: "dispatched_uncertain",
+                http_status: Some(status_i32),
+                response_model: None,
+                usage_json: None,
+                prompt_tokens: None,
+                cached_input_tokens: None,
+                completion_tokens: None,
+                reasoning_tokens: None,
+                actual_cost_nanos: None,
+            })
+            .await;
+        return Ok(RecordedProtocolProbe {
+            verified: false,
+            http_status: Some(status_i32),
+            has_native_structure: false,
+            has_usage: false,
+            settlement_status: "reconciliation_required",
+            reserved_bound_nanos,
+            actual_cost_nanos: None,
+            detail: Some(
+                "Upstream 2xx response was not valid JSON; marked pending reconciliation"
+                    .to_owned(),
+            ),
+        });
+    };
+
+    let (has_native_structure, has_usage, usage_extracted) = if is_messages {
+        let (s, u) = has_native_messages_structure_and_usage(&parsed);
+        (s, u, extract_messages_usage(&parsed))
+    } else {
+        let (s, u) = has_native_responses_structure_and_usage(&parsed);
+        (s, u, extract_responses_usage(&parsed))
+    };
+    let response_model = parsed
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let verified = has_native_structure && has_usage;
+    let (prompt_tokens, completion_tokens, cached_tokens, usage_json) = match usage_extracted {
+        Some((p, c, ca, u)) => (Some(p), Some(c), ca, Some(u)),
+        None => (None, None, None, None),
+    };
+    let actual_cost = match (prompt_tokens, completion_tokens, usage_json.as_ref()) {
+        (Some(p), Some(c), Some(u)) => {
+            protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens, u)
+        }
+        _ => None,
+    };
+    let (new_state, settlement_status) = match (verified, actual_cost.is_some()) {
+        (true, true) => ("confirmed_verified", "settled"),
+        (false, true) => ("confirmed_unverified", "settled"),
+        _ => ("dispatched_uncertain", "reconciliation_required"),
+    };
+    let _ = state
+        .store
+        .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+            job_id,
+            lease_owner,
+            claim_generation,
+            model_alias: slot_alias,
+            new_state,
+            http_status: Some(status_i32),
+            response_model: response_model.as_deref(),
+            usage_json: usage_json.as_ref(),
+            prompt_tokens,
+            cached_input_tokens: cached_tokens,
+            completion_tokens,
+            reasoning_tokens: usage_json.as_ref().and_then(protocol_reasoning),
+            actual_cost_nanos: actual_cost,
+        })
+        .await;
+    let detail = if verified {
+        None
+    } else if !has_native_structure {
+        Some(if is_messages {
+            "Response lacked native Anthropic Messages structure (content array)".to_owned()
+        } else {
+            "Response lacked native OpenAI Responses structure (object='response' or output array)"
+                .to_owned()
+        })
+    } else {
+        Some("Response lacked native token usage counts; marked pending reconciliation".to_owned())
+    };
+    Ok(RecordedProtocolProbe {
+        verified,
+        http_status: Some(status_i32),
+        has_native_structure,
+        has_usage,
+        settlement_status,
+        reserved_bound_nanos,
+        actual_cost_nanos: actual_cost,
+        detail,
+    })
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/connections/{id}/protocols",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "qualifyProviderModelProtocols",
+///     "summary": "Live-verify native Messages and Responses support on a Provider model under bounded probe authorization",
+///     "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records every probe attempt in vendor_onboarding_job_probes and platform_probe_expenses before dispatch; replays with the same idempotency_key return durable results without re-sending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.",
+///     "security": [{"bearerAuth": []}],
+///     "parameters": [
+///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["alias", "probe_budget_authorized", "idempotency_key"],
+///             "properties": {
+///               "alias": {"type": "string", "minLength": 1, "maxLength": 200},
+///               "protocols": {
+///                 "type": "array",
+///                 "minItems": 1,
+///                 "maxItems": 2,
+///                 "items": {"type": "string", "enum": ["messages", "responses"]}
+///               },
+///               "apply_verified": {"type": "boolean", "default": true},
+///               "expected_revision": {"type": "integer", "minimum": 1},
+///               "probe_budget_authorized": {"type": "boolean"},
+///               "probe_budget_currency": {"type":"string","enum":["USD","CNY"],"default":"USD"},
+///               "probe_budget_cap_nanos": {"type": "integer", "minimum": 0, "maximum": 50000000},
+///               "idempotency_key": {"type": "string", "format": "uuid"}
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Per-protocol live qualification outcomes, recorded platform probe expense accounting, and resulting model capabilities.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "$ref": "#/components/schemas/ProviderModelProtocolQualificationResult"
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {"description": "Missing probe authorization, exceeded budget cap, or incompatible connection/model."},
+///       "401": {"description": "Invalid or expired administrative credential."},
+///       "403": {"description": "Platform administration permission required."},
+///       "404": {"description": "Provider connection or model alias does not exist."},
+///       "409": {"description": "Missing verified procurement pricing or concurrent model revision conflict."}
+///     },
+///     "x-niu-implementation": "implemented"
+///   },
+///   "schemas": {
+///     "NativeProtocolQualificationOutcome": {
+///       "type": "object",
+///       "additionalProperties": false,
+///       "required": ["verified", "http_status", "has_native_structure", "has_usage", "settlement_status", "reserved_bound_nanos", "actual_cost_nanos", "detail"],
+///       "properties": {
+///         "verified": {"type": "boolean"},
+///         "streaming_verified": {"type": "boolean"},
+///         "http_status": {"type": ["integer", "null"]},
+///         "has_native_structure": {"type": "boolean"},
+///         "has_usage": {"type": "boolean"},
+///         "settlement_status": {"type": "string", "enum": ["settled", "reconciliation_required", "released_not_executed"]},
+///         "reserved_bound_nanos": {"type": "integer", "minimum": 0},
+///         "actual_cost_nanos": {"type": ["integer", "null"], "minimum": 0},
+///         "detail": {"type": ["string", "null"]}
+///       }
+///     },
+///     "ProviderModelProtocolQualificationResult": {
+///       "type": "object",
+///       "additionalProperties": false,
+///       "required": ["job_id", "replayed", "vendor_id", "alias", "upstream_model", "currency", "probe_payer", "probe_budget_cap_nanos", "reserved_bound_nanos", "actual_cost_nanos", "has_uncertain_expense", "applied", "model_revision", "results", "capabilities"],
+///       "properties": {
+///         "job_id": {"type": "string", "format": "uuid"},
+///         "replayed": {"type": "boolean"},
+///         "vendor_id": {"type": "string", "format": "uuid"},
+///         "alias": {"type": "string"},
+///         "upstream_model": {"type": "string"},
+///         "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+///         "probe_payer": {"type": "string", "enum": ["platform", "owner_account"]},
+///         "probe_budget_cap_nanos": {"type": "integer", "minimum": 0},
+///         "reserved_bound_nanos": {"type": "integer", "minimum": 0},
+///         "actual_cost_nanos": {"type": ["integer", "null"], "minimum": 0},
+///         "has_uncertain_expense": {"type": "boolean"},
+///         "applied": {"type": "boolean"},
+///         "model_revision": {"type": "integer", "minimum": 1},
+///         "results": {
+///           "type": "object",
+///           "additionalProperties": false,
+///           "properties": {
+///             "messages": {"$ref": "#/components/schemas/NativeProtocolQualificationOutcome"},
+///             "responses": {"$ref": "#/components/schemas/NativeProtocolQualificationOutcome"}
+///           }
+///         },
+///         "capabilities": {"$ref": "#/components/schemas/VendorCapabilities"}
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn qualify_model_protocols(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(input): Json<QualifyModelProtocolsInput>,
+) -> Result<Json<Value>, ApiError> {
+    let authorization = state.authorize_platform_headers(&headers).await?;
+    let actor = match authorization {
+        crate::state::AdminAuthorization::Operator(op) => {
+            niu_storage::OperatorAuditActor::Operator(op.id)
+        }
+        crate::state::AdminAuthorization::Installation => {
+            niu_storage::OperatorAuditActor::Installation
+        }
+    };
+    if !input.probe_budget_authorized {
+        return Err(ApiError::invalid_request(
+            "Native protocol verification requires explicit probe_budget_authorized=true for bounded paid probes.",
+        ));
+    }
+    let budget_cap_nanos = input
+        .probe_budget_cap_nanos
+        .unwrap_or(DEFAULT_PROTOCOL_PROBE_BUDGET_CAP_NANOS);
+    if !(0..=MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS).contains(&budget_cap_nanos) {
+        return Err(ApiError::invalid_request(
+            "probe_budget_cap_nanos must be between 0 and 50000000",
+        ));
+    }
+    let vendor = state
+        .store
+        .vendor(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    if !matches!(
+        vendor.adapter.as_str(),
+        "openai" | "openrouter" | "anthropic"
+    ) {
+        return Err(ApiError::invalid_request(
+            "Native Messages/Responses qualification requires an openai, openrouter, or anthropic connection",
+        ));
+    }
+    if !vendor.has_credential {
+        return Err(ApiError::invalid_request(
+            "Provider connection has no stored API key",
+        ));
+    }
+    let models = state
+        .store
+        .vendor_models(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let target = models
+        .into_iter()
+        .find(|m| m.alias == input.alias)
+        .ok_or_else(ApiError::not_found)?;
+    if target.capabilities.get("video_schema").is_some()
+        || target
+            .capabilities
+            .get("supports_embeddings")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err(ApiError::invalid_request(
+            "Video and embedding models do not support native Messages/Responses qualification",
+        ));
+    }
+    let protocols = input.protocols.unwrap_or_else(|| {
+        if vendor.adapter == "anthropic" {
+            vec![NativeProtocolKind::Messages]
+        } else {
+            vec![NativeProtocolKind::Messages, NativeProtocolKind::Responses]
+        }
+    });
+    if protocols.is_empty() {
+        return Err(ApiError::invalid_request(
+            "Specify at least one native protocol (messages or responses)",
+        ));
+    }
+    if vendor.adapter == "anthropic" && protocols.contains(&NativeProtocolKind::Responses) {
+        return Err(ApiError::invalid_request(
+            "Responses protocol qualification requires an OpenAI-compatible connection",
+        ));
+    }
+    if let Some((rem, until)) = state
+        .store
+        .active_upstream_retry_after_wait(id, Some(&target.alias))
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+
+    let pricing = state
+        .store
+        .resolve_verified_protocol_probe_pricing(id, &target.alias)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(|| {
+            ApiError::conflict_message(
+                "Verified procurement pricing is required before dispatching paid native protocol probes.",
+            )
+        })?;
+    let per_call_bound = protocol_probe_upper_bound_nanos(&pricing).ok_or_else(|| {
+        ApiError::invalid_request("Could not compute a bounded probe cost from verified pricing")
+    })?;
+    let planned_calls = i64::from(protocols.contains(&NativeProtocolKind::Messages)) * 2
+        + i64::from(protocols.contains(&NativeProtocolKind::Responses));
+    let total_planned_bound = per_call_bound
+        .checked_mul(planned_calls)
+        .ok_or_else(|| ApiError::invalid_request("Probe upper-bound cost overflowed"))?;
+    if total_planned_bound > 0 && input.probe_budget_currency.code() != pricing.currency {
+        return Err(ApiError::invalid_request(
+            "Verification budget currency does not match the purchase price.",
+        ));
+    }
+    if total_planned_bound > budget_cap_nanos {
+        return Err(ApiError::invalid_request_owned(format!(
+            "Conservative probe upper bound ({total_planned_bound} nanos {}) exceeds authorized probe_budget_cap_nanos ({budget_cap_nanos})",
+            pricing.currency
+        )));
+    }
+
+    let ciphertext = state
+        .store
+        .vendor_credential_ciphertext(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or_else(|| ApiError::invalid_request("Provider connection has no stored API key"))?;
+    let api_key = state
+        .vendor_cipher
+        .as_ref()
+        .ok_or_else(ApiError::unavailable)?
+        .open(id, &ciphertext)
+        .map_err(|_| ApiError::unavailable())?;
+
+    let personal_owner = state
+        .store
+        .personal_vendor_organization(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let probe_payer = if personal_owner.is_some() {
+        "owner_account"
+    } else {
+        "platform"
+    };
+    let proto_request_fingerprint = {
+        use sha2::{Digest, Sha256};
+        let mut proto_names: Vec<&str> = protocols
+            .iter()
+            .map(|p| match p {
+                NativeProtocolKind::Messages => "messages",
+                NativeProtocolKind::Responses => "responses",
+            })
+            .collect();
+        proto_names.sort_unstable();
+        proto_names.dedup();
+        let mut hasher = Sha256::new();
+        hasher.update(
+            json!({
+                "vendor_id": id,
+                "vendor_revision": vendor.revision,
+                "alias": target.alias,
+                "upstream_model": target.upstream_model,
+                "protocols": proto_names,
+                "apply_verified": input.apply_verified,
+                "probe_budget_cap_nanos": budget_cap_nanos,
+                "probe_payer": probe_payer,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    };
+    let lease_owner = format!("protocol-qual-{}", Uuid::new_v4());
+    let started = state
+        .store
+        .begin_protocol_qualification_job(niu_storage::BeginProtocolQualificationJobInput {
+            vendor_id: id,
+            provider_id: pricing.provider_id,
+            probe_budget_authorized: true,
+            probe_budget_cap_nanos: budget_cap_nanos,
+            probe_budget_currency: input.probe_budget_currency.code(),
+            probe_payer,
+            lease_owner: &lease_owner,
+            idempotency_key: input.idempotency_key,
+            request_fingerprint: &proto_request_fingerprint,
+            actor,
+        })
+        .await
+        .map_err(ApiError::from_store)?;
+
+    let job = match started {
+        niu_storage::ProtocolQualificationJobStart::Existing(existing) => {
+            if existing.coverage_diff.is_object() && existing.coverage_diff.get("results").is_some()
+            {
+                let mut cached = existing.coverage_diff.clone();
+                if let Some(obj) = cached.as_object_mut() {
+                    obj.insert("replayed".to_owned(), Value::Bool(true));
+                }
+                return Ok(Json(json!({ "data": cached })));
+            }
+            return Err(ApiError::conflict_message(
+                "A native protocol qualification request with this idempotency_key is already in progress or pending reconciliation; inspect probe expenses before using a new key.",
+            ));
+        }
+        niu_storage::ProtocolQualificationJobStart::Created(job) => job,
+    };
+
+    let rate_snapshot = json!({
+        "source": pricing.source,
+        "currency": pricing.currency,
+        "prompt_rate": pricing.prompt_rate,
+        "completion_rate": pricing.completion_rate,
+        "cached_prompt_rate": pricing.cached_prompt_rate,
+        "cache_write_prompt_rate": pricing.cache_write_prompt_rate,
+        "reasoning_completion_rate": pricing.reasoning_completion_rate,
+        "context_tiers": pricing.context_tiers,
+        "bound_input_tokens": PROTOCOL_PROBE_MAX_INPUT_TOKENS,
+        "bound_output_tokens": PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
+    });
+    let base = vendor.api_base.trim_end_matches('/');
+    let mut results = serde_json::Map::new();
+    let mut updated_caps = target.capabilities.clone();
+    let mut changed = false;
+    let mut total_reserved_nanos: i64 = 0;
+    let mut total_actual_nanos: Option<i64> = Some(0);
+    let mut has_uncertain_expense = false;
+
+    if protocols.contains(&NativeProtocolKind::Messages) {
+        let messages_endpoint = format!("{base}/messages");
+        let buf_slot = protocol_probe_slot_alias(&target.alias, "#protocol:messages");
+        let buf = run_budgeted_protocol_probe(
+            &state,
+            job.id,
+            &lease_owner,
+            job.claim_generation,
+            id,
+            vendor.revision,
+            pricing.provider_id,
+            &buf_slot,
+            &target.upstream_model,
+            &pricing,
+            &rate_snapshot,
+            per_call_bound,
+            &messages_endpoint,
+            &vendor.adapter,
+            &api_key,
+            json!({
+                "model": target.upstream_model,
+                "max_tokens": 8,
+                "messages": [{ "role": "user", "content": "Reply ok." }]
+            }),
+            true,
+            false,
+        )
+        .await?;
+        total_reserved_nanos = total_reserved_nanos.saturating_add(buf.reserved_bound_nanos);
+        let mut msg_reserved = buf.reserved_bound_nanos;
+        let mut msg_actual = buf.actual_cost_nanos;
+        let mut msg_settlement = buf.settlement_status;
+        let mut msg_detail = buf.detail.clone();
+        let mut streaming_verified = false;
+        if buf.settlement_status == "reconciliation_required" {
+            has_uncertain_expense = true;
+            total_actual_nanos = None;
+        } else if let (Some(acc), Some(a)) = (total_actual_nanos, buf.actual_cost_nanos) {
+            total_actual_nanos = Some(acc.saturating_add(a));
+        }
+
+        if buf.verified {
+            let stream_slot = protocol_probe_slot_alias(&target.alias, "#protocol:messages_stream");
+            let st = run_budgeted_protocol_probe(
+                &state,
+                job.id,
+                &lease_owner,
+                job.claim_generation,
+                id,
+                vendor.revision,
+                pricing.provider_id,
+                &stream_slot,
+                &target.upstream_model,
+                &pricing,
+                &rate_snapshot,
+                per_call_bound,
+                &messages_endpoint,
+                &vendor.adapter,
+                &api_key,
+                json!({
+                    "model": target.upstream_model,
+                    "max_tokens": 8,
+                    "stream": true,
+                    "messages": [{ "role": "user", "content": "Reply ok." }]
+                }),
+                true,
+                true,
+            )
+            .await?;
+            total_reserved_nanos = total_reserved_nanos.saturating_add(st.reserved_bound_nanos);
+            msg_reserved = msg_reserved.saturating_add(st.reserved_bound_nanos);
+            streaming_verified = st.verified;
+            if st.settlement_status == "reconciliation_required" {
+                has_uncertain_expense = true;
+                msg_settlement = "reconciliation_required";
+                msg_actual = None;
+                total_actual_nanos = None;
+            } else {
+                if let (Some(a1), Some(a2)) = (msg_actual, st.actual_cost_nanos) {
+                    msg_actual = Some(a1.saturating_add(a2));
+                }
+                if let (Some(acc), Some(a)) = (total_actual_nanos, st.actual_cost_nanos) {
+                    total_actual_nanos = Some(acc.saturating_add(a));
+                }
+            }
+            if !streaming_verified && st.detail.is_some() {
+                msg_detail = st.detail;
+            }
+        }
+
+        // Only promote newly verified flags; NEVER downgrade previously verified capabilities.
+        if buf.verified
+            && let Some(obj) = updated_caps.as_object_mut()
+        {
+            let prev_streaming = obj
+                .get("supports_messages_streaming")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let prev_tools = obj
+                .get("supports_messages_tools")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let prev_stream_tools = obj
+                .get("supports_messages_streaming_tools")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let tools_ok = obj
+                .get("supports_tool_calls")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let next_streaming = prev_streaming || streaming_verified;
+            let next_tools = prev_tools || tools_ok;
+            let next_stream_tools = prev_stream_tools || (next_streaming && next_tools);
+            for (k, v) in [
+                ("supports_messages", true),
+                ("supports_messages_streaming", next_streaming),
+                ("supports_messages_tools", next_tools),
+                ("supports_messages_streaming_tools", next_stream_tools),
+            ] {
+                if obj.get(k).and_then(Value::as_bool) != Some(v) {
+                    obj.insert(k.to_owned(), Value::Bool(v));
+                    changed = true;
+                }
+            }
+        }
+        results.insert(
+            "messages".to_owned(),
+            json!({
+                "verified": buf.verified,
+                "streaming_verified": streaming_verified,
+                "http_status": buf.http_status,
+                "has_native_structure": buf.has_native_structure,
+                "has_usage": buf.has_usage,
+                "settlement_status": msg_settlement,
+                "reserved_bound_nanos": msg_reserved,
+                "actual_cost_nanos": msg_actual,
+                "detail": msg_detail
+            }),
+        );
+    }
+
+    if protocols.contains(&NativeProtocolKind::Responses) {
+        let responses_endpoint = format!("{base}/responses");
+        let resp_slot = protocol_probe_slot_alias(&target.alias, "#protocol:responses");
+        let outcome = run_budgeted_protocol_probe(
+            &state,
+            job.id,
+            &lease_owner,
+            job.claim_generation,
+            id,
+            vendor.revision,
+            pricing.provider_id,
+            &resp_slot,
+            &target.upstream_model,
+            &pricing,
+            &rate_snapshot,
+            per_call_bound,
+            &responses_endpoint,
+            &vendor.adapter,
+            &api_key,
+            json!({
+                "model": target.upstream_model,
+                "input": "Reply ok.",
+                "max_output_tokens": 16,
+                "store": false
+            }),
+            false,
+            false,
+        )
+        .await?;
+        total_reserved_nanos = total_reserved_nanos.saturating_add(outcome.reserved_bound_nanos);
+        if outcome.settlement_status == "reconciliation_required" {
+            has_uncertain_expense = true;
+            total_actual_nanos = None;
+        } else if let (Some(acc), Some(a)) = (total_actual_nanos, outcome.actual_cost_nanos) {
+            total_actual_nanos = Some(acc.saturating_add(a));
+        }
+        if outcome.verified
+            && let Some(obj) = updated_caps.as_object_mut()
+            && obj.get("supports_responses").and_then(Value::as_bool) != Some(true)
+        {
+            obj.insert("supports_responses".to_owned(), Value::Bool(true));
+            changed = true;
+        }
+        results.insert(
+            "responses".to_owned(),
+            json!({
+                "verified": outcome.verified,
+                "http_status": outcome.http_status,
+                "has_native_structure": outcome.has_native_structure,
+                "has_usage": outcome.has_usage,
+                "settlement_status": outcome.settlement_status,
+                "reserved_bound_nanos": outcome.reserved_bound_nanos,
+                "actual_cost_nanos": outcome.actual_cost_nanos,
+                "detail": outcome.detail
+            }),
+        );
+    }
+
+    let mut applied = false;
+    let mut final_revision = target.revision;
+    let mut final_caps = target.capabilities.clone();
+    let mut apply_err: Option<ApiError> = None;
+    if input.apply_verified && changed {
+        match make_model(
+            &vendor.adapter,
+            &vendor.api_base,
+            &target.upstream_model,
+            updated_caps.clone(),
+            target.pricing.clone(),
+        )
+        .and_then(|model_cfg| validate_model(&target.alias, model_cfg))
+        {
+            Ok(()) => {
+                match state
+                    .store
+                    .update_vendor_model_native_protocols(
+                        id,
+                        &target.alias,
+                        updated_caps,
+                        input.expected_revision.or(Some(target.revision)),
+                    )
+                    .await
+                {
+                    Ok(saved) => {
+                        applied = true;
+                        final_revision = saved.revision;
+                        final_caps = saved.capabilities;
+                    }
+                    Err(err) => {
+                        apply_err = Some(ApiError::from_store(err));
+                    }
+                }
+            }
+            Err(err) => {
+                apply_err = Some(err);
+            }
+        }
+    }
+
+    let payload = json!({
+        "job_id": job.id,
+        "replayed": false,
+        "vendor_id": id,
+        "alias": target.alias,
+        "upstream_model": target.upstream_model,
+        "currency": pricing.currency,
+        "probe_payer": probe_payer,
+        "probe_budget_cap_nanos": budget_cap_nanos,
+        "reserved_bound_nanos": total_reserved_nanos,
+        "actual_cost_nanos": total_actual_nanos,
+        "has_uncertain_expense": has_uncertain_expense,
+        "applied": applied,
+        "model_revision": final_revision,
+        "results": Value::Object(results),
+        "capabilities": final_caps
+    });
+    let _ = state
+        .store
+        .finish_protocol_qualification_job(
+            job.id,
+            &lease_owner,
+            job.claim_generation,
+            if has_uncertain_expense || apply_err.is_some() {
+                "failed"
+            } else {
+                "succeeded"
+            },
+            payload.clone(),
+            if has_uncertain_expense {
+                Some("probe_execution_uncertain")
+            } else if apply_err.is_some() {
+                Some("protocol_apply_conflict")
+            } else {
+                None
+            },
+            if has_uncertain_expense {
+                Some("probe_uncertain")
+            } else if apply_err.is_some() {
+                Some("unknown")
+            } else {
+                None
+            },
+            if has_uncertain_expense {
+                Some("One or more native protocol probes ended with uncertain execution/usage")
+            } else if apply_err.is_some() {
+                Some("Probes settled, but model capabilities could not be saved due to a concurrent update")
+            } else {
+                None
+            },
+        )
+        .await;
+    if let Some(err) = apply_err {
+        return Err(err);
+    }
+
+    Ok(Json(json!({ "data": payload })))
 }
 
 #[cfg(test)]

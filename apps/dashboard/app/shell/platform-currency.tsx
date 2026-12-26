@@ -22,6 +22,17 @@ type CurrencyState = {
   reload: () => void;
 };
 
+const currencyChannel = 'niu:platform-currency-changed';
+export function notifyCurrencySaved() {
+  try {
+    const channel = new BroadcastChannel(currencyChannel);
+    channel.postMessage('refresh');
+    channel.close();
+  } catch {
+    // Restricted browsers still have the manual refresh action.
+  }
+}
+
 const CURRENCY_CACHE_KEY = 'GET:/api/v1/public/currency';
 
 // No guessed currency while durable platform configuration is unavailable.
@@ -47,6 +58,19 @@ export function PlatformCurrencyProvider({ children }: { children: ReactNode }) 
   const [unit, setUnit] = useState<PlatformUnitInfo | null>(() => initial?.unit ?? null);
   const [error, setError] = useState(() => initial?.error ?? '');
   const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (currency) return;
+    try {
+      const channel = new BroadcastChannel(currencyChannel);
+      channel.onmessage = event => {
+        if (event.data === 'refresh') setRevision(value => value + 1);
+      };
+      return () => channel.close();
+    } catch {
+      // No cross-tab messaging available.
+    }
+  }, [currency]);
 
   useEffect(() => {
     const controller = new AbortController();

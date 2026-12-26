@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Customer Workspace & Billing Management API",
-    "version": "0.4.13",
+    "version": "0.4.14",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session or explicit delegated workspace capability stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` field names refer to workspaces.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units;\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -6085,6 +6085,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet."
           }
         ],
         "responses": {
@@ -6284,9 +6293,6 @@
           "401": {
             "description": "Authentication required"
           },
-          "402": {
-            "description": "Limit is below existing workspace commitment"
-          },
           "403": {
             "description": "Insufficient role permissions"
           },
@@ -6294,7 +6300,7 @@
             "description": "Workspace unavailable in the authorized scope"
           },
           "409": {
-            "description": "Revision conflict or unavailable currency account"
+            "description": "Limit is below existing workspace commitment, revision conflict, or unavailable currency account"
           },
           "422": {
             "description": "JSON input shape is invalid"
@@ -11278,6 +11284,85 @@
         }
       }
     },
+    "/api/v1/workspaces/{workspace}/status": {
+      "put": {
+        "operationId": "setWorkspaceStatus",
+        "summary": "Suspend or reactivate an individual workspace without affecting sibling workspaces",
+        "description": "Platform administrators and organization owners/administrators (ManageOperators) may suspend or reactivate a single workspace. Suspension immediately blocks new inference dispatches and delegated agent usage for this workspace while allowing in-flight attempts to settle, keeping read-only history intact, and leaving sibling workspaces in the same organization completely unaffected. Responses carry Cache-Control: no-store.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 81
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "active"
+                ],
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace status and in-flight settlement counts."
+          },
+          "400": {
+            "description": "Invalid reason."
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Insufficient permission to manage workspace lifecycle."
+          },
+          "404": {
+            "description": "Workspace not found or outside authorized scope."
+          }
+        },
+        "tags": [
+          "Companies and workspaces"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
+      }
+    },
     "/api/v1/workspaces/{workspace}/guardrails/dispatch-denials": {
       "get": {
         "operationId": "listGuardrailDispatchDenials",
@@ -12380,6 +12465,505 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace}/filters": {
+      "get": {
+        "operationId": "listWorkspaceFilters",
+        "summary": "List built-in mode and consented external sidecars for a workspace",
+        "description": "Requires workspace read access. Returns the workspace's effective niu-guardrails-basic mode and enabled external sidecars with consent status and whether the stored configuration_fingerprint matches the current sidecar revision.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Workspace UUID or readable slug."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace basic mode and external sidecar bindings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "basic_mode",
+                        "filters"
+                      ],
+                      "properties": {
+                        "basic_mode": {
+                          "type": "string",
+                          "enum": [
+                            "observe",
+                            "redact_restore",
+                            "redact",
+                            "block"
+                          ]
+                        },
+                        "filters": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "display_name",
+                              "provider_kind",
+                              "default_mode",
+                              "configuration_fingerprint",
+                              "enabled",
+                              "mode",
+                              "consent_to_external_processing",
+                              "stale_fingerprint"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "display_name": {
+                                "type": "string"
+                              },
+                              "provider_kind": {
+                                "type": "string",
+                                "enum": [
+                                  "openguardrails",
+                                  "http_evaluate"
+                                ]
+                              },
+                              "default_mode": {
+                                "type": "string",
+                                "enum": [
+                                  "shadow",
+                                  "filter"
+                                ]
+                              },
+                              "configuration_fingerprint": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              },
+                              "enabled": {
+                                "type": "boolean"
+                              },
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "shadow",
+                                  "filter"
+                                ]
+                              },
+                              "consent_to_external_processing": {
+                                "type": "boolean"
+                              },
+                              "stale_fingerprint": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace read access required"
+          },
+          "404": {
+            "description": "Workspace not found"
+          },
+          "503": {
+            "description": "Storage temporarily unavailable"
+          }
+        },
+        "tags": [
+          "Guardrails"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace}/filters/basic": {
+      "put": {
+        "operationId": "setWorkspaceBasicGuardrailsMode",
+        "summary": "Override niu-guardrails-basic mode for a workspace",
+        "description": "Requires workspace write access. Persists the workspace's niu-guardrails-basic mode override and updates the lock-free runtime coordinator immediately. Body limit is 4 KiB.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Workspace UUID or readable slug."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "observe",
+                      "redact_restore",
+                      "redact",
+                      "block"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace basic guardrails mode updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "basic_mode"
+                      ],
+                      "properties": {
+                        "basic_mode": {
+                          "type": "string",
+                          "enum": [
+                            "observe",
+                            "redact_restore",
+                            "redact",
+                            "block"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid mode payload"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace write access required"
+          },
+          "404": {
+            "description": "Workspace not found"
+          },
+          "503": {
+            "description": "Storage temporarily unavailable"
+          }
+        },
+        "tags": [
+          "Guardrails"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace}/filters/{filter}": {
+      "put": {
+        "operationId": "bindWorkspaceExternalFilter",
+        "summary": "Opt a workspace into an external sidecar with explicit consent and SHA-256 fingerprint",
+        "description": "Requires workspace write access. Enforces explicit external processing consent (consent_to_external_processing must be true) and rejects disabled sidecars or stale/mismatched configuration_fingerprint values. Persists the binding and reloads the runtime coordinator. Body limit is 4 KiB.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Workspace UUID or readable slug."
+          },
+          {
+            "name": "filter",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode",
+                  "configuration_fingerprint",
+                  "consent_to_external_processing"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "shadow",
+                      "filter"
+                    ]
+                  },
+                  "configuration_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "consent_to_external_processing": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace external sidecar binding saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "organization_id",
+                        "project_id",
+                        "filter_id",
+                        "mode",
+                        "configuration_fingerprint",
+                        "consent_to_external_processing",
+                        "consented_by"
+                      ],
+                      "properties": {
+                        "organization_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "project_id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "Workspace scope (legacy API identifier)."
+                        },
+                        "filter_id": {
+                          "type": "string"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "shadow",
+                            "filter"
+                          ]
+                        },
+                        "configuration_fingerprint": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "consent_to_external_processing": {
+                          "type": "boolean"
+                        },
+                        "consented_by": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing explicit consent, disabled sidecar, or mismatched configuration fingerprint"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace write access required"
+          },
+          "404": {
+            "description": "Workspace or external sidecar not found"
+          },
+          "503": {
+            "description": "Storage temporarily unavailable"
+          }
+        },
+        "tags": [
+          "Guardrails"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
+      },
+      "delete": {
+        "operationId": "unbindWorkspaceExternalFilter",
+        "summary": "Remove a workspace's opt-in binding to an external sidecar",
+        "description": "Requires workspace write access. Deletes the workspace's opt-in binding for the given external sidecar (idempotent) and updates the lock-free runtime coordinator immediately.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Workspace UUID or readable slug."
+          },
+          {
+            "name": "filter",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace external sidecar binding removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "deleted",
+                        "id"
+                      ],
+                      "properties": {
+                        "deleted": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "id": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace write access required"
+          },
+          "404": {
+            "description": "Workspace not found"
+          },
+          "503": {
+            "description": "Storage temporarily unavailable"
+          }
+        },
+        "tags": [
+          "Guardrails"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
           "scope": "workspace"
         }
       }
@@ -16353,6 +16937,75 @@
           ],
           "required_capability": "read",
           "scope": "workspace"
+        }
+      }
+    },
+    "/api/v1/organizations/{organization}/billing/bank": {
+      "get": {
+        "operationId": "getCustomerBankPaymentDetails",
+        "summary": "Read customer-scoped bank transfer instructions with organization memo",
+        "description": "Authorized billing reader for the organization required. Returns null when bank transfer details are not configured.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organization",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer bank transfer instructions or null",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CustomerBankPaymentDetails"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Organization unavailable in authorized scope"
+          }
+        },
+        "tags": [
+          "Customer payments"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "organization"
         }
       }
     },
@@ -21146,8 +21799,13 @@
         "required": [
           "currency",
           "limit_nanos",
+          "monthly_limit_nanos",
+          "monthly_timezone",
+          "monthly_period_start",
+          "monthly_resets_at",
           "revision",
-          "committed_nanos"
+          "committed_nanos",
+          "monthly_committed_nanos"
         ],
         "properties": {
           "currency": {
@@ -21160,7 +21818,27 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative spending cap as an exact nonnegative decimal integer, or null."
+          },
+          "monthly_limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Calendar-month spending cap as an exact nonnegative decimal integer, or null."
+          },
+          "monthly_timezone": {
+            "type": "string",
+            "description": "IANA timezone used for monthly reset boundaries (defaults to UTC)."
+          },
+          "monthly_period_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "monthly_resets_at": {
+            "type": "string",
+            "format": "date-time"
           },
           "revision": {
             "type": [
@@ -21173,21 +21851,34 @@
           "committed_nanos": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative committed usage as an exact nonnegative decimal integer."
+          },
+          "monthly_committed_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Current calendar month committed usage as an exact nonnegative decimal integer."
           }
         }
       },
       "WorkspaceSpendingInput": {
         "type": "object",
         "required": [
-          "limit_nanos",
           "expected_revision"
         ],
         "properties": {
           "limit_nanos": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Optional cumulative cap as an exact nonnegative decimal integer."
+          },
+          "monthly_limit_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional monthly cap as an exact nonnegative decimal integer."
+          },
+          "monthly_timezone": {
+            "type": "string",
+            "description": "Optional IANA timezone for monthly reset boundaries."
           },
           "expected_revision": {
             "type": "string",
@@ -21203,6 +21894,8 @@
           "currency",
           "revision",
           "limit_nanos",
+          "monthly_limit_nanos",
+          "monthly_timezone",
           "recorded_at",
           "source",
           "actor_kind",
@@ -21218,9 +21911,23 @@
             "description": "Exact nonnegative decimal integer, within signed 64-bit range."
           },
           "limit_nanos": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative cap at this revision, or null."
+          },
+          "monthly_limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Monthly cap at this revision, or null."
+          },
+          "monthly_timezone": {
+            "type": "string"
           },
           "recorded_at": {
             "type": [
@@ -22007,6 +22714,34 @@
           }
         }
       },
+      "CustomerBankPaymentDetails": {
+        "type": "object",
+        "required": [
+          "beneficiary",
+          "bank",
+          "account",
+          "currency",
+          "memo"
+        ],
+        "properties": {
+          "beneficiary": {
+            "type": "string"
+          },
+          "bank": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "memo": {
+            "type": "string"
+          }
+        }
+      },
       "WorkspaceCustomerModelPrice": {
         "type": "object",
         "additionalProperties": false,
@@ -22048,12 +22783,33 @@
             "type": "string",
             "pattern": "^[0-9]+$"
           },
+          "prompt_per_million": {
+            "type": "string",
+            "description": "Human-readable decimal price per million input tokens."
+          },
+          "completion_per_million": {
+            "type": "string",
+            "description": "Human-readable decimal price per million output tokens."
+          },
           "cached_prompt_rate": {
             "type": [
               "string",
               "null"
             ],
-            "pattern": "^[0-9]+$"
+            "pattern": "^[0-9]+$",
+            "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+          },
+          "cached_prompt_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+          },
+          "cached_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ],
+            "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
           },
           "reasoning_completion_rate": {
             "type": [
@@ -22061,7 +22817,19 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+          },
+          "reasoning_completion_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+          },
+          "reasoning_completion_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_completion"
+            ],
+            "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
           },
           "cache_write_prompt_rate": {
             "type": [
@@ -22069,7 +22837,27 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+          },
+          "cache_write_prompt_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+          },
+          "cache_write_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ],
+            "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+          },
+          "minimum_charge": {
+            "type": "string",
+            "description": "Human-readable decimal minimum charge per completed request."
+          },
+          "request_fee": {
+            "type": "string",
+            "description": "Human-readable decimal fixed fee per completed request."
           },
           "context_tiers": {
             "type": "array",
@@ -22121,10 +22909,46 @@
                   ],
                   "pattern": "^[0-9]+$",
                   "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+                },
+                "prompt_per_million": {
+                  "type": "string"
+                },
+                "completion_per_million": {
+                  "type": "string"
+                },
+                "cached_prompt_per_million": {
+                  "type": "string"
+                },
+                "cached_prompt_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_prompt"
+                  ]
+                },
+                "cache_write_prompt_per_million": {
+                  "type": "string"
+                },
+                "cache_write_prompt_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_prompt"
+                  ]
+                },
+                "reasoning_completion_per_million": {
+                  "type": "string"
+                },
+                "reasoning_completion_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_completion"
+                  ]
                 }
               }
             },
-            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
           },
           "pricing_source": {
             "type": "string",

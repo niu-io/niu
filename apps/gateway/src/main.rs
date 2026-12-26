@@ -16,6 +16,7 @@ mod encryption_check;
 mod encryption_rotation;
 mod enterprise;
 mod error;
+mod filter_coordinator;
 mod financial_recovery;
 mod guardrails;
 mod inference_schema;
@@ -71,6 +72,11 @@ fn trace_path(path: &str) -> &str {
 
 use tracing_subscriber::EnvFilter;
 
+/// Use mimalloc to reduce allocator lock contention across Tokio worker threads
+/// during high-concurrency SSE streaming (many small chunk buffers).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -121,6 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     payments::validate_mock_environment()?;
     let payment_polling_enabled = payments::background_polling_enabled()?;
     let state = AppState::load_from_env().await?;
+    admin::filters::reload_runtime(&state).await;
     let address = bind_address(
         env::var("NIU_BIND").ok().as_deref(),
         env::var("PORT").ok().as_deref(),
@@ -169,7 +176,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let video_recovery = video_recovery::spawn(&state, bg_shutdown_rx.clone())?;
     let payment_account_checks =
         payments::readiness::spawn_account_checks(&state, bg_shutdown_rx.clone());
+    let prices = vendors::price_sources::spawn(&state, bg_shutdown_rx.clone());
     let catalog_sync = vendors::catalog_sync::spawn(&state, bg_shutdown_rx.clone());
+    let onboarding_rechecks =
+        vendors::onboarding::spawn_due_rechecks(&state, bg_shutdown_rx.clone());
     // OAuth callbacks contain authorization codes: trace paths, never queries.
     let app = web::router(state)
         .layer(
@@ -238,8 +248,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(payment_account_checks) = payment_account_checks {
         bg_tasks.push(payment_account_checks);
     }
+    if let Some(prices) = prices {
+        bg_tasks.push(prices);
+    }
     if let Some(catalog_sync) = catalog_sync {
         bg_tasks.push(catalog_sync);
+    }
+    if let Some(onboarding_rechecks) = onboarding_rechecks {
+        bg_tasks.push(onboarding_rechecks);
     }
     let abort_handles: Vec<_> = bg_tasks.iter().map(|t| t.abort_handle()).collect();
     if tokio::time::timeout(

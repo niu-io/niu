@@ -1,7 +1,7 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { IconAlertTriangle, IconBuilding, IconChevronDown, IconDots, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react';
 import { usePlatformCurrency } from '@/shell/platform-currency';
@@ -27,18 +27,12 @@ import { TopupEditor } from './topups';
 import { CompanyBrandedUnitsDialog } from './unit-accounts';
 import { CreditEditor, CreditsSummaryCell, customerDisplayName, isPersonalCustomer, type AccountPage, type Company, type Editor } from './customer-shared';
 
+import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { CreateCompany } from './create-company';
 import { CUSTOMER_ACCOUNTS_PATH } from './customer-shared';
 
 function primaryCustomerAccount(company: Company, platformCurrency: string): CustomerBalance | null {
   return company.accounts.find(acc => acc.currency === platformCurrency) ?? company.accounts[0] ?? null;
-}
-
-function shouldIgnoreRowNavigation(event: MouseEvent<HTMLTableRowElement>): boolean {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
-  if (typeof window !== 'undefined' && window.getSelection()?.toString()) return true;
-  const target = event.target as HTMLElement | null;
-  return Boolean(target?.closest('a, button, input, [role="menuitem"], [role="menu"], [data-slot="dropdown-menu-trigger"]'));
 }
 
 /**
@@ -262,13 +256,20 @@ export function Customers({
     }
     const balanceNanos = BigInt(account.balance_nanos);
     const creditNanos = BigInt(account.credit_limit_nanos);
+    const reservedNanos = BigInt(account.reserved_nanos || '0');
     const unlimited = Boolean(account.unlimited_credit);
+    const currencyMismatch = Boolean(platformCurrency && account.currency !== platformCurrency);
     const extraCurrencies = Math.max(0, company.accounts.length - 1);
     return (
       <div className="space-y-0.5">
         <p title={formatRateMoney(account.balance_nanos, account.currency)} className={`whitespace-nowrap font-medium tabular-nums ${!unlimited && balanceNanos < 0n ? 'text-destructive' : ''}`}>
           {formatBalanceMoney(account.balance_nanos, account.currency)}
         </p>
+        {currencyMismatch && (
+          <p className="whitespace-nowrap text-xs text-destructive">
+            {uiT(`Not spendable in ${platformCurrency}`, `不可用于 ${platformCurrency} 扣费`)}
+          </p>
+        )}
         {unlimited ? (
           <p className="whitespace-nowrap text-xs text-muted-foreground">
             {uiT("Unlimited credit", "无限授信")}
@@ -278,6 +279,11 @@ export function Customers({
             {uiF("Credit {0}", [formatRateMoney(account.credit_limit_nanos, account.currency)])}
           </p>
         ) : null}
+        {reservedNanos > 0n && (
+          <p className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+            {uiT(`Reserved ${formatRateMoney(account.reserved_nanos, account.currency)}`, `预留 ${formatRateMoney(account.reserved_nanos, account.currency)}`)}
+          </p>
+        )}
         {extraCurrencies > 0 && (
           <p className="whitespace-nowrap text-xs text-muted-foreground">
             {extraCurrencies === 1 ? uiT("+1 currency", "+1 种币种") : uiF("+{0} currencies", [extraCurrencies])}
@@ -328,7 +334,10 @@ export function Customers({
 
   function rowActions(company: Company, account: CustomerBalance | null) {
     const detailHref = `/admin/customers/${encodeURIComponent(company.slug || company.organization_id)}`;
-    const canTransact = Boolean(platformCurrency && (!account || account.currency === platformCurrency));
+    const transactionAccount = platformCurrency
+      ? company.accounts.find(acc => acc.currency === platformCurrency) ?? null
+      : account;
+    const canTransact = Boolean(platformCurrency);
     const blocked = company.service_readiness?.ready === false;
     return (
       <div className="inline-flex items-center justify-end gap-1">
@@ -367,10 +376,10 @@ export function Customers({
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'topup', company, account })}>
+            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'topup', company, account: transactionAccount })}>
               {uiT("Top up balance")}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'credit', company, account })}>
+            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'credit', company, account: transactionAccount })}>
               {uiT("Set credit")}
             </DropdownMenuItem>
             {canSetup && (
@@ -378,7 +387,7 @@ export function Customers({
                 {uiT("Set up")}
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'grant', company, account })}>
+            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'grant', company, account: transactionAccount })}>
               {uiT("Grant noncash balance")}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openEditor({ kind: 'units', company, account })}>
@@ -543,7 +552,7 @@ export function Customers({
                       )
                     : uiT(
                         "Online checkout is not enabled, and these customer accounts have no balance, noncash grant, or approved credit limit yet. Arrange funding on each blocked account or configure online payments.",
-                        "当前未启用在线充值，且以下客户账号尚未入账、未发放赠金也未设置信用额度，发起模型调用会直接报 503。请为受阻客户入账/授信，或配置在线支付渠道。",
+                        "当前未启用在线充值，且以下客户账号尚未入账、未发放赠金也未设置信用额度，发起模型调用会返回 402。请为受阻客户入账/授信，或配置在线支付渠道。",
                       )}
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -685,13 +694,18 @@ export function Customers({
                     >
                       <TableCell className="whitespace-normal sm:min-w-44">
                         <div className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
-                          <Link className="font-medium text-foreground hover:underline underline-offset-4" to={detailHref} state={directoryState}>
+                          <Link className="font-medium text-foreground" to={detailHref} state={directoryState}>
                             {companyLabel(company)}
                           </Link>
                           <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal text-muted-foreground">
                             {personalAccount ? uiT("Personal", "个人") : uiT("Organization", "组织")}
                           </Badge>
-                          {company.service_readiness?.ready === false && (
+                          {company.deactivated_at && (
+                            <Badge variant="destructive" className="px-1.5 py-0 text-[11px] font-medium">
+                              {uiT("Suspended", "已暂停")}
+                            </Badge>
+                          )}
+                          {!company.deactivated_at && company.service_readiness?.ready === false && (
                             <Badge variant="destructive" className="px-1.5 py-0 text-[11px] font-medium">
                               {company.service_readiness.reason === 'currency_required'
                                 ? uiT("Blocked · Currency not set", "无法调用 · 未设币种")
@@ -700,6 +714,17 @@ export function Customers({
                           )}
                         </div>
                         {renderOwnerSubtitle(company)}
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground sm:hidden">
+                          <span>{(company.custom_price_count ?? 0) > 0 ? uiF("{0} custom prices", [company.custom_price_count ?? 0]) : uiT("Standard", "标准价")}</span>
+                          {company.workspace_count !== undefined && (
+                            <span>· {company.workspace_count === 1 ? uiT("1 workspace") : uiF("{0} workspaces", [company.workspace_count])}</span>
+                          )}
+                          {company.service_readiness?.ready === false && !company.deactivated_at && (
+                            <span className="font-medium text-destructive">
+                              · {uiT("Action: funding needed", "待办：需入账/授信")}
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap align-middle">
                         {renderBalanceCell(company, account)}

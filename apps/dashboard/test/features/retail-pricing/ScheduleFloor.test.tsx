@@ -12,7 +12,7 @@ import {
 } from '@/features/retail-pricing/schedule-floor';
 import type { RetailPriceRecord } from '@niu-io/sdk/admin';
 import type { PricingHealth } from '@/features/retail-pricing/pricing-health';
-import type { ResolvedModelRow } from '@/features/provider-business/ProviderModelsTable';
+import type { ResolvedModelRow } from '@/features/provider-business/provider-model-actions';
 
 describe('default pricing never falls below purchase cost', () => {
   it('picks conservative maximum rates when upstream adapters expose conditional off-peak/peak entries', () => {

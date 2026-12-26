@@ -100,6 +100,7 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             Ok(resolved) => resolved,
             Err(error) => {
                 if allow_transport_retry
+                    && !error.is_region_unavailable()
                     && !deadline
                         .saturating_duration_since(std::time::Instant::now())
                         .is_zero()
@@ -128,6 +129,10 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 .as_ref()
                 .is_some_and(|route| route.pool_alias.is_some() || pooled_key_count > 1);
         let vendor = resolved.managed_route.as_ref().map(|route| route.vendor_id);
+        let vendor_revision = resolved
+            .managed_route
+            .as_ref()
+            .map(|route| route.vendor_revision);
         let managed_model_alias = resolved
             .managed_route
             .as_ref()
@@ -154,6 +159,27 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             crate::guardrails::input::Protocol::GenerateContent => extra.generate_content_streaming,
             _ => body["stream"] == true,
         };
+        let filter_outcome = state
+            .filter_coordinator
+            .pre_dispatch(
+                principal.scope(),
+                principal.key_id(),
+                Uuid::new_v4(),
+                protocol,
+                &public_model,
+                body.clone(),
+                state.enterprise.as_deref().map(|e| e.hooks.as_ref()),
+            )
+            .await;
+        if let Some((reason_code, _message)) = filter_outcome.deny {
+            let mut resp = ApiError::guardrail_denied().into_response();
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&reason_code) {
+                resp.headers_mut().insert("x-niu-filter-reason", hv);
+            }
+            return (public_model, Ok(resp));
+        }
+        body = filter_outcome.body;
+        let active_restore_map = filter_outcome.restore_map;
         let request = ProtocolAttempt {
             public_model: &public_model,
             headers: &headers,
@@ -166,25 +192,132 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             prefetched_guardrails: Some(prefetched_guardrails),
             extra: &extra,
         };
-        let outcome = match protocol {
-            crate::guardrails::input::Protocol::Chat => {
-                super::chat::execute_chat_attempt(&state, &principal, request).await
+        let outcome: Result<(Uuid, Uuid, Response), ApiError> = if stream {
+            let res = match protocol {
+                crate::guardrails::input::Protocol::Chat => {
+                    super::chat::execute_chat_attempt(&state, &principal, request).await
+                }
+                crate::guardrails::input::Protocol::Responses => {
+                    super::responses::execute_responses_attempt(&state, &principal, request).await
+                }
+                crate::guardrails::input::Protocol::Messages => {
+                    super::messages::execute_messages_attempt(&state, &principal, request).await
+                }
+                crate::guardrails::input::Protocol::GenerateContent => {
+                    super::generate_content::execute_generate_content_attempt(
+                        &state, &principal, request,
+                    )
+                    .await
+                }
+                _ => return (public_model, Err(ApiError::unavailable())),
+            };
+            match res {
+                Ok((dispatch, provider_res)) => {
+                    let op = dispatch.operation;
+                    let att = dispatch.attempt;
+                    let mut resp = finalize_response(&state, dispatch, provider_res).await;
+                    if !active_restore_map.is_empty() && resp.status().is_success() {
+                        let (parts, resp_body) = resp.into_parts();
+                        let wrapped = crate::filter_coordinator::wrap_sse_body_with_restorer(
+                            resp_body,
+                            active_restore_map.clone(),
+                        );
+                        resp = Response::from_parts(parts, wrapped);
+                    }
+                    Ok((op, att, resp))
+                }
+                Err(e) => Err(e),
             }
-            crate::guardrails::input::Protocol::Responses => {
-                super::responses::execute_responses_attempt(&state, &principal, request).await
-            }
-            crate::guardrails::input::Protocol::Messages => {
-                super::messages::execute_messages_attempt(&state, &principal, request).await
-            }
-            crate::guardrails::input::Protocol::GenerateContent => {
-                super::generate_content::execute_generate_content_attempt(
-                    &state, &principal, request,
-                )
-                .await
-            }
-            _ => return (public_model, Err(ApiError::unavailable())),
+        } else {
+            // Bounded background completion for already-dispatched non-streaming
+            // requests so client disconnects still settle exact usage.
+            let state_bg = state.clone();
+            let principal_bg = principal.clone();
+            let public_model_bg = public_model.clone();
+            let headers_bg = headers.clone();
+            let body_bg = body.clone();
+            let extra_bg = extra.clone();
+            let resolved_bg = request.resolved;
+            let prefetched_bg = request.prefetched_guardrails;
+            let restore_bg = active_restore_map.clone();
+            crate::filter_coordinator::run_to_end_non_stream(deadline, async move {
+                let req_bg = ProtocolAttempt {
+                    public_model: &public_model_bg,
+                    headers: &headers_bg,
+                    body: body_bg,
+                    stream: false,
+                    timeout,
+                    deadline,
+                    retry,
+                    resolved: resolved_bg,
+                    prefetched_guardrails: prefetched_bg,
+                    extra: &extra_bg,
+                };
+                let res = match protocol {
+                    crate::guardrails::input::Protocol::Chat => {
+                        super::chat::execute_chat_attempt(&state_bg, &principal_bg, req_bg).await
+                    }
+                    crate::guardrails::input::Protocol::Responses => {
+                        super::responses::execute_responses_attempt(
+                            &state_bg,
+                            &principal_bg,
+                            req_bg,
+                        )
+                        .await
+                    }
+                    crate::guardrails::input::Protocol::Messages => {
+                        super::messages::execute_messages_attempt(&state_bg, &principal_bg, req_bg)
+                            .await
+                    }
+                    crate::guardrails::input::Protocol::GenerateContent => {
+                        super::generate_content::execute_generate_content_attempt(
+                            &state_bg,
+                            &principal_bg,
+                            req_bg,
+                        )
+                        .await
+                    }
+                    _ => Err(ApiError::unavailable()),
+                };
+                match res {
+                    Ok((dispatch, provider_res)) => {
+                        let op = dispatch.operation;
+                        let att = dispatch.attempt;
+                        let mut resp = finalize_response(&state_bg, dispatch, provider_res).await;
+                        if !restore_bg.is_empty() && resp.status().is_success() {
+                            let (mut parts, resp_body) = resp.into_parts();
+                            if let Ok(bytes) =
+                                axum::body::to_bytes(resp_body, 16 * 1024 * 1024).await
+                            {
+                                let final_bytes = match serde_json::from_slice::<Value>(&bytes) {
+                                    Ok(mut json_val) => {
+                                        crate::filter_coordinator::restore_json_value(
+                                            &mut json_val,
+                                            &restore_bg,
+                                        );
+                                        serde_json::to_vec(&json_val)
+                                            .map(axum::body::Bytes::from)
+                                            .unwrap_or(bytes)
+                                    }
+                                    Err(_) => bytes,
+                                };
+                                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                                resp = Response::from_parts(
+                                    parts,
+                                    axum::body::Body::from(final_bytes),
+                                );
+                            } else {
+                                resp = Response::from_parts(parts, axum::body::Body::empty());
+                            }
+                        }
+                        Ok((op, att, resp))
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .await
         };
-        let (dispatch, result) = match outcome {
+        let (operation, attempt, response) = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
                 // If an individual pooled key hit its RPM cap before dispatch
@@ -215,6 +348,17 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                     continue;
                 }
                 if let Some(previous) = previous_response {
+                    // When failover takeover cannot proceed because no alternative
+                    // route/credential is available, faithfully preserve the original
+                    // upstream response (status, safe body, Retry-After, and attempt headers).
+                    if !error.is_key_rate_limited()
+                        && (error.is_preexecution_pool_failover_eligible()
+                            || error.is_vendor_rate_limited()
+                            || error.status() == axum::http::StatusCode::NOT_FOUND
+                            || error.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE)
+                    {
+                        return (public_model, Ok(previous));
+                    }
                     let mut response = error.into_response();
                     for name in ["x-niu-operation-id", "x-niu-attempt-id"] {
                         if let Some(value) = previous.headers().get(name) {
@@ -246,9 +390,16 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 return (public_model, Err(error));
             }
         };
-        let operation = dispatch.operation;
-        let attempt = dispatch.attempt;
-        let response = finalize_response(&state, dispatch, result).await;
+        // Post-response shadow tap (non-blocking, metadata-only unless consented).
+        state.filter_coordinator.tap_post_response_shadow(
+            principal.scope(),
+            principal.key_id(),
+            operation,
+            protocol,
+            &public_model,
+            None,
+            state.enterprise.as_deref().map(|e| e.hooks.as_ref()),
+        );
         // Only an immediate confirmed pre-execution rejection is eligible. A
         // returned stream (including any later SSE/transport failure) never
         // reaches this branch.
@@ -256,34 +407,47 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             .extensions()
             .get::<niu_storage::RequestFailure>()
             .copied();
+        let retry_after = response
+            .extensions()
+            .get::<crate::error::UpstreamRetryAfterSeconds>()
+            .copied()
+            .map(|secs| secs.0);
+        let is_quota_exhausted = response.status() == axum::http::StatusCode::PAYMENT_REQUIRED
+            || response
+                .headers()
+                .get("x-niu-error-code")
+                .and_then(|v| v.to_str().ok())
+                == Some("insufficient_quota");
         super::common::record_per_model_health_outcome(
             &state,
+            Some(principal.scope()),
+            Some(attempt),
             vendor,
+            vendor_revision,
             managed_model_alias.as_deref(),
             response.status().is_success(),
+            Some(response.status().as_u16()),
             failure,
+            retry_after,
+            is_quota_exhausted,
         )
         .await;
-        if let (Some(vendor_id), Some(retry_after)) = (
-            vendor,
-            response
-                .extensions()
-                .get::<crate::error::UpstreamRetryAfterSeconds>()
-                .copied(),
-        ) && failure.is_some_and(|f| {
-            f.kind == niu_storage::RequestFailureKind::UpstreamHttpError
-                && match f.upstream_http_status {
-                    Some(503 | 529) => true,
-                    // HTTP 429 is commonly per-model or short burst rate limiting;
-                    // only pause a pooled credential when sibling keys exist to
-                    // absorb traffic instead of cooling down unrelated models.
-                    Some(429) => pooled_key_count > 1,
-                    _ => false,
-                }
-        }) {
+        if let (Some(vendor_id), Some(retry_after_secs)) = (vendor, retry_after)
+            && failure.is_some_and(|f| {
+                f.kind == niu_storage::RequestFailureKind::UpstreamHttpError
+                    && matches!(f.upstream_http_status, Some(503 | 529))
+            })
+        {
             let _ = state
                 .store
-                .record_vendor_retry_after_cooldown(vendor_id, i64::from(retry_after.0))
+                .record_vendor_retry_after_cooldown_for_revision(
+                    vendor_id,
+                    vendor_revision,
+                    i64::from(retry_after_secs),
+                    true,
+                    failure.and_then(|f| f.upstream_http_status.map(i32::from)),
+                    Some("overloaded"),
+                )
                 .await;
         }
         let rejected = failure.is_some_and(|failure| {
@@ -295,7 +459,6 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 || matches!(
                     failure.kind,
                     niu_storage::RequestFailureKind::UpstreamConnectionError
-                        | niu_storage::RequestFailureKind::UpstreamRegionUnavailable
                         | niu_storage::RequestFailureKind::UpstreamAccountRestricted
                 )
                 || (failure.kind == niu_storage::RequestFailureKind::UpstreamTimeout

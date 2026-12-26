@@ -15,7 +15,7 @@ shutil.rmtree(root/'sdks/mcp/dist',ignore_errors=True)
 subprocess.run([str(root/'sdks/mcp/node_modules/.bin/tsc'),'-p',str(root/'sdks/mcp/tsconfig.json')],check=True)
 out.mkdir(parents=True)
 version=(root/'VERSION').read_text().strip()
-metadata={'name':'niu','version':version,'description':'Connect your coding agent to Niu model information, resource management, comparisons and execution evidence.','author':{'name':'Niu'},'homepage':'https://niu.io/docs/install.md','repository':'https://github.com/niu-io/niu','license':'MIT'}
+metadata={'name':'niu','version':version,'description':'Connect your coding agent to Niu model information, resource management, comparisons and execution evidence.','author':{'name':'Niu'},'homepage':'https://niu.io/docs/install.md','repository':'https://github.com/niu-io/niu','license':'AGPL-3.0-only'}
 def write(path,value):
  target=out/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(json.dumps(value,indent=2)+'\n')
 write('plugin.json',{'$schema':'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',**metadata,'extensions':{'com.openai':{'onboardingSkill':'./skills/niu-connect/SKILL.md'}}})
@@ -36,7 +36,8 @@ shutil.copyfile(root/'sdks/agent-connect/bin/niu-login.mjs',out/'runtime/connect
 shutil.copyfile(root/'sdks/agent-connect/bin/niu-profile.mjs',out/'runtime/connect/bin/niu-profile.mjs')
 (out/'runtime/mcp/package.json').write_text(json.dumps({'type':'module','version':version})+'\n')
 shutil.copyfile(root/'branding/assets/niu-mark.png',out/'.claude-plugin/icon.png')
-shutil.copyfile(root/'LICENSE',out/'LICENSE')
+for notice in ('LICENSE', 'NOTICE', 'LICENSING.md'):
+    shutil.copyfile(root/notice, out/notice)
 shutil.copyfile(root/'integrations/coding-agents/README.md',out/'README.md')
 for path in [out/'runtime/mcp/bin/niu-mcp.mjs',out/'runtime/connect/bin/niu-login.mjs',out/'runtime/connect/bin/niu-profile.mjs']:path.chmod(0o755)
 print(f'Built Niu {version} standalone plugin at {out}')

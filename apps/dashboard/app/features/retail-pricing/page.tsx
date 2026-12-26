@@ -88,8 +88,8 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
   }
   const legacyOpener = useRef<HTMLButtonElement>(null);
   const [legacyOpen, setLegacyOpen] = useState(false);
-  const [promotion, setPromotion] = useState<RetailPriceRecord | null>(null);
-  const [managed, setManaged] = useState<RetailPriceRecord | null>(null);
+  const [promotion, setPromotion] = useState<RetailPriceRowWithHealth | null>(null);
+  const [managed, setManaged] = useState<RetailPriceRowWithHealth | null>(null);
   const active = useRef<AbortController | null>(null);
   async function load(after?: string, force = false) {
     active.current?.abort(); const controller = new AbortController(); active.current = controller;
@@ -183,6 +183,14 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
     const state = supplyStateOf(row.pricing_health);
     return supplyFilter === 'active' ? state === 'active' : state !== 'active';
   });
+  const distinctModelCount = new Set(rows.map(row => row.model_alias)).size;
+  const allPricesLabel =
+    distinctModelCount !== rows.length
+      ? uiF("All prices ({0} records · {1} models)", [
+          cursor ? rows.length + "+" : rows.length,
+          cursor ? distinctModelCount + "+" : distinctModelCount,
+        ])
+      : uiF("All models ({0})", [cursor ? distinctModelCount + "+" : distinctModelCount]);
   const supplyFilterLabel =
     supplyFilter === 'active'
       ? uiF("Active supply ({0})", [cursor ? activeSupplyCount + "+" : activeSupplyCount])
@@ -190,7 +198,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
         ? uiF("Below purchase cost ({0})", [cursor ? belowCostCount + "+" : belowCostCount])
         : supplyFilter === 'inactive'
           ? uiF("No active supply ({0})", [cursor ? inactiveSupplyCount + "+" : inactiveSupplyCount])
-          : uiF("All models ({0})", [cursor ? rows.length + "+" : rows.length]);
+          : allPricesLabel;
   const modelSearch = <div className="relative w-full min-w-0 sm:max-w-sm"><IconSearch size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input ref={priceSearch} type="search" className="pl-9" aria-label={uiT("Filter model prices")} placeholder={uiT("Filter by model name…")} value={filter} onChange={event => setFilter(event.target.value)} /></div>;
   const supplyFilterControl = hasSupplyData ? (
     <div className="flex flex-wrap items-center gap-2">
@@ -209,7 +217,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuRadioGroup value={supplyFilter} onValueChange={value => setSupplyFilter(value as 'all' | 'active' | 'below_cost' | 'inactive')}>
-            <DropdownMenuRadioItem value="all">{uiF("All models ({0})", [cursor ? rows.length + "+" : rows.length])}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="all">{allPricesLabel}</DropdownMenuRadioItem>
             <DropdownMenuRadioItem value="active">{uiF("Active supply ({0})", [cursor ? activeSupplyCount + "+" : activeSupplyCount])}</DropdownMenuRadioItem>
             {belowCostCount > 0 && (
               <DropdownMenuRadioItem value="below_cost">{uiF("Below purchase cost ({0})", [cursor ? belowCostCount + "+" : belowCostCount])}</DropdownMenuRadioItem>
@@ -387,8 +395,8 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
     {legacyOpen && <LegacyMediaContracts token={token} returnFocus={legacyOpener} onClose={() => setLegacyOpen(false)}/>}
     {editor?.kind === 'text' && <TextStandardEditor token={token} previous={editor.previous} initialModel={editor.initialModel} open={editorOpen} onCloseAutoFocus={restorePricingFocus} onClose={closeEditor} onSaved={() => { setEditor(null); setNotice(uiT("Text standard price published.")); reloadFresh(); }} />}
     {editor?.kind === 'media' && <MediaStandardEditor token={token} previous={editor.previous} initialModel={editor.initialModel} open={editorOpen} onCloseAutoFocus={restorePricingFocus} onClose={closeEditor} onSaved={() => { setEditor(null); setNotice(uiT("Media standard price published.")); reloadFresh(); }} />}
-    {managed && <PromotionsManager token={token} price={managed} onClose={() => { setManaged(null); reloadFresh(); }} onPublish={baseline => { setManaged(null); setPromotion(baseline); }} />}
-    {promotion && <PromotionEditor token={token} baseline={promotion} onClose={() => { setPromotion(null); reloadFresh(); }} onSaved={() => { setPromotion(null); setNotice('Finite promotion published. Existing request prices are unchanged.'); reloadFresh(); }} />}
+    {managed && <PromotionsManager token={token} price={managed} onClose={() => { setManaged(null); reloadFresh(); }} onPublish={baseline => { const health = managed.pricing_health; setManaged(null); setPromotion({ ...baseline, pricing_health: health }); }} />}
+    {promotion && <PromotionEditor token={token} baseline={promotion} pricingHealth={promotion.pricing_health} onClose={() => { setPromotion(null); reloadFresh(); }} onSaved={() => { setPromotion(null); setNotice(uiT('Finite promotion published. Existing request prices are unchanged.')); reloadFresh(); }} />}
     {selected && <History key={selected.price_id} token={token} price={selected} onCloseAutoFocus={restorePricingFocus} onClose={() => setSelected(null)} />}
     {alignDialogOpen && (
       <AlignBelowCostDialog
@@ -442,6 +450,7 @@ function ConvertCurrencyPricesDialog({
   const [rateDraft, setRateDraft] = useState(() =>
     defaultSuggestedExchangeRate(sourceCurrency, targetCurrency),
   );
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -456,10 +465,82 @@ function ConvertCurrencyPricesDialog({
         .filter((item): item is { row: RetailPriceRowWithHealth; converted: NonNullable<ReturnType<typeof scaleTextScheduleByRate>> } => item !== null)
     : [];
 
+  function previewDimensionRows(row: RetailPriceRowWithHealth, converted: NonNullable<ReturnType<typeof scaleTextScheduleByRate>>) {
+    if (row.schedule.kind !== 'text') return [];
+    const s = row.schedule;
+    const list: Array<{ label: string; before: string; after: string }> = [
+      { label: uiT('Input / 1M tokens'), before: money(s.prompt_rate, sourceCurrency), after: money(converted.prompt_rate, targetCurrency) },
+      { label: uiT('Output / 1M tokens'), before: money(s.completion_rate, sourceCurrency), after: money(converted.completion_rate, targetCurrency) },
+    ];
+    if (s.cached_prompt_rate != null && converted.cached_prompt_rate != null) {
+      list.push({ label: uiT('Cache read / 1M tokens'), before: money(s.cached_prompt_rate, sourceCurrency), after: money(converted.cached_prompt_rate, targetCurrency) });
+    }
+    if (s.cache_write_prompt_rate != null && converted.cache_write_prompt_rate != null) {
+      list.push({ label: uiT('Cache write / 1M tokens'), before: money(s.cache_write_prompt_rate, sourceCurrency), after: money(converted.cache_write_prompt_rate, targetCurrency) });
+    }
+    if (s.reasoning_completion_rate != null && converted.reasoning_completion_rate != null) {
+      list.push({ label: uiT('Reasoning output / 1M tokens'), before: money(s.reasoning_completion_rate, sourceCurrency), after: money(converted.reasoning_completion_rate, targetCurrency) });
+    }
+    if (BigInt(s.request_fee_nanos ?? '0') > 0n) {
+      list.push({ label: uiT('Request fee'), before: money(s.request_fee_nanos, sourceCurrency), after: money(converted.request_fee_nanos, targetCurrency) });
+    }
+    if (BigInt(s.minimum_charge_nanos ?? '0') > 0n) {
+      list.push({ label: uiT('Minimum charge'), before: money(s.minimum_charge_nanos, sourceCurrency), after: money(converted.minimum_charge_nanos, targetCurrency) });
+    }
+    (s.context_tiers ?? []).forEach((tier, idx) => {
+      const targetTier = converted.context_tiers[idx];
+      if (!targetTier) return;
+      const tierPrefix = `≥ ${BigInt(tier.minimum_input_tokens).toLocaleString()} `;
+      list.push({ label: `${tierPrefix}${uiT('Input / 1M tokens')}`, before: money(tier.prompt_rate, sourceCurrency), after: money(targetTier.prompt_rate, targetCurrency) });
+      list.push({ label: `${tierPrefix}${uiT('Output / 1M tokens')}`, before: money(tier.completion_rate, sourceCurrency), after: money(targetTier.completion_rate, targetCurrency) });
+      if (tier.cached_prompt_rate != null && targetTier.cached_prompt_rate != null) {
+        list.push({ label: `${tierPrefix}${uiT('Cache read / 1M tokens')}`, before: money(tier.cached_prompt_rate, sourceCurrency), after: money(targetTier.cached_prompt_rate, targetCurrency) });
+      }
+      if (tier.cache_write_prompt_rate != null && targetTier.cache_write_prompt_rate != null) {
+        list.push({ label: `${tierPrefix}${uiT('Cache write / 1M tokens')}`, before: money(tier.cache_write_prompt_rate, sourceCurrency), after: money(targetTier.cache_write_prompt_rate, targetCurrency) });
+      }
+      if (tier.reasoning_completion_rate != null && targetTier.reasoning_completion_rate != null) {
+        list.push({ label: `${tierPrefix}${uiT('Reasoning output / 1M tokens')}`, before: money(tier.reasoning_completion_rate, sourceCurrency), after: money(targetTier.reasoning_completion_rate, targetCurrency) });
+      }
+    });
+    return list;
+  }
+
   async function publishAll() {
     if (busy || !parsedRate || !previews.length) return;
     setBusy(true);
     setError('');
+    setProgress(uiT('Verifying current source price revisions…', '正在核对原币种售价修订版本…'));
+    try {
+      const fresh = await request<{ data: RetailPriceRecord[] }>(token, base, 'GET');
+      const freshByKey = new Map(
+        (fresh.data ?? [])
+          .filter(item => item.schedule.kind === 'text')
+          .map(item => [`${item.model_alias}:${item.currency}`, item]),
+      );
+      const drifted = previews.filter(({ row }) => {
+        const latest = freshByKey.get(`${row.model_alias}:${row.currency}`);
+        return !latest || latest.version !== row.version || latest.revision !== row.revision;
+      });
+      if (drifted.length > 0) {
+        setBusy(false);
+        setProgress('');
+        setConfirming(false);
+        setError(
+          uiT(
+            'One or more source standard prices changed after this preview was calculated. Close and reopen after refreshing prices so every dimension (input, output, cache) is recalculated from the latest revision.',
+            '预览后至少一项原币种标准价已发生变更。请关闭并刷新售价列表后重新核对换算（含输入、输出与缓存费率），再执行发布。',
+          ),
+        );
+        return;
+      }
+    } catch {
+      setBusy(false);
+      setProgress('');
+      setError(uiT('Could not verify current source price revisions before publishing. Retry shortly.', '发布前无法核对原币种售价最新版本，请稍后重试。'));
+      return;
+    }
+
     let publishedCount = 0;
     const failures: string[] = [];
     for (let index = 0; index < previews.length; index += 1) {
@@ -472,7 +553,7 @@ function ConvertCurrencyPricesDialog({
           schedule: converted,
           expected_version: '0',
           idempotency_key: crypto.randomUUID(),
-          reason: `Converted ${sourceCurrency} standard price to ${targetCurrency} at FX rate ${parsedRate.normalized}`,
+          reason: `Converted ${sourceCurrency} standard price (v${row.version}) to ${targetCurrency} at operator-supplied FX rate ${parsedRate.normalized}`,
         });
         publishedCount += 1;
       } catch (failure) {
@@ -493,38 +574,45 @@ function ConvertCurrencyPricesDialog({
     <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
       <DialogContent
         onCloseAutoFocus={onCloseAutoFocus}
-        className="w-[calc(100vw-2rem)] sm:max-w-2xl"
+        className="w-[calc(100vw-2rem)] sm:max-w-3xl"
       >
         <DialogHeader>
           <DialogTitle>
-            {uiF("Convert {0} standard prices to {1}", [sourceCurrency, targetCurrency])}
+            {confirming
+              ? uiF("Review {0} converted prices", [targetCurrency])
+              : uiF("Convert {0} standard prices to {1}", [sourceCurrency, targetCurrency])}
           </DialogTitle>
           <DialogDescription>
             {uiF(
-              "Publishes new {0} standard selling prices by multiplying every {1} rate dimension (input, output, cache, reasoning, and context tiers) by your exchange rate. Historical {1} records remain preserved.",
+              "Publishes new {0} standard selling prices by multiplying every {1} rate dimension (input, output, cache read/write, reasoning, fees, and context tiers) by your explicit accounting rate. Existing {1} prices and balances remain unchanged; existing {0} prices are never overwritten.",
               [targetCurrency, sourceCurrency],
             )}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-2">
-          <Label htmlFor="fx-convert-rate">
-            {uiF("Exchange rate (1 {0} = ? {1})", [sourceCurrency, targetCurrency])}
-          </Label>
-          <Input
-            id="fx-convert-rate"
-            inputMode="decimal"
-            value={rateDraft}
-            disabled={busy}
-            placeholder={uiT("e.g. 7.0", "例如 7.0")}
-            onChange={event => setRateDraft(event.target.value)}
-          />
-          {!parsedRate && rateDraft.trim().length > 0 && (
-            <p role="alert" className="text-xs text-destructive">
-              {uiT("Enter a positive exchange rate with up to 6 decimal places.", "请输入正数汇率（最多 6 位小数）。")}
+        {!confirming && (
+          <div className="grid gap-2">
+            <Label htmlFor="fx-convert-rate">
+              {uiF("Operator accounting rate (1 {0} = ? {1})", [sourceCurrency, targetCurrency])}
+            </Label>
+            <Input
+              id="fx-convert-rate"
+              inputMode="decimal"
+              value={rateDraft}
+              disabled={busy}
+              placeholder={uiT("Enter explicit exchange rate, e.g. 7.25")}
+              onChange={event => { setRateDraft(event.target.value); setError(''); }}
+            />
+            <p className="text-xs text-muted-foreground">
+              {uiT("Niu does not apply an automatic market exchange rate. Enter the accounting rate you intend to record in price history.")}
             </p>
-          )}
-        </div>
+            {!parsedRate && rateDraft.trim().length > 0 && (
+              <p role="alert" className="text-xs text-destructive">
+                {uiT("Enter a positive exchange rate with up to 6 decimal places.", "请输入正数汇率（最多 6 位小数）。")}
+              </p>
+            )}
+          </div>
+        )}
 
         {parsedRate && previews.length > 0 && (
           <div className="max-h-[45dvh] overflow-y-auto rounded-md border">
@@ -532,26 +620,31 @@ function ConvertCurrencyPricesDialog({
               <TableHeader>
                 <TableRow>
                   <TableHead>{uiT("Model")}</TableHead>
-                  <TableHead>{sourceCurrency}</TableHead>
-                  <TableHead>{targetCurrency}</TableHead>
+                  <TableHead>{uiT("Rate dimension")}</TableHead>
+                  <TableHead className="text-right">{sourceCurrency}</TableHead>
+                  <TableHead className="text-right">{targetCurrency}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {previews.map(({ row, converted }) => (
-                  <TableRow key={row.price_id}>
-                    <TableCell className="align-top font-medium whitespace-normal break-words">
-                      {row.model_alias}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-                      {row.schedule.kind === 'text'
-                        ? `${money(row.schedule.prompt_rate, sourceCurrency)} / ${money(row.schedule.completion_rate, sourceCurrency)}`
-                        : '—'}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs font-medium tabular-nums">
-                      {money(converted.prompt_rate, targetCurrency)} / {money(converted.completion_rate, targetCurrency)}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {previews.flatMap(({ row, converted }) => {
+                  const dimRows = previewDimensionRows(row, converted);
+                  return dimRows.map((dim, idx) => (
+                    <TableRow key={`${row.price_id}-${idx}`}>
+                      <TableCell className="align-top font-medium whitespace-normal break-words">
+                        {idx === 0 ? row.model_alias : ''}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground whitespace-normal">
+                        {dim.label}
+                      </TableCell>
+                      <TableCell className="text-right whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                        {dim.before}
+                      </TableCell>
+                      <TableCell className="text-right whitespace-nowrap text-xs font-medium tabular-nums">
+                        {dim.after}
+                      </TableCell>
+                    </TableRow>
+                  ));
+                })}
               </TableBody>
             </Table>
           </div>
@@ -565,14 +658,29 @@ function ConvertCurrencyPricesDialog({
         )}
 
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-            {uiT("Cancel")}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => confirming ? setConfirming(false) : onClose()}
+          >
+            {confirming ? uiT("Back to edit") : uiT("Cancel")}
           </Button>
-          <Button type="button" disabled={busy || !parsedRate || !previews.length} onClick={() => void publishAll()}>
-            {busy
-              ? uiT("Publishing…", "正在发布…")
-              : uiF("Publish {0} {1} price(s)", [previews.length, targetCurrency])}
-          </Button>
+          {confirming ? (
+            <Button type="button" disabled={busy || !parsedRate || !previews.length} onClick={() => void publishAll()}>
+              {busy
+                ? uiT("Publishing…", "正在发布…")
+                : uiF("Publish {0} {1} price(s)", [previews.length, targetCurrency])}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={busy || !parsedRate || !previews.length}
+              onClick={() => setConfirming(true)}
+            >
+              {uiT("Review converted prices")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

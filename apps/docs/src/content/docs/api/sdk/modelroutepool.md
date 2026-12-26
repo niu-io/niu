@@ -23,5 +23,7 @@ export type ModelRoutePool = {
     candidates: ModelRoutePoolCandidate[];
     rules?: ModelRoutePoolRule[];
     default_action?: ModelRoutePoolDefaultAction;
+    selling_price_ready?: boolean;
+    callable_status?: 'ready' | 'missing_selling_price' | 'no_active_candidates' | 'disabled';
 };
 ```

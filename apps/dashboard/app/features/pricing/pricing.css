@@ -216,9 +216,16 @@
   }
 
   .public-pricing-model-cell {
-    min-width: 0;
-    max-width: 150px;
+    min-width: 190px;
+    max-width: none;
     gap: 8px;
+  }
+
+  .public-pricing-model-cell .provider-logo {
+    width: 28px;
+    height: 28px;
+    flex-basis: 28px;
+    border-radius: 7px;
   }
 
   .public-pricing-table-wrap th,

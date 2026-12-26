@@ -172,7 +172,7 @@ pub(super) fn compile_catalog(
         if pool.candidates.len() > 64 {
             return Err(ApiError::unavailable());
         }
-        let representative = pool
+        let eligible: Vec<_> = pool
             .candidates
             .iter()
             .filter_map(|candidate| {
@@ -198,16 +198,25 @@ pub(super) fn compile_catalog(
                             && !inputs.unavailable.contains(&route.model.alias))))
                 .then_some((candidate, route))
             })
-            // A directory read must not perform request load balancing. Choose
-            // the highest-priority candidate, then the smallest alias so neither
-            // randomness nor candidate insertion order changes its metadata.
-            .max_by(|(a, _), (b, _)| {
-                a.priority
-                    .cmp(&b.priority)
-                    .then_with(|| b.alias.cmp(&a.alias))
-            });
+            .collect();
+        // A directory read must not perform request load balancing. Choose
+        // the highest-priority candidate, then the smallest alias so neither
+        // randomness nor candidate insertion order changes its metadata, while
+        // unioning verified native protocol flags across all eligible pool routes.
+        let representative = eligible.iter().copied().max_by(|(a, _), (b, _)| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| b.alias.cmp(&a.alias))
+        });
         if let Some((_, route)) = representative {
             let mut model = compile_model(&route.vendor, &route.model)?;
+            for (_, candidate_route) in &eligible {
+                if let Ok(candidate_model) =
+                    compile_model(&candidate_route.vendor, &candidate_route.model)
+                {
+                    union_pool_protocol_capabilities(&mut model, &candidate_model);
+                }
+            }
             model.public_catalog = pool.organization_id.is_none() && pool.public_catalog;
             if pool.organization_id.is_some() {
                 model.pricing = None;
@@ -282,7 +291,7 @@ pub(super) fn compile_published_catalog(
         if pool.candidates.len() > 64 {
             return Err(ApiError::unavailable());
         }
-        let representative =
+        let eligible: Vec<_> =
             pool.candidates
                 .iter()
                 .filter_map(|candidate| {
@@ -313,13 +322,17 @@ pub(super) fn compile_published_catalog(
                                 && !unavailable.contains(&route.model.alias))))
                     .then_some((candidate, compiled))
                 })
-                .max_by(|(a, _), (b, _)| {
-                    a.priority
-                        .cmp(&b.priority)
-                        .then_with(|| b.alias.cmp(&a.alias))
-                });
+                .collect();
+        let representative = eligible.iter().copied().max_by(|(a, _), (b, _)| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| b.alias.cmp(&a.alias))
+        });
         if let Some((_, compiled)) = representative {
             let mut model = compiled.model.clone();
+            for (_, candidate_compiled) in &eligible {
+                union_pool_protocol_capabilities(&mut model, &candidate_compiled.model);
+            }
             model.public_catalog = pool.organization_id.is_none() && pool.public_catalog;
             if pool.organization_id.is_some() {
                 model.pricing = None;
@@ -334,4 +347,15 @@ pub(super) fn compile_published_catalog(
         }
     }
     Ok(models)
+}
+
+fn union_pool_protocol_capabilities(target: &mut ModelConfig, candidate: &ModelConfig) {
+    target.supports_tool_calls |= candidate.supports_tool_calls;
+    target.supports_streaming_tool_calls |= candidate.supports_streaming_tool_calls;
+    target.supports_structured_output |= candidate.supports_structured_output;
+    target.supports_responses |= candidate.supports_responses;
+    target.supports_messages |= candidate.supports_messages;
+    target.supports_messages_streaming |= candidate.supports_messages_streaming;
+    target.supports_messages_tools |= candidate.supports_messages_tools;
+    target.supports_messages_streaming_tools |= candidate.supports_messages_streaming_tools;
 }

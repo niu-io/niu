@@ -437,7 +437,14 @@ impl Store {
         let hash = Sha256::digest(token.as_bytes()).to_vec();
         // Single-statement indexed lookup executes under its own PostgreSQL MVCC
         // statement snapshot without paying BEGIN/set_config/COMMIT round-trips.
-        let row = sqlx::query("SELECT id, organization_id, project_id, allowed_models, invocation_allowed, invocation_protocols FROM api_keys WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > clock_timestamp()")
+        let row = sqlx::query(
+            "SELECT k.id, k.organization_id, k.project_id, k.allowed_models, k.invocation_allowed, k.invocation_protocols \
+             FROM api_keys k \
+             JOIN organizations o ON o.id = k.organization_id \
+             JOIN projects prj ON prj.organization_id = k.organization_id AND prj.id = k.project_id \
+             WHERE k.token_hash = $1 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() \
+               AND o.deactivated_at IS NULL AND prj.deactivated_at IS NULL",
+        )
             .bind(hash)
             .fetch_optional(&self.pool)
             .await?;
@@ -476,8 +483,11 @@ impl Store {
                   ELSE EXISTS(SELECT 1 FROM unnest(p.allowed_cidrs) n WHERE $2::text::inet <<= n::cidr) \
              END AS ip_allowed \
              FROM api_keys k \
+             JOIN organizations o ON o.id = k.organization_id \
+             JOIN projects prj ON prj.organization_id = k.organization_id AND prj.id = k.project_id \
              LEFT JOIN key_ip_policies p ON p.spending_root_id = k.spending_root_id \
-             WHERE k.token_hash = $1 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp()",
+             WHERE k.token_hash = $1 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() \
+               AND o.deactivated_at IS NULL AND prj.deactivated_at IS NULL",
         )
         .bind(hash_bytes.as_slice())
         .bind(source.map(|ip| ip.to_string()))
@@ -512,7 +522,15 @@ impl Store {
         scope: TenantScope,
         id: Uuid,
     ) -> Result<Principal, StoreError> {
-        let row = sqlx::query("SELECT allowed_models,invocation_allowed,invocation_protocols FROM api_keys WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND revoked_at IS NULL AND expires_at > clock_timestamp()")
+        let row = sqlx::query(
+            "SELECT k.allowed_models, k.invocation_allowed, k.invocation_protocols \
+             FROM api_keys k \
+             JOIN organizations o ON o.id = k.organization_id \
+             JOIN projects prj ON prj.organization_id = k.organization_id AND prj.id = k.project_id \
+             WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=$3 \
+               AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() \
+               AND o.deactivated_at IS NULL AND prj.deactivated_at IS NULL",
+        )
             .bind(scope.organization_id)
             .bind(scope.project_id)
             .bind(id)
@@ -541,8 +559,12 @@ impl Store {
                   ELSE EXISTS(SELECT 1 FROM unnest(p.allowed_cidrs) n WHERE $4::text::inet <<= n::cidr) \
              END AS ip_allowed \
              FROM api_keys k \
+             JOIN organizations o ON o.id = k.organization_id \
+             JOIN projects prj ON prj.organization_id = k.organization_id AND prj.id = k.project_id \
              LEFT JOIN key_ip_policies p ON p.spending_root_id = k.spending_root_id \
-             WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=$3 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp()",
+             WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=$3 \
+               AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() \
+               AND o.deactivated_at IS NULL AND prj.deactivated_at IS NULL",
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
@@ -583,8 +605,11 @@ impl Store {
                   ELSE EXISTS(SELECT 1 FROM unnest(p.allowed_cidrs) n WHERE $2::text::inet <<= n::cidr) \
              END AS ip_allowed \
              FROM api_keys k \
+             JOIN organizations o ON o.id = k.organization_id \
+             JOIN projects prj ON prj.organization_id = k.organization_id AND prj.id = k.project_id \
              LEFT JOIN key_ip_policies p ON p.spending_root_id = k.spending_root_id \
-             WHERE k.id=$1 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp()",
+             WHERE k.id=$1 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() \
+               AND o.deactivated_at IS NULL AND prj.deactivated_at IS NULL",
         )
         .bind(id)
         .bind(source.map(|ip| ip.to_string()))
@@ -1729,17 +1754,27 @@ impl Store {
     ) -> Result<i64, StoreError> {
         let scope = principal.scope;
 
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niu-guardrails:'||$1::text||':'||$2::text,0))")
-            .bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
-
-        let key = sqlx::query("SELECT k.id,k.invocation_allowed FROM api_keys k JOIN projects p ON p.organization_id=k.organization_id AND p.id=k.project_id WHERE k.id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() FOR SHARE OF k, p")
+        let key = sqlx::query(
+            "SELECT k.id, k.invocation_allowed \
+             FROM organizations o \
+             JOIN projects p ON p.organization_id = o.id AND p.id = $3 \
+             JOIN api_keys k ON k.organization_id = p.organization_id AND k.project_id = p.id AND k.id = $1 \
+             WHERE o.id = $2 \
+               AND o.deactivated_at IS NULL \
+               AND p.deactivated_at IS NULL \
+               AND k.revoked_at IS NULL \
+               AND k.expires_at > clock_timestamp() \
+             FOR SHARE OF o, p, k",
+        )
             .bind(principal.key_id).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?;
         let Some(key) = key else {
-            // The composite key foreign key guarantees that a valid key also
-            // has its project. Locking both rows together keeps key revocation
-            // and budget creation ordered with dispatch in a single query.
+            // Canonical shared lock across organization -> project -> key keeps
+            // suspension, revocation, and budget creation ordered with dispatch.
             return Err(StoreError::Unauthorized);
         };
+
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niu-guardrails:'||$1::text||':'||$2::text,0))")
+            .bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
         if !key.get::<bool, _>("invocation_allowed") {
             return Err(StoreError::InvocationDenied);
         }

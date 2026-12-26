@@ -15,6 +15,7 @@ import { PolicyTestDialog } from "./PolicyTestDialog";
 import { actions, presets, type ContentRule } from "./rules";
 import GuardrailHistory from "./History";
 import GuardrailDenials from "./Denials";
+import WorkspaceFiltersCard from "./WorkspaceFiltersCard";
 import ConnectGate from "@/shell/ConnectGate";
 import { useDashboardContext } from "@/shell/dashboard-context";
 import PageHeader from "@/components/PageHeader";
@@ -528,6 +529,14 @@ function Guardrails({ token, canWrite }: { token: string; canWrite: boolean }) {
           endpoint={endpoint}
           policy={head.policy}
           returnFocusRef={testOpenerRef}
+        />
+      )}
+
+      {workspace && (
+        <WorkspaceFiltersCard
+          token={token}
+          workspaceId={workspace.id}
+          canWrite={canWrite}
         />
       )}
     </div>

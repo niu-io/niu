@@ -1,8 +1,8 @@
 {
   "name": "@niu-io/mcp",
-  "version": "0.4.13",
+  "version": "0.4.14",
   "description": "Stdio MCP server that calls a Niu gateway with a workspace API key",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "homepage": "https://niu.io",
   "bugs": {
     "url": "https://github.com/niu-io/niu/issues"
@@ -44,6 +44,7 @@
     "bin",
     "hosted",
     "LICENSE",
+    "NOTICE",
     "README.md"
   ],
   "scripts": {

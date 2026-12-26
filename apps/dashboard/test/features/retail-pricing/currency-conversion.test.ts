@@ -126,8 +126,9 @@ describe('retail pricing FX currency conversion helpers', () => {
 
     const mismatched = findCurrencyMismatchTextRows(rows, 'CNY');
     expect(mismatched.map(r => r.model_alias)).toEqual(['missing/model']);
-    expect(defaultSuggestedExchangeRate('USD', 'CNY')).toBe('7.0');
-    expect(defaultSuggestedExchangeRate('CNY', 'USD')).toBe('0.14');
+    // Never default to an unattributed hardcoded exchange rate (niu-b5il.187).
+    expect(defaultSuggestedExchangeRate('USD', 'CNY')).toBe('');
+    expect(defaultSuggestedExchangeRate('CNY', 'USD')).toBe('');
     expect(defaultSuggestedExchangeRate('EUR', 'JPY')).toBe('');
   });
 });

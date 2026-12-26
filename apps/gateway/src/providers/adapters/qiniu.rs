@@ -3,9 +3,7 @@ use crate::catalog_metadata::CatalogMetadata;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Descriptive metadata only. Ambiguous IDs or aliases are omitted; public
-/// listings never add models to the credential-scoped API inventory.
-pub(crate) fn model_square_metadata(html: &str) -> Option<BTreeMap<String, CatalogMetadata>> {
+pub(crate) fn models(html: &str) -> Option<Vec<Value>> {
     let pattern = regex::Regex::new(
         r#"(?s)<script id="__NEXT_DATA__" type="application/json">(.*?)</script>"#,
     )
@@ -15,9 +13,16 @@ pub(crate) fn model_square_metadata(html: &str) -> Option<BTreeMap<String, Catal
     if models.is_empty() || models.len() > 5000 {
         return None;
     }
+    Some(models.clone())
+}
+
+/// Descriptive metadata only. Ambiguous IDs or aliases are omitted; public
+/// listings never add models to the credential-scoped API inventory.
+pub(crate) fn model_square_metadata(html: &str) -> Option<BTreeMap<String, CatalogMetadata>> {
+    let models = models(html)?;
     let mut found = BTreeMap::new();
     let mut ambiguous = BTreeSet::new();
-    for model in models {
+    for model in &models {
         if model["private"].as_bool() != Some(false) {
             continue;
         }
@@ -212,7 +217,7 @@ impl Qiniu {
                         range.len() == 2
                             && range[0].as_u64() == Some(0)
                             && context.is_some_and(|limit| {
-                                range[1].as_u64().is_some_and(|max| max >= limit)
+                                range[1] == -1 || range[1].as_u64().is_some_and(|max| max >= limit)
                             })
                     })
                 };

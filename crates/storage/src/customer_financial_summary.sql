@@ -213,6 +213,38 @@ WITH raw_bounds AS MATERIALIZED (
     SELECT COALESCE(sum(amount_nanos::numeric),0) AS amount
     FROM customer_balance_grant_corrections CROSS JOIN bounds
     WHERE currency=$1 AND created_at>=bounds.since AND created_at<bounds.until
+), unit_reversals_classified AS (
+    -- Section 12 Rule 5: Strictly separate confirmed external cash refunds,
+    -- pending external refund freezes (which reduce available credits but are
+    -- NOT settled cash refunds), unfrozen failed refund evidence, and
+    -- independent simulated credit withdrawals.
+    SELECT rev.id,
+        rev.provenance,
+        rev.refund_payment_nanos,
+        rev.refund_backing_nanos,
+        rev.created_at,
+        COALESCE(
+            ev.status,
+            CASE
+                WHEN rev.provenance = 'simulated' OR rev.refund_backing_nanos <= 0 THEN 'simulated_credits_withdrawn'
+                ELSE 'awaiting_external_refund'
+            END
+        ) AS latest_status,
+        EXISTS (
+            SELECT 1 FROM customer_unit_purchase_reversal_releases rel
+            WHERE rel.reversal_id = rev.id
+        ) AS unfrozen
+    FROM customer_unit_purchase_reversals rev
+    LEFT JOIN LATERAL (
+        SELECT e.status
+        FROM customer_unit_purchase_refund_events e
+        WHERE e.reversal_id = rev.id
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ) ev ON TRUE
+    CROSS JOIN bounds
+    WHERE rev.payment_currency=$1
+      AND rev.created_at>=bounds.since AND rev.created_at<bounds.until
 ), reversals AS (
     SELECT COALESCE((
         SELECT sum(-entry.amount_nanos::numeric)
@@ -222,11 +254,47 @@ WITH raw_bounds AS MATERIALIZED (
             AND NOT niu_simulated_payment(receipt.channel,receipt.payment_reference)
             AND entry.created_at>=bounds.since AND entry.created_at<bounds.until
     ),0) + COALESCE((
-        SELECT sum(rev.refund_backing_nanos::numeric)
-        FROM customer_unit_purchase_reversals rev
-        WHERE rev.payment_currency=$1 AND rev.provenance='purchased'
-            AND rev.created_at>=bounds.since AND rev.created_at<bounds.until
-    ),0) AS amount
+        -- ONLY cryptographically verified confirmed external cash refunds count
+        -- as recorded cash funding reversals. Pending/unverified freezes are
+        -- excluded and reported separately in pending_external_refund_freezes_nanos.
+        SELECT sum(ur.refund_backing_nanos::numeric)
+        FROM unit_reversals_classified ur
+        WHERE ur.provenance='purchased'
+          AND ur.refund_backing_nanos > 0
+          AND NOT ur.unfrozen
+          AND ur.latest_status = 'confirmed_external_refund'
+    ),0) AS confirmed_amount,
+    COALESCE((
+        SELECT sum(ur.refund_backing_nanos::numeric)
+        FROM unit_reversals_classified ur
+        WHERE ur.provenance='purchased'
+          AND ur.refund_backing_nanos > 0
+          AND NOT ur.unfrozen
+          AND ur.latest_status IN (
+              'awaiting_external_refund',
+              'receipt_submitted_pending_verification',
+              'external_refund_failed'
+          )
+    ),0) AS pending_freeze_amount,
+    COALESCE((
+        SELECT sum(ur.refund_backing_nanos::numeric)
+        FROM unit_reversals_classified ur
+        WHERE ur.provenance='purchased'
+          AND ur.refund_backing_nanos > 0
+          AND ur.unfrozen
+    ),0) AS unfrozen_failed_amount,
+    COALESCE((
+        SELECT count(*)
+        FROM unit_reversals_classified ur
+        WHERE ur.provenance='purchased'
+          AND ur.refund_backing_nanos > 0
+          AND ur.unfrozen
+    ),0) AS unfrozen_failed_count,
+    COALESCE((
+        SELECT sum(ur.refund_payment_nanos::numeric)
+        FROM unit_reversals_classified ur
+        WHERE ur.provenance='simulated' OR ur.refund_backing_nanos <= 0
+    ),0) AS simulated_withdrawn_amount
     FROM bounds
 )
 SELECT currency.known,
@@ -244,7 +312,12 @@ SELECT currency.known,
         'simulated_funding_receipts_nanos',receipts.simulated_amount::text,
         'external_invoice_receipts_nanos',invoice_receipts.amount::text,
         'cash_receipt_reference_conflicts',receipt_conflicts.count::text,
-        'recorded_funding_reversals_nanos',reversals.amount::text,
+        'recorded_funding_reversals_nanos',reversals.confirmed_amount::text,
+        'verified_external_cash_refunds_nanos',reversals.confirmed_amount::text,
+        'pending_external_refund_freezes_nanos',reversals.pending_freeze_amount::text,
+        'unfrozen_failed_refund_requests_nanos',reversals.unfrozen_failed_amount::text,
+        'unfrozen_failed_refund_count',reversals.unfrozen_failed_count::text,
+        'simulated_credit_withdrawals_nanos',reversals.simulated_withdrawn_amount::text,
         'issued_gifts_nanos',gifts.amount::text,
         'corrected_unused_gifts_nanos',gift_corrections.amount::text,
         'balance_credit_sources',jsonb_build_object(

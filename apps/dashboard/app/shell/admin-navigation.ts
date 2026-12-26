@@ -1,9 +1,13 @@
 import {
+  IconActivity,
+  IconAlertTriangle,
   IconChartLine,
+  IconCpu,
   IconHistory,
   IconLayoutDashboard,
   IconServer2,
   IconSettings,
+  IconShieldCheck,
   IconTag,
   IconUsers,
   type TablerIcon,
@@ -29,22 +33,36 @@ export type AdminNavGroup = {
 
 const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
   {
-    id: 'core',
+    id: 'supply-and-commercial',
     items: [
       { to: '/admin', labelEn: 'Overview', labelZh: '总览', icon: IconLayoutDashboard, end: true },
-      { to: '/admin/providers', labelEn: 'Providers', labelZh: '模型供应商', icon: IconServer2 },
-      { to: '/admin/pricing', labelEn: 'Standard pricing', labelZh: '标准售价', icon: IconTag, resaleOnly: true },
+      { to: '/admin/providers', labelEn: 'Providers', labelZh: '供应商', icon: IconServer2 },
+      { to: '/admin/routing', labelEn: 'Models', labelZh: '模型', icon: IconCpu },
+      { to: '/admin/pricing', labelEn: 'Pricing', labelZh: '价格', icon: IconTag, resaleOnly: true },
       {
         to: '/admin/customers',
         labelEn: 'Customers',
-        labelZh: '客户管理',
+        labelZh: '客户',
         icon: IconUsers,
         resaleOnly: true,
         badgeKey: 'pendingRegistrations',
       },
-      { to: '/admin/reports', labelEn: 'Reports', labelZh: '财务与用量', icon: IconChartLine, resaleOnly: true },
-      { to: '/admin/audit', labelEn: 'Audit logs', labelZh: '审计日志', icon: IconHistory },
-      { to: '/admin/settings', labelEn: 'Settings', labelZh: '平台设置', icon: IconSettings },
+    ],
+  },
+  {
+    id: 'finance-and-evidence',
+    items: [
+      { to: '/admin/reports', labelEn: 'Finance', labelZh: '财务', icon: IconChartLine, resaleOnly: true },
+      { to: '/admin/requests', labelEn: 'Requests', labelZh: '请求', icon: IconActivity },
+      { to: '/admin/incidents', labelEn: 'Incidents', labelZh: '故障', icon: IconAlertTriangle },
+      { to: '/admin/audit', labelEn: 'Audit', labelZh: '审计', icon: IconHistory },
+    ],
+  },
+  {
+    id: 'platform',
+    items: [
+      { to: '/admin/filters', labelEn: 'Filters', labelZh: '过滤器', icon: IconShieldCheck },
+      { to: '/admin/settings', labelEn: 'Settings', labelZh: '设置', icon: IconSettings },
     ],
   },
 ];
@@ -64,6 +82,16 @@ export function isAdminNavItemActive(item: AdminNavItem, pathname: string): bool
       clean.startsWith('/admin/providers/') ||
       clean === '/admin/suppliers' ||
       clean.startsWith('/admin/suppliers/')
+    );
+  }
+  if (item.to === '/admin/routing') {
+    return (
+      clean === '/admin/routing' ||
+      clean.startsWith('/admin/routing/') ||
+      clean === '/admin/pools' ||
+      clean.startsWith('/admin/pools/') ||
+      clean === '/admin/route-pools' ||
+      clean.startsWith('/admin/route-pools/')
     );
   }
   if (item.to === '/admin/customers') {

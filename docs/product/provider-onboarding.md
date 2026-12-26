@@ -1,62 +1,94 @@
-# Provider onboarding and direct upstream payment
+# Connect a Provider and use a model
 
-Decision date: 2026-11-01. Implementation tracking: `niu-5sx`.
+Product requirements · 15 December 2026. This replaces the earlier deployment-mode and manual-import instructions. It describes the intended experience. It does not certify a deployed build.
 
-## Mode terminology
+An authorized administrator opens **Providers → Google AI Studio → Settings**, enters an API key and confirms once. The first usable Gemini model has a **Use** action in the existing workspace. A person using the model need not know which connection supplied it.
 
-Use **Internal use** / **自用模式** and **Resale** / **转售模式**. The distinction is whether Niu charges downstream customers, not who enters an upstream API key. Administrators may supply the same kind of upstream credential in either mode. Internal use covers an individual or authorized internal team: the owning account funds upstream execution, while Niu manages routing and usage/cost evidence without downstream tariffs, collection or settlement. Resale additionally requires commercial supply, customer pricing and billing. BYOK describes a credential-supply arrangement and is not the mode name. Passthrough describes forwarding behavior and is also not the mode name. Neither mode bypasses authorization or rewrites historical funding attribution.
+## One workflow and one permission boundary
 
-**End-user BYOK is a separate future capability and is not implemented by this work.** It would allow a platform's downstream users to add and manage their own upstream credentials under a dedicated authorization, ownership, quota and cost-visibility contract. Current preset connections remain platform-administrator operations. Internal use does not imply end-user credential self-service. Do not expose this future capability in installation or marketing as available.
+Every installation uses [the same credit policy](product-focus.md). Providers supply models. Standard prices apply to customers. Customers authorize workspaces. The ledger records usage and charges. This sequence describes ownership. It is not a setup wizard.
 
-New API documents a self-use mode as an alternative to configuring model prices (https://doc.newapi.pro/support/faq/). Niu preserves its own explicit account-ownership boundary rather than treating an installation-wide switch as authority to share private keys or rewrite historical billing.
+- Use `unlimited_credit = true` for approved internal or postpaid accounts. External accounts default to prepaid with `unlimited_credit = false` and `credit_limit_nanos = 0`. An authorized credit grant can change this limit.
+- Only platform administrators and agents acting within delegated platform authority can connect supply or inspect procurement. Workspace administration alone grants neither permission. Preserve existing ownership and access restrictions when migrating a connection.
+- Resolve the authorized account, workspace access and existing commercial limits on the server. Saving a key cannot widen access, authorize unlimited spending, publish a new customer price or make a paid service free.
+- A person should only have to supply a missing secret, access decision or spending authorization that Niu cannot obtain otherwise. Explain the exact consequence and scope of any new grant. Never bundle a grant with credential confirmation.
 
-## Deployment policy
+## First connection
 
-`NIU_OPERATING_MODE` is a deployment environment variable, not a mutable dashboard setting. Missing, empty or `internal` selects Internal use; only `resale` enables Resale. Other values fail startup. Niu Cloud production and release staging explicitly set `resale`; customer workspace administration never grants platform administration or reseller authority. Tenant-operated resale and end-user BYOK require separate future authorization and accounting designs.
+| Moment | What the administrator sees | What Niu does |
+| --- | --- | --- |
+| Open Providers | Search by Provider or model. One Settings action per entry, including those without a key. | Present prepared integrations even on an empty installation. Do not create business records until confirmation. |
+| Open a preset | Provider name, one masked API key field, Confirm and Cancel. Offer an official key link when useful. | Supply service identity, protocol, address and defaults. Cancel writes nothing. Never ask for an alias, inference switch, import, route, tariff or pricing template. |
+| Confirm | Show the saved key tail and current progress. The page can be closed. | Authenticate, bind the credential to its authorized account, discover models, resolve identity and pricing, and verify live readiness. Resume unfinished work after interruption. |
+| Some models are ready | Show usable models first. A pending model names the outstanding check and its last update. | Activate each independently within existing authority. A slow model cannot hold back the rest. Only report a scheduled retry if one is recorded. |
+| Choose Use | Show the applicable customer price and open the current workspace. | Reuse authorized workspace access. No extra workspace key creation, model import or manual publication step for already covered supply. |
+| Receive the first answer | Show the result and customer charge or a precise pending status. | Record actual attempts, settle customer usage and separately reconcile procurement under the [pricing contract](supplier-pricing-continuation.md). |
 
-Internal use does not require payment collection and can serve authorized internal workspaces. Existing shared/static commercial routes cannot silently become free when the variable changes: Internal use refuses that incompatible startup configuration. Historical ownership, attempts, tariffs and invoices remain unchanged. Coordinate any deliberate migration outside this setting and keep all replicas consistent. Live/test payment configuration is an independent axis; mock receipts do not select an operating policy.
+This applies to Google AI Studio, TypeSafe, DeepSeek, OpenRouter, FastRouter, BabelArk, Qiniu and other prepared integrations as they become available. The presence of a preset makes no claim about its availability. A genuinely custom service may require an address or protocol that the system cannot determine. Keep those controls in the custom path.
 
-## Default experience
+### From confirmation to the first answer
 
-Niu's default connection experience is Internal use. A platform administrator or an appropriately authorized coding agent chooses a supported Provider and supplies a private API key. Niu discovers and imports available models where the integration supports it; discovery failures require a clear retry or recovery path. Model pools are optional configuration for specific scenarios. The account pays the upstream Provider directly and maintains the upstream balance, subscription, credentials, and access rights. Niu does not require customer selling prices, collection, prepaid credit, commercial qualification, or settlement configuration for this path.
+After confirmation, present the saved key and the first ready models together. Use the Provider detail page and keep it current after reload. Put **Use** directly on a ready model. Keep pending work below usable results without sending anyone to an administrative model filter. Put requirements for a new grant only in the authorized owner's view.
 
-Niu supplies routing, model-management controls, usage and performance evidence, and clearly attributed cost information. It does not guarantee an upstream service's continued validity or that the resulting configuration offers the best value.
+Open a fresh conversation with the exact model. Show the workspace and applicable customer rates before sending. A click on **Use** cannot send a message or spend money. Honor an explicit authorized workspace. If the caller has no current workspace, reuse the sole eligible one. When several payers are possible and no prior choice exists, ask which workspace to bill. Do not infer a payer from list order. If an explicit choice is no longer eligible, preserve the draft and identify the access problem. Never silently charge another account. Revalidate that choice and the price when sending, including after a workspace change in another tab.
 
-## Access scope
+A refresh alone cannot interrupt sending. Compare the effective customer terms for the same payer, including currency, units, rates, tiers, discounts, minimums and fixed charges. The time a quote was fetched, serialization order and a change of upstream source have no independent effect on that decision. The server must enforce the applicable authority at admission. Continue within the existing mandate. Before exceeding it, show the concrete difference and its effect to the person who can authorize it. Keep the draft. Never ask someone to confirm an unchanged price or repeat a send to clear an internal check.
 
-Internal use separates the **funding account** from **who may use the connection**. A platform administrator creating a connection chooses one explicit scope:
+If access disappears, protect the unsent message. Stop dispatch, hide prior conversation data and keep only the current author’s unsent input in the active editor while their session remains valid. Do not move text, attachments or a billing choice to another workspace. Keep a safe draft in place through internal navigation where permitted. Guard against losing the last copy on departure. Provide optional copy or export of permitted local text. Say “Saved” only for the exact acknowledged revision. Never save through revoked access. Recheck safely on reconnection or access restoration and resume editing in the original workspace without sending. An uncertain dispatch must be reconciled before offering another send.
 
-- **Internal** (default in the connection dialog): every organization on the Internal-use installation may discover and invoke the imported models through its authorized workspaces and keys. The recorded funding account pays the upstream Provider directly. This is installation-internal sharing, not public supply or commercial qualification.
-- **Personal**: only the funding account may discover or invoke the imported models. This preserves the previous private-credential behavior for existing connections.
+Keep the answer visible while the charge settles. Link the actual charge to its usage breakdown and show any remaining reservation separately. Never expose purchase terms or an upstream credential in this view.
 
-The choice is explicit in the API (`access_scope`). Internal use rejects a creation that supplies neither `access_scope` nor an explicit funding account instead of silently binding the credential to the administrator's current account. On Resale installations, administrators create commercial connections without a funding account or access scope. The gateway rejects directly funded connection creation, assignment of a funding account, and activation of historical directly funded connections. Administrators can still disable a historical connection. Historical connections keep their recorded personal ownership; the migration adds a scope column with a `personal` default and does not rewrite ownership, attempts, tariffs, invoices or audit records.
+### What counts as ready
 
-Visibility and funding attribution are enforced by the backend:
+A public catalog can be browsed without credentials. Its contents do not prove that an account is entitled to invoke a model. A callable model needs an active credential, an enabled route, published pricing and live verification for the relevant execution identity. Check the caller's authority and available credit separately. Never label a saved credential or a successful catalog request as successful inference.
 
-- Internal-scope models are visible to authorized organizations and their model-granted keys; personal-scope routes remain isolated to their funding account.
-- Both scopes remain owner-funded. They are excluded from shared commercial supply, customer tariffs, retail media, settlement and Provider offers.
-- `public_catalog` is enabled by default for internal-scope and commercial routes on import (while commercial routes stay disabled until configured for selling). `GET /catalog/v1/models` and unauthenticated `/models` display enabled shared/commercial routes with `public_catalog` enabled. Personal scope never publishes.
-- Catalog responses contain model metadata only. Credentials, endpoints, upstream mappings and procurement prices remain server-side. Route readiness still requires an enabled credential, enabled mapping and a matching scope; catalog visibility does not qualify supply or prove inference access.
+Reuse valid authorization for its exact scope. If a commercial prerequisite is missing, Niu first looks for an already authorized source of the same model. When none exists, retain the connection, preserve other working models and show the real outstanding step to the responsible role. No speculative grant, unpaid upstream commitment or request to guess a price. Verification expenses belong to platform operations and must stay within approved bounds.
 
-## Administrator-managed Provider presets
+## Key management
 
-Provider management must include a prepared directory even when no connections have been saved. The initial required entries are **OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, and official **DeepSeek**. Retain custom Provider setup and make the directory extensible without changing the connection workflow. This directory is a separate deliverable from the default Internal use funding and cost-accounting changes.
+The directory shows recognizable masked tails and distinguishes active, paused, checking and failed states. Multiple keys have stable local numbers. With one or two keys, show each without expansion in both the directory and detail. For larger groups keep the targeted or recently added key and a serving key visible, with a count revealing the full group. Keep search matches reachable. Show last successful use, distinguish a known absence of use from unavailable history, and separate business use from verification. Keep a ready model and **Use** visible in the first phone viewport for the two-key case. Only masked identifiers leave the server. A tail is a display hint and cannot establish equality.
 
-Present common supported services as connection presets even when no connection has been saved. Presets are configuration instructions, not saved Provider businesses, credentials, available inventory, or commercial offers. Browsing or cancelling a preset must not create records.
+For example, a second key with the same suffix may belong to a different billing account. Show “Key 1 · •••• 4826 · In use” and “Key 2 · •••• 4826 · Not in use yet”. Explain that Key 1 continues to serve requests and give the specific reason for the delay in Key 2 details. Niu checks account coverage from authorized records. If a check is scheduled, show when. If only a private agreement can resolve the issue, ask its authorized owner for that document in purchase details. A generic pending label with no recovery path is insufficient. Never claim a retry or successful use without evidence.
 
-Each preset identifies the supported adapter, canonical endpoint, relevant region or service variant, and an official credential-management destination. Prefer a key-first form with these values prefilled. Keep custom endpoints and advanced configuration available. Do not imply that API compatibility establishes full feature support, model entitlement, successful inference, or catalog availability.
+| Situation | Required outcome |
+| --- | --- |
+| Same key submitted twice, including concurrent saves | Compare the complete credential securely within the authorized scope. Return the existing row without a second connection or second verification charge. Never disclose another account's key. |
+| Different keys with the same tail | Keep both. Distinguish by stable number and date. Never reorder the numbers when one pauses. |
+| Replace a key | Identify the current masked key and ask only for its replacement. Verify the candidate against its own account and terms before switching. A failed or cancelled replacement leaves the prior key, availability and billing intact. |
+| Confirmation response lost | Recover the saved operation and its actual outcome. Do not invite a second save. A late result cannot revive a cancelled or superseded candidate. |
+| Pause a key | Show which models continue elsewhere and which lose their final route before confirmation. Keep the historical owner, contract and attempt references intact. |
+| Provider temporarily unavailable | Retry bounded safe reads automatically. Preserve verified alternatives. Do not automatically resend a potentially executed paid request. |
 
-Saving creates the credential, its explicit funding ownership and its explicit access scope together. A failed or uncertain write must not leave an apparently shared credential behind or invite blind retries. Preserve existing records and stable references; presets must not generate duplicate business records on startup or overwrite user configuration.
+## One model across sources
 
-The platform-administrator authorization boundary remains in force. End-user BYOK requires a separate future self-service authorization contract. Presets do not grant ordinary accounts platform administration. Private funding ownership and Provider business identity are separate relationships.
+Use a stable customer identity when the execution version, capability and protocol semantics match. A name or matching rate alone is insufficient. Keep distinct versions visible when the distinction matters. Use readable names for people and preserve stable API identifiers. Never require a customer to select a Provider-prefixed route or expose an internal route key.
 
-## Activation and recovery
+For example, a verified direct and an intermediary route may serve one Gemini model. Removing the first route must leave the second usable at the existing customer price. Different purchasing terms stay with each source. A routing product that may delegate to other models is distinct from a fixed model. If an alias changes target, qualify the new execution identity and retain the old history.
 
-Distinguish credential saved, upstream authentication/catalog discovery, selected model routes, pool readiness, and actual inference verification. A saved key alone does not make a model usable. The explicit “Connect and import models” action imports the bounded catalog as private owner-funded mappings. This does not publish a public catalog, grant access to unrelated accounts or keys, configure resale, or initiate paid inference. Existing disabled routes and user edits survive repeated imports.
+## What belongs on each surface
 
-Default readiness should explain the next connection or model action. Commercial approval and offer readiness belong to the optional commercial workflow, not the primary Internal use status. Missing or expired credentials, depleted balances, missing model entitlement, catalog failures and unavailable prices need distinct, recoverable states where evidence permits. Otherwise state that the upstream cause is unknown.
+- **Providers** shows key health, usable models and the applicable native purchase table for authorized administrators. Put the source, time, currency and scope next to the rates. Keep reconciliation details one level away.
+- **Models** shows one usable entry per verified identity, capabilities, customer pricing and Use. Route selection is automatic within granted constraints.
+- **Usage and billing** shows the customer's own charge. A separate platform-authorized view explains each attempt, its purchase calculation, the evidence still missing and any later adjustment.
+- **Agent and API access** follows the same decisions and disclosure boundaries. An assistant can explain evidence or prepare a request. It cannot supply a missing commercial fact or grant itself authority.
 
-Allow people and agents to revisit, replace or disable a key without losing historical requests or their original ownership and cost attribution. Keep secrets write-only and out of URLs, logs, browser persistence and evidence artifacts.
+When an administrator enters a missing procurement cost, **Verify only** saves the cost and checks the selected model. **Verify and publish at cost** uses the same check to publish a missing standard price on success. Neither action replaces existing selling prices or grants customer access. Each check has a platform budget of 0.002 in the agreement currency (USD or CNY). API clients must explicitly set both `verify_model` and `publish_at_cost_consent` for this combined action. Both default to false.
+
+Readiness should explain the next connection or model action. Missing or expired credentials, depleted balances, missing model entitlement, catalog failures and unavailable prices need distinct, recoverable states where evidence permits. Otherwise state that the upstream cause is unknown.
+
+## Acceptance
+
+Start with a clean authorized account and a real Google AI Studio key. Confirm once, use a discovered model, receive its response and independently match the workspace record, balance movement, released hold and upstream billing evidence. Repeat with a second source, duplicate submission, failed replacement and loss of the first route. Verify persistence after reload and denial of procurement access through customer APIs and exports.
+
+Review desktop light and dark, intermediate width and 390 × 844 with current data. Inspect the [staging requirements](../ux/staging-acceptance-test-requirements.md) and [release gates](../development/branching.md) separately. Missing upstream evidence leaves procurement unverified.
+
+## Quoted and settlement currencies
+
+On a previously imported route, **Look up rates** requests pricing without a paid inference or publication. When a price is missing, enter the source rates per million tokens. A context tier applies to the entire request starting at its inclusive input threshold. Each tier has its own input, output and optional cache or reasoning rates.
+
+If the source currency differs from the platform currency, use **Confirm settlement** only when the Provider accepts settlement at a fixed rate in the platform currency. Enter the number of platform currency units per source unit, review the converted costs and confirm. Niu keeps the original quote and rate on the agreement. It rounds each converted unit price up to the next whole nano when needed. The verification budget, procurement payables and new selling price use the platform currency. Niu never fetches an exchange rate or revalues existing payables.
+
+For a fixed schedule, send `settlement_quote` instead of `terms` on an active, single-model `custom_net` agreement with `verify_model` enabled. Set the agreement currency to the platform currency. Supply `currency`, `rate` as a positive decimal string with up to nine fractional digits, `confirmed` as true and `bands` as complete token rates in source nanos per million. The first band starts at zero. Use rate `"1"` for same-currency tiers. Publication requires separate consent.
 
 ## Cost evidence
 
@@ -79,3 +111,35 @@ The 2026-11-01 implementation adds the prepared directory, key-first setup with 
 Acceptance requires a fresh account with no configured Providers, preset selection and cancellation, ownership-safe save and uncertain-write recovery, model selection and pool use without resale setup, account isolation, usage/cost provenance, and unchanged commercial behavior. Inspect the actual desktop and narrow workflows and verify agent readback contracts before declaring this journey delivered.
 
 Price-source evidence and unverified adapters are documented in [Provider price discovery](../reference/provider-price-discovery.md).
+
+### Reviewing direct channel prices
+
+Use **Import and review prices** to bring in a model without paying for a probe or publishing a sale price. This is the default for cross-currency quotes. Review the original schedule at 100%, apply a purchase discount or edit individual rates. Confirm the fixed settlement conversion before authorizing verification. Existing imports can look up prices from the model list.
+
+Qiniu's public model directory quotes CNY per thousand tokens. Niu uses complete continuous input bands and displays prices per million tokens. A band following (0, 32000] starts at 32001. Conditional, incomplete and ambiguous schedules require review. The OpenRouter comparison stays separate from the direct quote. A missing comparison does not establish that a model is profitable.
+
+### First connection and additional keys
+
+Check the destination shown next to the API key. Quick add uses the provider preset, or the shared endpoint and protocol of an unambiguous custom provider. Use **Custom endpoint** to specify another destination. This path saves the key and checks the catalog without paying for a probe.
+
+When the platform currency is missing or differs from the channel currency, **Connect and review prices** saves the key and runs discovery with no verification budget or publication consent. Open **Models & Costs** and select **Review quotes** to find models with rates. Search and status filters keep the key selected. Confirm the settlement terms for the models you want to verify. A saved key and a discovered model do not establish access to inference.
+
+### Shared model routes
+
+A matching provider, protocol, endpoint and funding scope can make another key a candidate for an existing model. The gateway checks the exact upstream model, alias, credential revision, verified pricing and successful probe before sending requests to a sibling key. Pause impact counts eligible alternatives only. The route owner manages the shared offer. Open another key to confirm its own purchase terms and run a bounded verification without changing the owner's price. If the shared route is inactive, follow the owner link to activate it first.
+
+### Price precision and request charges
+
+OpenRouter token quotes retain the original decimal in the source snapshot. The working rate rounds up to the next billionth of a currency unit per million tokens when necessary. Models & Costs marks this rounding and shows the applicable cache and reasoning rates. A saved price still requires verification.
+
+A request or song charge remains visible after discovery. A zero token price does not cover this charge. Song generation and unresolved conditional charges stay in review. Their units and verification protocols differ from completed text requests.
+
+OpenRouter reference prices can cover text while leaving image, audio, web search or other charges unquantified. Discovery and bulk activation hold these new prices for individual review. Review the listed exclusions in Models & Costs before authorizing a bounded check on a single model. A successful text check establishes no settlement coverage for those extra units. Existing explicit purchase terms and credential rotations retain their own qualification rules.
+
+### Fixed fees for completed text requests
+
+In **Edit rates**, set the fee per completed request in the quote currency. Enter zero for token-only billing or zero token rates for a flat charge. The fee applies once per completed provider attempt, independent of the selected context band. Discount and agreed currency conversion round up separately, just as for token rates. The provider payable breakdown includes a request line. Attempts lacking required usage evidence remain pending reconciliation.
+
+The provider API uses `purchase_request_fee_nanos` for the fee on a text offer or a source `settlement_quote`. A revision with an existing positive fee requires explicit resubmission, including an explicit zero to remove it. The separate customer field is `request_fee_nanos`. Publishing at cost includes the fee when creating a missing price. Editing a purchase never rewrites a customer price or historical attempt.
+
+A probe reserves the fee plus a bounded token estimate in the authorized currency. If that exceeds the cap, the quote remains available for manual verification. The operator can choose a higher cap within the platform limit. No automatic retry increases the authorized amount.

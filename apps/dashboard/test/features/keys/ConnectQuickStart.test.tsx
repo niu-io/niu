@@ -69,4 +69,49 @@ describe('ConnectQuickStart', () => {
     expect(py).toContain('"content": [{"type": "text", "text": "A calm mountain lake at sunrise"}]');
     expect(py).not.toContain('"prompt"');
   });
+
+  it('filters tabs and emits native Gemini /v1beta/models/:generateContent cURL and GoogleGenAI SDK when restricted to Gemini', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConnectQuickStart
+        baseUrl="https://staging.niu.io/v1"
+        model="google/gemini-4-neon"
+        defaultTab="curl"
+        preferExactModel
+        targets={['curl', 'gemini']}
+        curlProtocol="gemini"
+      />,
+    );
+
+    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['cURL', 'Gemini']);
+    expect(screen.queryByRole('tab', { name: 'OpenAI JS' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Anthropic' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Claude Code' })).toBeNull();
+
+    const curl = screen.getByRole('tabpanel').textContent ?? '';
+    expect(curl).toContain('https://staging.niu.io/v1beta/models/google/gemini-4-neon:generateContent');
+    expect(curl).toContain('-H "x-goog-api-key: $NIU_API_KEY"');
+    expect(curl).toContain('"contents":[{"role":"user","parts":[{"text":"Hello"}]}]');
+    expect(curl).not.toContain('/chat/completions');
+
+    await user.click(screen.getByRole('tab', { name: 'Gemini' }));
+    const sdk = screen.getByRole('tabpanel').textContent ?? '';
+    expect(sdk).toContain("import { GoogleGenAI } from '@google/genai'");
+    expect(sdk).toContain("baseUrl: 'https://staging.niu.io'");
+    expect(sdk).toContain("model: 'google/gemini-4-neon'");
+  });
+
+  it('keeps all 8 standard tabs for generic workspace key setup when no targets filter is supplied', () => {
+    render(<ConnectQuickStart baseUrl="https://niu.io/v1" />);
+    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
+      'cURL',
+      'OpenAI JS',
+      'OpenAI Python',
+      'Anthropic',
+      'Gemini',
+      'Claude Code',
+      'Codex',
+      'Cursor',
+    ]);
+  });
 });

@@ -2107,6 +2107,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2442,6 +2451,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 
 [[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2520,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "niu-benchmark"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "niu-execution",
  "serde",
@@ -2530,12 +2548,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-cli"
+version = "0.4.14"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "niu-cost"
-version = "0.4.13"
+version = "0.4.14"
 
 [[package]]
 name = "niu-execution"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -2543,8 +2572,9 @@ dependencies = [
 
 [[package]]
 name = "niu-gateway"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
+ "arc-swap",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -2556,11 +2586,14 @@ dependencies = [
  "libc",
  "litellm-core",
  "md-5",
+ "mimalloc",
  "niu-execution",
+ "niu-guardrails",
  "niu-media",
  "niu-metered-cost",
  "niu-payments",
  "niu-plugin-api",
+ "niu-plugin-guardrails-basic",
  "niu-plugin-hello-echo",
  "niu-plugin-request-tagger",
  "niu-plugin-sdk",
@@ -2589,8 +2622,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-guardrails"
+version = "0.4.14"
+dependencies = [
+ "niu-media",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "niu-media"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2611,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "niu-metered-cost"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -2619,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "niu-payments"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "axum",
  "futures-util",
@@ -2637,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-api"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "niu-execution",
  "serde",
@@ -2649,8 +2696,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-plugin-guardrails-basic"
+version = "0.4.14"
+dependencies = [
+ "niu-guardrails",
+ "niu-plugin-api",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "niu-plugin-hello-echo"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "axum",
  "niu-plugin-api",
@@ -2661,8 +2720,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "niu-plugin-openguardrails-bridge"
+version = "0.4.14"
+dependencies = [
+ "axum",
+ "niu-plugin-api",
+ "niu-upstream",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "niu-plugin-request-tagger"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "axum",
  "niu-plugin-api",
@@ -2675,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-sdk"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2691,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-webhook-audit"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "axum",
  "niu-execution",
@@ -2705,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "niu-reference-extension"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "niu-execution",
  "niu-plugin-api",
@@ -2716,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "niu-storage"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "argon2",
  "axum",
@@ -2741,8 +2816,9 @@ dependencies = [
 
 [[package]]
 name = "niu-upstream"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
+ "arc-swap",
  "axum",
  "futures-util",
  "reqwest 0.12.28",

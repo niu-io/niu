@@ -24,3 +24,11 @@ The native installation was updated after a fresh backup was restored and
 fingerprint-checked. Binary digests, readiness and persisted routing agreement
 were checked; original configuration, encrypted identity and durable counts were
 preserved. Other pending interface changes were excluded from this increment.
+
+## Native usage and tool configuration
+
+The Google v1 and v1beta endpoints use the [GenerateContent UsageMetadata schema](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto).
+Its cached input counter is an implicit-presence integer. [ProtoJSON](https://protobuf.dev/programming-guides/json/#presence-and-default-values) normally omits zero values.
+When Google returns valid totals without a cache counter, explicit cached input or cache details, the gateway records zero cache reads. This applies to buffered and streaming responses. Invalid counters and missing counts on compatible third-party hosts remain unknown. Historical records are unchanged.
+
+For a native GenerateContent mapping, changing only tool support, streaming tool support or structured output preserves the existing purchase offer. The change requires administrator access and the current mapping revision. It does not establish upstream support. Verify each enabled capability on the live route.
