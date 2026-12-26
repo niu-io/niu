@@ -1542,7 +1542,8 @@ it('applies theme-adaptive logo swirl watermarks to gray background canvases whi
 
   expect(surfaces).toContain('@media not print');
   expect(surfaces).toContain('.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"]::before');
-  expect(surfaces).toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile::before');
+  expect(surfaces).toContain('  .niu-workspace-sidebar-mobile::before {');
+  expect(surfaces).not.toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile');
   expect(surfaces).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
 
   expect(models).toContain('@media not print');
