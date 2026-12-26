@@ -12,6 +12,7 @@ mod bootstrap;
 mod catalog_compiler;
 pub(crate) mod catalog_sync;
 pub(crate) mod crypto;
+pub(crate) mod image_evidence;
 mod models;
 pub(crate) mod onboarding;
 pub(crate) mod price_sources;

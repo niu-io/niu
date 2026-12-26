@@ -23,7 +23,7 @@ impl Write for LimitedWriter<'_> {
     }
 }
 
-const TEXT_LIMIT: usize = 16 * 1024 * 1024;
+const TEXT_LIMIT: usize = crate::customer_response::MAX_STRUCTURED_RESPONSE_BYTES;
 const EVENT_LIMIT: usize = 32 * 1024 * 1024;
 type Inspection = dyn Fn(
         Result<Value, crate::guardrails::input::InspectionError>,

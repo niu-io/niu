@@ -350,6 +350,17 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
+    /// Creation and the immutable merchant configuration must predate recovery.
+    pub async fn stripe_creation_matches(
+        &self,
+        organization: Uuid,
+        order: Uuid,
+        digest: &[u8; 32],
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_topup_orders o JOIN customer_topup_creation_claims c ON c.order_id=o.id JOIN payment_checkout_verification v ON v.order_id=o.id WHERE o.organization_id=$1 AND o.id=$2 AND o.aggregator='stripe' AND v.gateway='stripe' AND v.configuration_digest=$3)")
+            .bind(organization).bind(order).bind(digest.as_slice()).fetch_one(&self.pool).await?)
+    }
+
     /// Trusted callback integration only. Merchant scope comes from the configured
     /// integration, never from a browser company identifier. This read grants no
     /// funding authority: signature and independent paid-query checks follow.

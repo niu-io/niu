@@ -127,7 +127,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     payments::validate_mock_environment()?;
     let payment_polling_enabled = payments::background_polling_enabled()?;
     let state = AppState::load_from_env().await?;
-    admin::filters::reload_runtime(&state).await;
+    admin::filters::reload_runtime(&state)
+        .await
+        .map_err(|_| "Cannot load active filter policy")?;
     let address = bind_address(
         env::var("NIU_BIND").ok().as_deref(),
         env::var("PORT").ok().as_deref(),
@@ -269,11 +271,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             handle.abort();
         }
     }
-    gateway_writes.shutdown().await;
-    // HTTP bodies have drained, so their drop handlers have registered timing
-    // and payload writes. Give those tasks a bounded opportunity to commit.
+    // Disconnected attempts and stream finalizers can still enqueue priced
+    // completions. Keep the bounded writers alive until producers have drained.
     diagnostic_writes.close();
-    if tokio::time::timeout(std::time::Duration::from_secs(10), diagnostic_writes.wait())
+    if tokio::time::timeout(std::time::Duration::from_secs(60), diagnostic_writes.wait())
         .await
         .is_err()
     {
@@ -282,6 +283,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             pending = diagnostic_writes.len(),
             "Request diagnostic writes exceeded the shutdown deadline"
         );
+    }
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        gateway_writes.shutdown(),
+    )
+    .await
+    .is_err()
+    {
+        tracing::error!("Gateway writer drain timed out. Pending attempts require reconciliation");
     }
     Ok(())
 }

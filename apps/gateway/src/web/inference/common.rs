@@ -736,6 +736,21 @@ async fn inspect_request_input_inner(
                     && !(matches!(protocol, crate::guardrails::input::Protocol::VideoText)
                         && (!policy.input_detectors.is_empty() || policy.output.is_some())) =>
             {
+                if policy.requires_output_gate() {
+                    state
+                        .store
+                        .record_guardrail_preparation_denial(
+                            scope,
+                            principal.key_id(),
+                            &snapshot,
+                            "output_incompatible",
+                        )
+                        .await
+                        .map_err(ApiError::from_store)?;
+                    return Err(ApiError::permission_denied_message(
+                        "Required output filtering is incompatible with pass-through delivery. No request was sent. Ask the workspace owner to review the policy.",
+                    ));
+                }
                 rules.extend(policy.input_rules.iter().cloned());
                 detectors.extend(policy.input_detectors.iter().cloned());
                 output_rule_count += policy
@@ -1167,6 +1182,11 @@ pub(super) async fn begin_retry_attempt(
             )
         })?;
         if let Some(output) = &policy.output {
+            if policy.requires_output_gate() {
+                return Err(ApiError::permission_denied_message(
+                    "Required output filtering is incompatible with pass-through delivery. No request was sent.",
+                ));
+            }
             match output.mode {
                 crate::guardrails::OutputMode::BufferedFull => {
                     output_rules.extend(output.rules.iter().cloned())
@@ -1458,6 +1478,7 @@ pub(super) async fn begin_retry_attempt(
             }),
         }
     });
+    crate::filter_coordinator::mark_dispatched();
     crate::request_timings::dispatched(&state.store, attempt);
     Ok(DispatchContext {
         buffered_stream_output,
@@ -1782,6 +1803,40 @@ async fn inspect_complete_output(
 ) -> Response {
     use crate::guardrails::input::InspectionError;
     let started = std::time::Instant::now();
+    if dispatch.output_rules.is_empty() {
+        // Observe only a bounded, already-materialized copy. Never consume
+        // the delivery body or make it wait for diagnostics storage.
+        let Some(permit) = OBSERVED_OUTPUT_SLOTS.clone().try_acquire_owned().ok() else {
+            tracing::warn!(attempt_id = %dispatch.attempt, "output observation at capacity");
+            return response;
+        };
+        let original = response
+            .extensions()
+            .get::<BufferedJsonOutput>()
+            .ok_or(InspectionError::UnsupportedContent)
+            .and_then(|o| {
+                crate::inference_schema::json_serialized_len_within(&o.0, 1024 * 1024)
+                    .map(|_| o.0.clone())
+                    .map_err(|_| InspectionError::ResourceLimit)
+            });
+        let state = state.clone();
+        let (scope, attempt, protocol) = (dispatch.scope, dispatch.attempt, dispatch.protocol);
+        let rules = dispatch.output_observe_rules.clone();
+        state.diagnostic_writes.clone().spawn(async move {
+            let _permit = permit;
+            observe_complete_output(
+                &state,
+                scope,
+                attempt,
+                protocol,
+                original.as_ref().map_err(|e| *e),
+                &rules,
+                started,
+            )
+            .await;
+        });
+        return response;
+    }
     let (mut parts, body) = response.into_parts();
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     if let Some(BufferedJsonOutput(original)) = parts.extensions.remove::<BufferedJsonOutput>() {
@@ -1819,7 +1874,7 @@ async fn inspect_complete_output(
             Err(()) => ApiError::guardrail_output_withheld().into_response(),
         };
     }
-    // Provider JSON is already bounded at 16 MiB. Allow serialization overhead
+    // Provider JSON already has a transport bound. Allow serialization overhead
     // here, while inspection itself retains its separate 1 MiB bound.
     let bytes = axum::body::to_bytes(body, MAX_PROVIDER_JSON_BYTES + 64 * 1024).await;
     let original = bytes

@@ -1108,7 +1108,7 @@ impl Store {
                 WHERE a.dispatched_at IS NOT NULL
                   AND a.execution='may_have_executed'
                   AND a.completed_at IS NULL
-                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                  AND niu_text_active(a.id, a.dispatched_at, as_of.ts)
                   AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id)
                 GROUP BY k.spending_root_id
             ),
@@ -1165,7 +1165,7 @@ impl Store {
                                               a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
                                       END
                                   ) IS NULL
-                                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                                  AND niu_text_active(a.id, a.dispatched_at, as_of.ts)
                               )
                               OR COALESCE(
                                   a.completed_at,

@@ -336,7 +336,7 @@ struct CompatibleExecution<'a> {
 ///         }
 ///       },
 ///       "503": {
-///         "description": "Durable storage or configured route unavailable. guardrail_output_busy identifies exhausted full-output collection capacity before admission or dispatch.",
+///         "description": "Durable storage or configured route unavailable.",
 ///         "headers": {
 ///           "x-niu-attempt-id": {
 ///             "description": "Niu attempt UUID, available once an attempt has been dispatched. Use this reference with GET /v1/generations/{id}; it is distinct from an upstream response ID. May be absent on early rejection.",
@@ -374,7 +374,7 @@ struct CompatibleExecution<'a> {
 ///         }
 ///       }
 ///     },
-///     "x-niu-status": "Basic chat is implemented for configured native provider routes. Local buffered_full output rules support single-choice plain text streaming: retain the real upstream stream until terminal evidence, inspect the complete bounded output, then emit compatible sanitized chunks. Required output withholding emits a guardrail_output_withheld SSE error without [DONE]; known executed usage remains billable. Text buffering is limited to 1 MiB and total stream bytes to 2 MiB, with four concurrent collectors per process. Output rules with tools or structured format remain unsupported. Observation-only plain-text streams preserve delivery and asynchronously record clear, matched or indeterminate without transforming output. Mandatory and observation rules compose across workspace/key scopes. Optional collection and inspection have separate bounded capacity; observation overload does not deny the request. Function tools, streaming tool deltas, and structured JSON are opt-in on OpenAI-compatible routes only. Niu validates tool-call shape and structured JSON against a valid self-contained schema; json_object output must be an object. Schema compilation is offline and limited to 64 KiB, 4096 JSON nodes and depth 32, with bounded regular expressions. Niu does not execute tools. Structured JSON streaming validates assembled output before releasing [DONE], with a 1 MiB total content/refusal bound and at most 128 choices. Partial deltas are provisional; invalid final output sends an upstream_invalid_response SSE error without [DONE], while reported terminal usage remains accounting evidence. Token-priced routes support function calls, text-only tool results and user image_url inputs on models declaring image input. Images use reported prompt-token accounting; no separately billed media operations are admitted. Image TPM admission reserves the configured route input-token ceiling plus the output bound instead of estimating image tokens from compressed bytes or URL length. Serialized messages, tool definitions, tool choices and response-format instructions count toward the configured input byte guard. Hosted tools, audio/video input and image output remain unsupported. Chat pools allow at most one different-credential successor after a canonical OpenRouter immediate HTTP 401 with durable nonexecution and released holds, preserving operation price and funding under one deadline. Other errors and streams already returned to the client are not retried.",
+///     "x-niu-status": "Basic chat is implemented for configured native provider routes. Non-empty mandatory buffered output rules are rejected before dispatch to preserve the delivery and privacy contract. Observation-only plain-text streams preserve delivery and asynchronously record clear, matched or indeterminate without transforming output. Mandatory and observation rules compose across workspace/key scopes. Optional collection and inspection have separate bounded capacity; observation overload does not deny the request. Function tools, streaming tool deltas, and structured JSON are opt-in on OpenAI-compatible routes only. Niu validates tool-call shape and structured JSON against a valid self-contained schema; json_object output must be an object. Schema compilation is offline and limited to 64 KiB, 4096 JSON nodes and depth 32, with bounded regular expressions. Niu does not execute tools. Structured JSON streaming validates assembled output before releasing [DONE], with a 1 MiB total content/refusal bound and at most 128 choices. Partial deltas are provisional; invalid final output sends an upstream_invalid_response SSE error without [DONE], while reported terminal usage remains accounting evidence. Token-priced routes support function calls, text-only tool results and user image_url inputs on models declaring image input. Images use reported prompt-token accounting; no separately billed media operations are admitted. Image TPM admission reserves the configured route input-token ceiling plus the output bound instead of estimating image tokens from compressed bytes or URL length. Serialized messages, tool definitions, tool choices and response-format instructions count toward the configured input byte guard. Hosted tools, audio/video input and image output remain unsupported. Managed pools and multi-credential routes allow one successor only after a confirmed connection failure, connection-phase timeout or immediate 401, 403, 404 or 429 refusal with durable nonexecution and released holds. The operation retains its price, funding and deadline. No retry follows a 5xx, uncertain execution or returned stream.",
 ///     "x-niu-implementation": "implemented",
 ///     "description": "Uses the workspace API key and its model grants, source policy, rate/concurrency/token limits and configured billing. Streaming HTTP 200 starts delivery; completion and reported usage require the terminal stream evidence. Niu does not execute function tools. See the supported scope below for structured output and modality restrictions."
 ///   },
@@ -902,6 +902,7 @@ async fn chat_as(
         _ => return Err(ApiError::invalid_request("stream must be a boolean")),
     };
     let mut requirements = chat_route_requirements(&body, stream)?;
+    requirements.model.image_output = super::priced_chat::requests_image_output(&body);
     requirements.model.project_id = Some(principal.scope().project_id);
     let mut selection = crate::web::workspace_pools::select_for_request(
         &state,
@@ -1695,19 +1696,7 @@ pub(in crate::web) fn model_supports_image_output_for_alias(
     alias: &str,
     model: &crate::config::ModelConfig,
 ) -> bool {
-    let gemini_native = model.provider == "gemini" && model.supports_generate_content;
-    if !model.protocol().is_openai_compatible() && !gemini_native {
-        return false;
-    }
-    if !model.catalog.output_modalities.is_empty() {
-        return model
-            .catalog
-            .output_modalities
-            .iter()
-            .any(|mode| mode.eq_ignore_ascii_case("image"));
-    }
-    (!alias.is_empty() && niu_media::has_image_generation_modality_token(alias))
-        || niu_media::has_image_generation_modality_token(&model.upstream_model)
+    model.supports_image_output(alias)
 }
 
 fn validate_chat_capabilities_with_requirements(

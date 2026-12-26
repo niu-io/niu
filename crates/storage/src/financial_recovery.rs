@@ -212,6 +212,19 @@ impl Store {
                 failed += 1;
             }
         }
+        if cursor.is_none() && matches!(stage, FinancialStage::UpstreamCost) {
+            // Activity is a renewable capacity lease, never accounting evidence.
+            // Retain no hot-path cleanup trigger on short requests.
+            sqlx::query(
+                "DELETE FROM text_stream_activity WHERE attempt_id IN (
+                SELECT attempt_id FROM text_stream_activity
+                WHERE last_seen <= statement_timestamp() - interval '10 minutes'
+                ORDER BY last_seen LIMIT 256 FOR UPDATE SKIP LOCKED
+            ) AND last_seen <= statement_timestamp() - interval '10 minutes'",
+            )
+            .execute(&mut **tx)
+            .await?;
+        }
         if cursor.is_none() {
             // Publish diagnostics only with the committed durable cursor. Explicit
             // library traversals and rolled-back steps do not impersonate worker progress.

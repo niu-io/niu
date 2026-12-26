@@ -569,6 +569,8 @@ impl StreamAttempt {
 /// tokens; otherwise record `ResponseStreamCancelled` so the unused reservation
 /// releases promptly without permanently freezing customer balance.
 struct PendingStreamAttempt {
+    _pending: tokio_util::task::task_tracker::TaskTrackerToken,
+    next_renewal: std::time::Instant,
     attempt: Option<StreamAttempt>,
     observed: Option<StreamCompletion>,
     observed_completion_id: Option<String>,
@@ -577,6 +579,8 @@ struct PendingStreamAttempt {
 impl PendingStreamAttempt {
     fn new(attempt: StreamAttempt) -> Self {
         Self {
+            _pending: attempt.diagnostic_writes.token(),
+            next_renewal: std::time::Instant::now() + std::time::Duration::from_secs(60),
             attempt: Some(attempt),
             observed: None,
             observed_completion_id: None,
@@ -602,7 +606,21 @@ impl PendingStreamAttempt {
         self.attempt.take().map(|ctx| (ctx, completion_id))
     }
 
+    // Called as each protocol processes incoming chunks. No timer renews a
+    // disconnected, abandoned or stalled stream.
     fn sync_completion_id(&mut self, completion_id: Option<&str>, conflicting: bool) {
+        let now = std::time::Instant::now();
+        if now >= self.next_renewal
+            && let Some(ctx) = &self.attempt
+        {
+            self.next_renewal = now + std::time::Duration::from_secs(60);
+            let (store, scope, id) = (ctx.store.clone(), ctx.scope, ctx.id);
+            ctx.diagnostic_writes.spawn(async move {
+                if store.record_stream_activity(scope, id).await.is_err() {
+                    tracing::warn!(attempt_id = %id, "stream activity renewal failed");
+                }
+            });
+        }
         if conflicting {
             self.conflicting_completion_id = true;
             self.observed_completion_id = None;

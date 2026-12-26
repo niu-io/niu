@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "groups": {
+    "connect_guide": [
+      "core"
+    ],
+    "list_profiles": [
+      "core"
+    ],
+    "switch_profile": [
+      "core"
+    ],
+    "inspect_key": [
+      "core"
+    ],
+    "get_credits": [
+      "core"
+    ],
+    "list_models": [
+      "core"
+    ],
+    "list_catalog_models": [
+      "core"
+    ],
+    "create_chat_completion": [
+      "core"
+    ],
+    "compare_models": [
+      "core"
+    ],
+    "list_recent_requests": [
+      "core"
+    ],
+    "get_generation": [
+      "core"
+    ],
+    "list_pools": [
+      "core",
+      "pools"
+    ],
+    "get_pool": [
+      "core",
+      "pools"
+    ],
+    "set_pool": [
+      "core",
+      "pools"
+    ],
+    "preview_pool": [
+      "pools"
+    ],
+    "get_pool_history": [
+      "pools"
+    ],
+    "get_pool_selections": [
+      "pools"
+    ],
+    "create_response": [
+      "native_protocols"
+    ],
+    "create_message": [
+      "native_protocols"
+    ],
+    "generate_content": [
+      "native_protocols"
+    ],
+    "create_systemone": [
+      "native_protocols"
+    ],
+    "create_embeddings": [
+      "native_protocols"
+    ],
+    "create_image": [
+      "native_protocols",
+      "media"
+    ],
+    "list_video_models": [
+      "video"
+    ],
+    "estimate_video": [
+      "video"
+    ],
+    "create_video_job": [
+      "video"
+    ],
+    "list_video_jobs": [
+      "video"
+    ],
+    "get_video_job": [
+      "video"
+    ],
+    "refresh_video_job": [
+      "video"
+    ],
+    "wait_for_video_job": [
+      "video"
+    ],
+    "get_video_job_billing": [
+      "video"
+    ],
+    "get_video_job_diagnostics": [
+      "video"
+    ],
+    "get_video_job_results": [
+      "video"
+    ],
+    "download_video_result": [
+      "video"
+    ],
+    "delete_video_results": [
+      "video"
+    ],
+    "list_media_capabilities": [
+      "media"
+    ],
+    "media_asset_groups": [
+      "media"
+    ],
+    "media_assets": [
+      "media"
+    ],
+    "media_asset_operations": [
+      "media"
+    ],
+    "media_verification_sessions": [
+      "media"
+    ],
+    "media_image_ingestions": [
+      "media"
+    ],
+    "list_evaluations": [
+      "evaluations"
+    ],
+    "get_evaluation": [
+      "evaluations"
+    ],
+    "set_evaluation": [
+      "evaluations"
+    ],
+    "fingerprint_evaluation_request": [
+      "evaluations"
+    ],
+    "list_evaluation_attempts": [
+      "evaluations"
+    ],
+    "list_evaluation_runs": [
+      "evaluations"
+    ],
+    "record_evaluation_run": [
+      "evaluations"
+    ],
+    "get_evaluation_run": [
+      "evaluations"
+    ],
+    "compare_evaluation_runs": [
+      "evaluations"
+    ],
+    "list_event_subscriptions": [
+      "events"
+    ],
+    "get_event_subscription": [
+      "events"
+    ],
+    "set_event_subscription": [
+      "events"
+    ],
+    "get_workspace_incident": [
+      "events"
+    ],
+    "list_workspace_events": [
+      "events"
+    ],
+    "get_event_subscription_history": [
+      "events"
+    ],
+    "get_event_deliveries": [
+      "events"
+    ],
+    "test_event_subscription": [
+      "events"
+    ]
+  },
+  "stdioOnly": [
+    "compare_evaluation_runs",
+    "create_systemone",
+    "delete_video_results",
+    "download_video_result",
+    "fingerprint_evaluation_request",
+    "get_evaluation_run",
+    "get_event_deliveries",
+    "get_event_subscription_history",
+    "get_pool_history",
+    "get_pool_selections",
+    "get_video_job_diagnostics",
+    "get_workspace_incident",
+    "list_evaluation_attempts",
+    "list_media_capabilities",
+    "list_profiles",
+    "media_asset_groups",
+    "media_asset_operations",
+    "media_assets",
+    "media_image_ingestions",
+    "media_verification_sessions",
+    "record_evaluation_run",
+    "refresh_video_job",
+    "set_evaluation",
+    "set_event_subscription",
+    "switch_profile",
+    "test_event_subscription",
+    "wait_for_video_job"
+  ]
+}

@@ -418,6 +418,7 @@ pub enum Protocol {
     OpenAiEmbeddingsV1,
     AnthropicMessagesV1,
     BedrockConverseV1,
+    GeminiGenerateContentV1beta,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
