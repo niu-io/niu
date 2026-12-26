@@ -1517,6 +1517,8 @@ describe('Provider price sources', () => {
 it('applies theme-adaptive logo swirl watermarks to gray background canvases while keeping elevated work sheets and print output clean', () => {
   const motif = readFileSync(resolve(process.cwd(), 'app/assets/canvas-swirl-motif.svg'), 'utf8');
   expect(motif).toContain('id="niu-blades"');
+  expect(motif).toContain('viewBox="73.5 57.5 1120 1120"');
+  expect(motif).not.toContain('scale(');
   expect(motif.match(/<path\b/g)).toHaveLength(7);
   expect(motif).toContain('fill="#000000"');
   expect(motif).not.toMatch(/\bstroke\b|<(?:(?:radial|linear)Gradient|mask|circle|rect|line|use|style)\b|fill="none"/i);
