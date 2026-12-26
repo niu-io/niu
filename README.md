@@ -106,7 +106,7 @@ curl http://localhost:2555/v1/chat/completions \
 
 ### 3. Upgrade & Rollback
 
-[`scripts/install.sh`](scripts/install.sh) performs a PostgreSQL `pg_dump` backup, runs `niu-gateway --check-encryption` against the target image before restarting, verifies `/readyz`, and automatically rolls back the image if a check fails. The pre-upgrade dump lets rollback restore the matching database when the previous image cannot start against the upgraded schema; pass `--keep-data` to skip that restore when the schema is known compatible:
+[`scripts/install.sh`](scripts/install.sh) backs up PostgreSQL and checks the target image on a restored copy before switching. Automatic and manual rollback both require the previous image to pass a read-only schema check. Neither restores an old dump over the live database. If the check fails, keep the database and select a compatible image with `rollback --version`. The legacy `--keep-data` flag is accepted.
 
 ```sh
 # Upgrade an existing installation to a pinned release
@@ -114,7 +114,7 @@ curl http://localhost:2555/v1/chat/completions \
 
 # Roll back to the previous image version or inspect deployment health
 ./scripts/install.sh rollback --dir /opt/niu
-./scripts/install.sh rollback --keep-data --dir /opt/niu
+./scripts/install.sh rollback --version v0.4.14 --dir /opt/niu
 ./scripts/install.sh status --dir /opt/niu
 ```
 

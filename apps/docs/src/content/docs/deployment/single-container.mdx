@@ -270,3 +270,17 @@ docker compose up -d --build niu
 同时省略这两项设置即可禁用此入口。如果只配置了其中一项，网关将拒绝启动，而不会启用不完整的演示登录。此机制独立于仅限本地环回地址（loopback）的开发账户自动预置。
 
 </div>
+
+## Safe rollback
+
+Before a rolling upgrade, check both images against an upgraded copy with
+`--check-schema`. Exact migration checks can refuse an older image even after
+an additive change. If either image is incompatible, drain writers and use a
+coordinated maintenance window. Prepare a compatible forward fix before switching.
+
+The installer verifies the selected rollback image against the live database
+before changing the image selection. It never restores a dump in place. Use
+`rollback --version` to select a compatible release. Database recovery is a
+separate operator decision. Freeze writes, preserve the current database and
+transaction logs, recover into a separate database, and reconcile later
+authorizations, charges, transfers and provider receipts before switching.
