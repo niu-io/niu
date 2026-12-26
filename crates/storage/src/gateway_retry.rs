@@ -23,7 +23,7 @@ impl GatewayRetryProtocol {
 
 #[derive(Clone, Copy)]
 pub enum GatewayRetryAdmission {
-    /// The gateway qualified the first route as a canonical OpenRouter protocol.
+    /// The gateway qualified a managed pool or multi-credential route.
     First {
         protocol: GatewayRetryProtocol,
         /// Original monotonic request deadline, including all preparation waits.

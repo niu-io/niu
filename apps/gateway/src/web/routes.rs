@@ -25,7 +25,7 @@ use super::inference::{
     systemone,
 };
 
-const INFERENCE_BODY_BYTES: usize = 32 * 1024 * 1024;
+use crate::customer_response::INFERENCE_BODY_BYTES;
 
 #[derive(Clone, Copy, Default)]
 struct CompressNonStreaming;
@@ -2036,7 +2036,9 @@ pub(crate) fn router(state: AppState) -> Router {
             post(super::mcp::handle_post)
                 .delete(super::mcp::handle_delete)
                 .get(super::mcp::handle_get)
-                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(
+                    crate::customer_response::MAX_ENVELOPED_BYTES,
+                )),
         )
         .route(
             "/.well-known/oauth-protected-resource",
@@ -2419,6 +2421,15 @@ async fn enterprise_ready(
 ///                           "null"
 ///                         ],
 ///                         "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
+///                       },
+///                       "candidate_pricing": {
+///                         "type": ["object", "null"],
+///                         "description": "Distinct selling schedules of eligible candidate-priced routes. The first schedule belongs to the displayed representative. The selected candidate determines the actual price at admission.",
+///                         "properties": {
+///                           "basis": { "const": "selected_candidate" },
+///                           "billing_mode": { "type": "string" },
+///                           "schedules": { "type": "array", "items": { "type": "object" } }
+///                         }
 ///                       },
 ///                       "customer_pricing": {
 ///                         "anyOf": [
@@ -2875,13 +2886,6 @@ async fn build_public_model_list(
     state: &AppState,
     principal: &niu_storage::Principal,
 ) -> Result<Vec<Value>, ApiError> {
-    let mut catalog = crate::vendors::generation_catalog_with_pools(
-        state,
-        Some(principal.scope().organization_id),
-    )
-    .await?;
-    let codex_models = crate::codex::private_models(state, principal.scope()).await?;
-    catalog.models.extend(codex_models);
     let mut prices = state
         .store
         .customer_model_prices(principal.scope())
@@ -2921,6 +2925,19 @@ async fn build_public_model_list(
         unit_prices.remove(&route.model.alias);
         own_api_key_models.insert(route.model.alias);
     }
+    let mut catalog = crate::vendors::generation_catalog_with_pools(
+        state,
+        Some(principal.scope().organization_id),
+        Some(principal.scope().project_id),
+        Some(if billing_mode == "credits" {
+            &unit_prices
+        } else {
+            &prices
+        }),
+    )
+    .await?;
+    let codex_models = crate::codex::private_models(state, principal.scope()).await?;
+    catalog.models.extend(codex_models);
     let data: Vec<_> = catalog
         .models
         .iter()
@@ -2959,13 +2976,14 @@ async fn build_public_model_list(
                 is_video,
                 catalog.pools.get(model),
             );
+            let price_alias = selling_alias(model,catalog.pools.get(model));
             if !callable {
                 return None;
             }
             let customer_pricing = if billing_mode == "credits" {
                 None
             } else {
-                prices.get(model).and_then(|price| {
+                prices.get(price_alias).and_then(|price| {
                     let mut value = serde_json::to_value(price).ok()?;
                     if let Some(obj) = value.as_object_mut() {
                         obj.remove("revision");
@@ -2979,7 +2997,7 @@ async fn build_public_model_list(
                 })
             };
             let customer_unit_pricing = if billing_mode == "credits" {
-                unit_prices.get(model).cloned().map(|mut value| {
+                unit_prices.get(price_alias).cloned().map(|mut value| {
                     enrich_customer_pricing_decimals(&mut value);
                     value
                 })
@@ -3007,6 +3025,7 @@ async fn build_public_model_list(
                 "pricing": pricing,
                 "capabilities": capabilities,
                 "generation_capabilities": configured_generation_capabilities(model, route, video_configuration),
+                "candidate_pricing": candidate_pricing(catalog.pools.get(model), &readiness_ctx),
                 "customer_pricing": customer_pricing,
                 "customer_unit_pricing": customer_unit_pricing
             }))
@@ -3547,6 +3566,51 @@ fn model_has_positive_procurement_rate(model: &crate::config::ModelConfig) -> bo
     })
 }
 
+// The compiler orders eligible candidates by priority and alias. Use that
+// same representative for the compatibility price. Include every alternative
+// selling schedule so clients can see when the selected route affects cost.
+fn selling_alias<'a>(alias: &'a str, pool: Option<&'a niu_storage::ModelRoutePool>) -> &'a str {
+    pool.filter(|p| p.billing_mode == niu_storage::RoutePoolBillingMode::CandidateTariff)
+        .and_then(|p| p.candidates.first())
+        .map_or(alias, |c| c.alias.as_str())
+}
+
+fn candidate_pricing(
+    pool: Option<&niu_storage::ModelRoutePool>,
+    ctx: &CommercialReadinessContext<'_>,
+) -> Option<Value> {
+    let pool = pool.filter(|p| {
+        p.organization_id.is_none()
+            && p.billing_mode == niu_storage::RoutePoolBillingMode::CandidateTariff
+    })?;
+    let map = if ctx.billing_mode == "credits" {
+        ctx.unit_prices
+    } else {
+        ctx.text_prices
+    };
+    let mut schedules = Vec::new();
+    for candidate in &pool.candidates {
+        let mut price = sanitize_public_unit_price(map.get(&candidate.alias)?.clone());
+        if let Some(obj) = price.as_object_mut() {
+            for key in [
+                "discount_baseline_revision",
+                "price_id",
+                "standard_revision",
+                "promotion_revision",
+            ] {
+                obj.remove(key);
+            }
+        }
+        enrich_customer_pricing_decimals(&mut price);
+        if !schedules.contains(&price) {
+            schedules.push(price);
+        }
+    }
+    Some(
+        json!({"billing_mode":ctx.billing_mode,"basis":"selected_candidate","schedules":schedules}),
+    )
+}
+
 fn commercial_model_readiness(
     ctx: &CommercialReadinessContext<'_>,
     name: &str,
@@ -3582,56 +3646,37 @@ fn commercial_model_readiness(
         {
             return (true, Vec::new());
         }
-        let has_procurement_pricing = model.pricing.is_some()
-            || pool.candidates.iter().any(|candidate| {
-                candidate.enabled && ctx.provider_offer_models.contains(&candidate.alias)
-            });
-        let alias_has_price = |alias: &str| {
-            if ctx.billing_mode == "credits" {
-                ctx.unit_prices.contains_key(alias)
-            } else {
-                ctx.text_prices.contains_key(alias)
-            }
-        };
-        let has_selling_price = match pool.billing_mode {
-            niu_storage::RoutePoolBillingMode::PoolTariff => alias_has_price(&pool.alias),
-            niu_storage::RoutePoolBillingMode::CandidateTariff => pool
-                .candidates
-                .iter()
-                .any(|candidate| candidate.enabled && alias_has_price(&candidate.alias)),
-        };
         let mut issues = Vec::new();
-        if !has_procurement_pricing {
+        let Some(first) = pool.candidates.first() else {
+            return (false, vec!["route_unavailable"]);
+        };
+        if model.pricing.is_none() && !ctx.provider_offer_models.contains(&first.alias) {
             issues.push("procurement_pricing_missing");
         }
-        if !has_selling_price {
+        let prices = if ctx.billing_mode == "credits" {
+            ctx.unit_prices
+        } else {
+            ctx.text_prices
+        };
+        let tariff = |c: &niu_storage::RoutePoolCandidate| {
+            prices.get(
+                if pool.billing_mode == niu_storage::RoutePoolBillingMode::PoolTariff {
+                    &pool.alias
+                } else {
+                    &c.alias
+                },
+            )
+        };
+        if pool.candidates.iter().any(|c| tariff(c).is_none()) {
             issues.push("selling_price_missing");
-        }
-        if ctx.billing_mode != "credits" && has_selling_price {
-            let pool_paid = model_has_positive_procurement_rate(model)
-                || pool
-                    .candidates
-                    .iter()
-                    .any(|c| c.enabled && ctx.paid_procurement_models.contains(&c.alias));
-            let pool_zero_price = match pool.billing_mode {
-                niu_storage::RoutePoolBillingMode::PoolTariff => {
-                    is_zero_customer_text_price(ctx.text_prices.get(&pool.alias))
-                }
-                niu_storage::RoutePoolBillingMode::CandidateTariff => {
-                    let priced: Vec<_> = pool
-                        .candidates
-                        .iter()
-                        .filter(|c| c.enabled && ctx.text_prices.contains_key(&c.alias))
-                        .collect();
-                    !priced.is_empty()
-                        && priced
-                            .iter()
-                            .all(|c| is_zero_customer_text_price(ctx.text_prices.get(&c.alias)))
-                }
-            };
-            if pool_paid && pool_zero_price {
-                issues.push("zero_price_on_paid_route");
-            }
+        } else if ctx.billing_mode != "credits"
+            && pool.candidates.iter().any(|c| {
+                (ctx.paid_procurement_models.contains(&c.alias)
+                    || (c.alias == first.alias && model_has_positive_procurement_rate(model)))
+                    && is_zero_customer_text_price(tariff(c))
+            })
+        {
+            issues.push("zero_price_on_paid_route");
         }
         return (issues.is_empty(), issues);
     }
@@ -4716,7 +4761,6 @@ fn sanitize_public_unit_price(mut value: Value) -> Value {
 pub(in crate::web) async fn public_catalog_models_snapshot(
     state: &AppState,
 ) -> Result<(String, Vec<Value>), ApiError> {
-    let catalog = crate::vendors::generation_catalog_with_pools(state, None).await?;
     let prices = state
         .store
         .public_standard_text_prices()
@@ -4747,6 +4791,17 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
         .into_iter()
         .map(|(alias, value)| (alias, sanitize_public_unit_price(value)))
         .collect();
+    let catalog = crate::vendors::generation_catalog_with_pools(
+        state,
+        None,
+        None,
+        Some(if billing_mode == "credits" {
+            &sanitized_unit_prices
+        } else {
+            &prices
+        }),
+    )
+    .await?;
     let data: Vec<_> = catalog
         .models
         .iter()
@@ -4782,6 +4837,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
                 video_configuration.is_some(),
                 catalog.pools.get(name),
             );
+            let price_alias = selling_alias(name,catalog.pools.get(name));
             if !callable {
                 return None;
             }
@@ -4791,7 +4847,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
                 "niu_credits"
             };
             let customer_pricing = if !internal_shared && billing_mode != "credits" {
-                prices.get(name).cloned().map(|mut value| {
+                prices.get(price_alias).cloned().map(|mut value| {
                     enrich_customer_pricing_decimals(&mut value);
                     value
                 })
@@ -4799,7 +4855,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
                 None
             };
             let customer_unit_pricing = if !internal_shared && billing_mode == "credits" {
-                sanitized_unit_prices.get(name).cloned().map(|mut value| {
+                sanitized_unit_prices.get(price_alias).cloned().map(|mut value| {
                     enrich_customer_pricing_decimals(&mut value);
                     value
                 })
@@ -4876,6 +4932,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
                 "pricing": pricing,
                 "billing_mode": billing_mode,
                 "billing_source": billing_source,
+                "candidate_pricing": candidate_pricing(catalog.pools.get(name), &readiness_ctx),
                 "customer_pricing": customer_pricing,
                 "customer_unit_pricing": customer_unit_pricing,
                 "generation_capabilities": configured_generation_capabilities(name, model, video_configuration),
@@ -4951,21 +5008,6 @@ async fn admin_models(
     if organization_id.is_some_and(|id| !authorization.permits_organization(id)) {
         return Err(ApiError::not_found());
     }
-    let catalog = crate::vendors::generation_catalog_with_pools(&state, organization_id).await?;
-    let provider_names = if authorization.can_manage_platform() {
-        let ids: std::collections::BTreeSet<_> = catalog
-            .routes
-            .values()
-            .filter_map(|route| route.provider_id)
-            .collect();
-        state
-            .store
-            .catalog_provider_names(&ids.into_iter().collect::<Vec<_>>())
-            .await
-            .map_err(ApiError::from_store)?
-    } else {
-        Default::default()
-    };
     let (billing_mode, mut unit_prices) = state
         .store
         .customer_unit_model_prices()
@@ -5055,6 +5097,31 @@ async fn admin_models(
     } else {
         &readiness_text_prices
     };
+    let catalog = crate::vendors::generation_catalog_with_pools(
+        &state,
+        organization_id,
+        scope.project_id,
+        Some(if billing_mode == "credits" {
+            &unit_prices
+        } else {
+            effective_text_prices
+        }),
+    )
+    .await?;
+    let provider_names = if authorization.can_manage_platform() {
+        let ids: std::collections::BTreeSet<_> = catalog
+            .routes
+            .values()
+            .filter_map(|route| route.provider_id)
+            .collect();
+        state
+            .store
+            .catalog_provider_names(&ids.into_iter().collect::<Vec<_>>())
+            .await
+            .map_err(ApiError::from_store)?
+    } else {
+        Default::default()
+    };
     let include_uncallable = scope
         .include_uncallable
         .unwrap_or(authorization.is_installation() && scope.project_id.is_none());
@@ -5103,6 +5170,7 @@ async fn admin_models(
                 video_configuration.is_some(),
                 catalog.pools.get(name),
             );
+            let price_alias = selling_alias(name,catalog.pools.get(name));
             if !callable && !include_uncallable {
                 return None;
             }
@@ -5134,8 +5202,9 @@ async fn admin_models(
                     "callable": callable,
                     "readiness_issues": readiness_issues,
                     "catalog": model.catalog.customer_metadata(),
-                    "customer_pricing": prices.get(name),
-                    "customer_unit_pricing": unit_prices.get(name),
+                    "candidate_pricing": candidate_pricing(catalog.pools.get(name), &readiness_ctx),
+                "customer_pricing": effective_text_prices.get(price_alias),
+                    "customer_unit_pricing": unit_prices.get(price_alias),
                     "billing_mode": billing_mode,
                     "billing_source": billing_source,
                     "generation_capabilities": generation_capabilities,
@@ -5160,8 +5229,9 @@ async fn admin_models(
                     "callable": callable,
                     "readiness_issues": readiness_issues,
                     "catalog": model.catalog.customer_metadata(),
-                    "customer_pricing": prices.get(name),
-                    "customer_unit_pricing": unit_prices.get(name),
+                    "candidate_pricing": candidate_pricing(catalog.pools.get(name), &readiness_ctx),
+                "customer_pricing": effective_text_prices.get(price_alias),
+                    "customer_unit_pricing": unit_prices.get(price_alias),
                     "billing_mode": billing_mode,
                     "billing_source": billing_source,
                     "generation_capabilities": generation_capabilities,

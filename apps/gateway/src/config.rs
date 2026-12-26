@@ -168,6 +168,7 @@ pub(crate) struct ModelRequirements {
     pub embedding_dimensions: bool,
     pub embedding_base64: bool,
     pub vision: bool,
+    pub image_output: bool,
     pub reasoning: bool,
     pub decisions: bool,
     pub estimated_input_tokens: Option<u64>,
@@ -183,7 +184,7 @@ impl ModelRequirements {
     }
 
     pub fn allows(&self, model: &ModelConfig) -> bool {
-        (!self.streaming || model.protocol().supports_streaming())
+        (!self.image_output || model.supports_image_output("")) && (!self.streaming || model.protocol().supports_streaming())
             && (!self.messages_streaming || model.supports_messages_streaming)
             && (!self.messages_tools || model.supports_messages_tools)
             && (!self.messages_streaming_tools || model.supports_messages_streaming_tools)
@@ -223,6 +224,22 @@ impl ModelRequirements {
 }
 
 impl ModelConfig {
+    pub(crate) fn supports_image_output(&self, alias: &str) -> bool {
+        let gemini_native = self.provider == "gemini" && self.supports_generate_content;
+        if !self.protocol().is_openai_compatible() && !gemini_native {
+            return false;
+        }
+        if !self.catalog.output_modalities.is_empty() {
+            return self
+                .catalog
+                .output_modalities
+                .iter()
+                .any(|mode| mode.eq_ignore_ascii_case("image"));
+        }
+        (!alias.is_empty() && niu_media::has_image_generation_modality_token(alias))
+            || niu_media::has_image_generation_modality_token(&self.upstream_model)
+    }
+
     pub fn protocol(&self) -> ModelProtocol {
         match self.provider.as_str() {
             "openai" | "openrouter" => ModelProtocol::OpenAiCompatible,

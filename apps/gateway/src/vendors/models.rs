@@ -395,6 +395,45 @@ pub(crate) fn select_pool_rule_candidates<'a>(
     }
 }
 
+// Only candidate-priced commercial pools need this additional lookup. The
+// admission transaction still pins the selected tariff and guards revocation.
+async fn candidate_prices(
+    state: &AppState,
+    pool: &niu_storage::ModelRoutePool,
+    organization: Option<uuid::Uuid>,
+    requirements: Option<&crate::config::ModelRequirements>,
+) -> Result<Option<BTreeMap<String, serde_json::Value>>, ApiError> {
+    if pool.organization_id.is_some()
+        || pool.billing_mode != niu_storage::RoutePoolBillingMode::CandidateTariff
+        || state.operating_mode == crate::state::OperatingMode::Internal
+    {
+        return Ok(None);
+    }
+    let (mode, units) = state
+        .store
+        .customer_unit_model_prices()
+        .await
+        .map_err(ApiError::from_store)?;
+    if mode == "credits" {
+        return Ok(Some(units));
+    }
+    let prices = if let (Some(organization_id), Some(project_id)) =
+        (organization, requirements.and_then(|r| r.project_id))
+    {
+        state
+            .store
+            .customer_model_prices(niu_storage::TenantScope {
+                organization_id,
+                project_id,
+            })
+            .await
+    } else {
+        state.store.public_standard_text_prices().await
+    }
+    .map_err(ApiError::from_store)?;
+    Ok(Some(prices))
+}
+
 async fn resolve_pool(
     state: &AppState,
     organization: Option<uuid::Uuid>,
@@ -413,6 +452,7 @@ async fn resolve_pool(
     {
         return Err(ApiError::not_found());
     }
+    let prices = candidate_prices(state, &pool, organization, requirements).await?;
     let (active_candidates, _) = select_pool_rule_candidates(&pool, protocol, requirements)?;
     let eligibility = state
         .store
@@ -440,7 +480,8 @@ async fn resolve_pool(
         .await
         .map_err(ApiError::from_store)?
     {
-        if (pool.provider_managed && !route.model.public_catalog)
+        if !super::catalog_compiler::candidate_priced(&pool, &route.model.alias, prices.as_ref())
+            || (pool.provider_managed && !route.model.public_catalog)
             || excluded_vendors.contains(&route.vendor.id)
         {
             continue;
@@ -508,11 +549,16 @@ async fn resolve_pool(
         }
         eligible.push((candidate, route));
     }
-    let chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty() {
+    let mut chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty()
+    {
         reasoning_passthrough_fallback
     } else {
         eligible
     };
+    prefer_verified(state, &mut chosen_candidates, excluded_vendors, |r| {
+        r.model.revision
+    })
+    .await?;
     let route = match select_candidate(chosen_candidates) {
         Some(route) => route,
         None => {
@@ -595,6 +641,32 @@ async fn resolve_pool(
         personal_route: personal.then_some(route),
         pooled_key_count: 1,
     })
+}
+
+/// Use proven candidates when present. Newly configured routes must remain
+/// reachable for an explicit first smoke call before discovery advertises them.
+async fn prefer_verified<T>(
+    state: &AppState,
+    candidates: &mut Vec<(&niu_storage::RoutePoolCandidate, T)>,
+    excluded: &[uuid::Uuid],
+    revision: impl Fn(&T) -> i64,
+) -> Result<(), ApiError> {
+    if candidates.len() < 2 {
+        return Ok(());
+    }
+    let aliases: Vec<_> = candidates.iter().map(|(c, _)| c.alias.as_str()).collect();
+    let verified = state
+        .store
+        .verified_managed_models(&aliases, excluded)
+        .await
+        .map_err(ApiError::from_store)?;
+    let proven = |(c, r): &(&niu_storage::RoutePoolCandidate, T)| {
+        verified.get(&c.alias) == Some(&revision(r))
+    };
+    if candidates.iter().any(proven) {
+        candidates.retain(proven);
+    }
+    Ok(())
 }
 
 /// Weighted selection among the highest-priority eligible inference routes.
@@ -839,6 +911,7 @@ pub(crate) async fn scoped_managed_catalog(
             &eligibility.unhealthy_models,
             Some(organization_id),
             allow_internal,
+            &mut Default::default(),
         )?;
         return Ok(published
             .registry
@@ -859,6 +932,7 @@ pub(crate) async fn scoped_managed_catalog(
         &inputs,
         Some(organization_id),
         allow_internal,
+        &mut Default::default(),
     )?;
     Ok(inputs
         .routes
@@ -891,6 +965,7 @@ async fn catalog_models(
             &eligibility.unhealthy_models,
             organization_id,
             allow_internal,
+            &mut Default::default(),
         );
     }
     let (static_models, inputs) = super::publication::catalog_inputs(state).await?;
@@ -899,6 +974,7 @@ async fn catalog_models(
         &inputs,
         organization_id,
         allow_internal,
+        &mut Default::default(),
     )
 }
 
@@ -963,7 +1039,14 @@ pub(crate) struct GenerationCatalog {
 pub(crate) async fn generation_catalog_with_pools(
     state: &AppState,
     organization_id: Option<uuid::Uuid>,
+    project_id: Option<uuid::Uuid>,
+    prices: Option<&BTreeMap<String, serde_json::Value>>,
 ) -> Result<GenerationCatalog, ApiError> {
+    let mut projection = super::catalog_compiler::PoolProjection {
+        prices,
+        project_id,
+        ..Default::default()
+    };
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
     if let Some(published) = super::publication::snapshot(state).await? {
         let eligibility = state
@@ -971,13 +1054,27 @@ pub(crate) async fn generation_catalog_with_pools(
             .route_registry_live_eligibility()
             .await
             .map_err(ApiError::from_store)?;
-        let models = super::catalog_compiler::compile_published_catalog(
+        if prices.is_some() {
+            let aliases: Vec<_> = published
+                .registry
+                .routes
+                .keys()
+                .map(String::as_str)
+                .collect();
+            projection.verified = state
+                .store
+                .verified_managed_models(&aliases, &[])
+                .await
+                .map_err(ApiError::from_store)?;
+        }
+        let mut models = super::catalog_compiler::compile_published_catalog(
             &published.registry,
             &eligibility.unavailable,
             &eligibility.cooling_down,
             &eligibility.unhealthy_models,
             organization_id,
             allow_internal,
+            &mut projection,
         )?;
         let routes: BTreeMap<String, niu_storage::VendorCatalogRoute> = published
             .registry
@@ -1013,16 +1110,34 @@ pub(crate) async fn generation_catalog_with_pools(
                 .map(|excl| (alias.clone(), excl))
             })
             .collect();
-        let pools = published
-            .registry
-            .pools
-            .iter()
-            .filter(|(alias, _)| models.contains_key(*alias))
-            .map(|(alias, pool)| (alias.clone(), pool.clone()))
-            .collect();
+        let mut issues = static_route_issues(state, &published.registry.static_models).await?;
+        issues.retain(|name, _| !routes.contains_key(name) && !projection.pools.contains_key(name));
+        for (alias, route) in &routes {
+            if !projection.can_advertise(route) {
+                issues.insert(alias.clone(), "live_verification_required");
+            }
+        }
+        let pools = projection.pools;
+        super::image_evidence::project(
+            state,
+            &mut models,
+            &pools,
+            &mut issues,
+            super::image_evidence::Sources {
+                routes: published
+                    .registry
+                    .routes
+                    .iter()
+                    .map(|(name, r)| (name.as_str(), &r.metadata))
+                    .collect(),
+                members: &published.registry.pooled_vendors,
+                cooling: &eligibility.cooling_down,
+                unhealthy: &eligibility.unhealthy_models,
+            },
+        )
+        .await?;
         return Ok(GenerationCatalog {
-            static_route_issues: static_route_issues(state, &published.registry.static_models)
-                .await?,
+            static_route_issues: issues,
             models,
             routes,
             pools,
@@ -1031,18 +1146,53 @@ pub(crate) async fn generation_catalog_with_pools(
         });
     }
     let (static_models, inputs) = super::publication::catalog_inputs(state).await?;
-    let models = super::catalog_compiler::compile_catalog(
+    if prices.is_some() {
+        let aliases: Vec<_> = inputs
+            .routes
+            .iter()
+            .map(|route| route.model.alias.as_str())
+            .collect();
+        projection.verified = state
+            .store
+            .verified_managed_models(&aliases, &[])
+            .await
+            .map_err(ApiError::from_store)?;
+    }
+    let mut models = super::catalog_compiler::compile_catalog(
         &static_models,
         &inputs,
         organization_id,
         allow_internal,
+        &mut projection,
     )?;
-    let pools: BTreeMap<String, niu_storage::ModelRoutePool> = inputs
-        .pools
-        .into_iter()
-        .filter(|pool| models.contains_key(&pool.alias))
-        .map(|pool| (pool.alias.clone(), pool))
-        .collect();
+    let mut issues = static_route_issues(state, &static_models).await?;
+    for route in &inputs.routes {
+        issues.remove(&route.model.alias);
+        if !projection.can_advertise(route) {
+            issues.insert(route.model.alias.clone(), "live_verification_required");
+        }
+    }
+    let pools = projection.pools;
+    for name in pools.keys() {
+        issues.remove(name);
+    }
+    super::image_evidence::project(
+        state,
+        &mut models,
+        &pools,
+        &mut issues,
+        super::image_evidence::Sources {
+            routes: inputs
+                .routes
+                .iter()
+                .map(|r| (r.model.alias.as_str(), r))
+                .collect(),
+            members: &inputs.pooled_vendors,
+            cooling: &inputs.cooling_down,
+            unhealthy: &inputs.unhealthy_models,
+        },
+    )
+    .await?;
     let routes: BTreeMap<String, niu_storage::VendorCatalogRoute> = inputs
         .routes
         .into_iter()
@@ -1077,11 +1227,7 @@ pub(crate) async fn generation_catalog_with_pools(
         })
         .collect();
     Ok(GenerationCatalog {
-        static_route_issues: static_route_issues(state, &static_models)
-            .await?
-            .into_iter()
-            .filter(|(alias, _)| !routes.contains_key(alias) && !pools.contains_key(alias))
-            .collect(),
+        static_route_issues: issues,
         models,
         routes,
         pools,
@@ -1256,6 +1402,7 @@ async fn resolve_published(
         {
             return Err(ApiError::not_found());
         }
+        let prices = candidate_prices(state, pool, organization, requirements).await?;
         let (active_candidates, _) = select_pool_rule_candidates(pool, protocol, requirements)?;
         let eligibility = state
             .store
@@ -1279,6 +1426,11 @@ async fn resolve_published(
             };
             let metadata = &route.metadata;
             let static_ok = candidate.enabled
+                && super::catalog_compiler::candidate_priced(
+                    pool,
+                    &candidate.alias,
+                    prices.as_ref(),
+                )
                 && metadata.model.enabled
                 && (!pool.provider_managed || metadata.model.public_catalog)
                 && super::catalog_compiler::route_has_enabled_vendor(
@@ -1377,12 +1529,16 @@ async fn resolve_published(
                 reasoning_passthrough_fallback.push((candidate, route));
             }
         }
-        let chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty()
-        {
-            reasoning_passthrough_fallback
-        } else {
-            eligible
-        };
+        let mut chosen_candidates =
+            if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty() {
+                reasoning_passthrough_fallback
+            } else {
+                eligible
+            };
+        prefer_verified(state, &mut chosen_candidates, excluded_vendors, |r| {
+            r.metadata.model.revision
+        })
+        .await?;
         let chosen = match select_candidate(chosen_candidates) {
             Some(chosen) => chosen,
             None => {

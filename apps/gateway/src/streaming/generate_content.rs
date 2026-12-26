@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const MAX_CHUNK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CHUNK_BYTES: usize = crate::customer_response::MAX_STRUCTURED_RESPONSE_BYTES;
 const MAX_BUFFERED_STREAM_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOKEN_VALUE: u64 = 9_007_199_254_740_991;
 

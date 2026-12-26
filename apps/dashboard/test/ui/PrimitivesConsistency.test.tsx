@@ -1517,8 +1517,11 @@ describe('Provider price sources', () => {
 it('applies theme-adaptive logo swirl watermarks to gray background canvases while keeping elevated work sheets and print output clean', () => {
   const motif = readFileSync(resolve(process.cwd(), 'app/assets/canvas-swirl-motif.svg'), 'utf8');
   expect(motif).toContain('id="niu-blades"');
-  expect(motif).toContain('id="soft-edge"');
-  expect(motif).not.toMatch(/(?:fill|stroke|stop-color)="#(?!000000"|ffffff")[^"]+"/i);
+  expect(motif).toContain('viewBox="73.5 57.5 1120 1120"');
+  expect(motif).not.toContain('scale(');
+  expect(motif.match(/<path\b/g)).toHaveLength(7);
+  expect(motif).toContain('fill="#000000"');
+  expect(motif).not.toMatch(/\bstroke\b|<(?:(?:radial|linear)Gradient|mask|circle|rect|line|use|style)\b|fill="none"/i);
 
   const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
   const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
@@ -1531,13 +1534,16 @@ it('applies theme-adaptive logo swirl watermarks to gray background canvases whi
   expect(foundation).toContain('@media not print');
   expect(foundation).toContain('.app-shell .route-error::before, .app-shell .route-error::after { content: none; }');
 
-  expect(shell).toContain('@media not print');
-  expect(shell).toContain('.dashboard-login::before, .dashboard-login::after');
-  expect(shell).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
+  expect(foundation).toContain(':is(.dashboard-login, .route-loading, .route-error)::before');
+  expect(foundation).toContain("mask: url('../assets/canvas-swirl-motif.svg') center / contain no-repeat");
+  expect(foundation).toContain('width: clamp(760px, 100vw, 1680px)');
+  expect(foundation).toContain('width: 164vw');
+  expect(shell).not.toContain('canvas-swirl-motif.svg');
 
   expect(surfaces).toContain('@media not print');
   expect(surfaces).toContain('.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"]::before');
-  expect(surfaces).toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile::before');
+  expect(surfaces).toContain('  .niu-workspace-sidebar-mobile::before {');
+  expect(surfaces).not.toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile');
   expect(surfaces).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
 
   expect(models).toContain('@media not print');

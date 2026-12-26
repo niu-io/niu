@@ -47,37 +47,6 @@
 .dashboard-login-shell { min-height: 100dvh; }
 .dashboard-login { position: relative; isolation: isolate; overflow: clip; display: flex; flex-direction: column; min-height: 100dvh; color: var(--foreground); background-color: var(--background); }
 .dashboard-login > * { position: relative; z-index: 1; }
-@media not print {
-  .dashboard-login::before, .dashboard-login::after {
-    content: "";
-    position: absolute;
-    pointer-events: none;
-    z-index: 0;
-    -webkit-mask-image: url('../assets/canvas-swirl-motif.svg');
-    mask-image: url('../assets/canvas-swirl-motif.svg');
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    -webkit-mask-position: center;
-    mask-position: center;
-    -webkit-mask-size: contain;
-    mask-size: contain;
-  }
-  .dashboard-login::before {
-    left: calc(-1 * clamp(210px, 20vw, 320px));
-    bottom: calc(-1 * clamp(220px, 21vw, 330px));
-    width: clamp(640px, 64vw, 980px);
-    height: clamp(640px, 64vw, 980px);
-    background-color: var(--canvas-motif-ink);
-  }
-  .dashboard-login::after {
-    top: calc(-1 * clamp(175px, 16vw, 265px));
-    right: calc(-1 * clamp(165px, 15vw, 255px));
-    width: clamp(480px, 46vw, 760px);
-    height: clamp(480px, 46vw, 760px);
-    background-color: var(--canvas-motif-ink-secondary);
-    transform: rotate(28deg);
-  }
-}
 .dashboard-login-topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; max-width: 1200px; margin-inline: auto; padding: 20px clamp(20px, 4vw, 40px); }
 .dashboard-login-brand { display: inline-flex; align-items: center; gap: 9px; flex-shrink: 0; white-space: nowrap; margin: 0; color: var(--foreground); font-size: 16px; font-weight: 600; letter-spacing: -.025em; text-decoration: none; transition: opacity 140ms ease; }
 .dashboard-login-brand:hover { opacity: .86; }
@@ -142,8 +111,6 @@ a:focus-visible:not([data-slot]), button:focus-visible:not([data-slot]), summary
   .sidebar-toggle { flex-basis: 34px; width: 34px; height: 34px; }
   .breadcrumbs { gap: 6px; }.breadcrumbs > span { display: none; }
   .dashboard-route-title { max-width: calc(100vw - 116px); }
-  .dashboard-login::before { left: -175px; bottom: -185px; width: 420px; height: 420px; opacity: .72; }
-  .dashboard-login::after { top: -155px; right: -150px; width: 320px; height: 320px; opacity: .72; }
   .dashboard-login-topbar { gap: 8px; padding: 14px 16px; }
   .dashboard-login-nav { gap: 2px; }
   .dashboard-login-nav [data-slot="button"] { padding-inline: 8px; }

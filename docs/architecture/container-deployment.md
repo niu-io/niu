@@ -12,7 +12,7 @@ Users should not need to assemble separate gateway, UI, proxy, and worker servic
 
 Startup validates configuration, connects to PostgreSQL, applies compatible schema migrations, loads the configuration snapshot and starts background work before becoming ready. Invalid configuration or a missing secret required by saved data must stop startup with a clear error. Configure installation administration explicitly. Enabling the optional built-in demo account with `NIU_DEMO_ACCOUNT_ENABLED=1` requires an explicit `NIU_DEMO_ACCOUNT_PASSWORD` (startup fails without one, and the account remains restricted to a loopback bind or an `https://` authentication origin), and it stays customer-scoped unless `NIU_DEMO_PLATFORM_ADMIN=1` grants that one identity. Production leaves this unset. A fresh production installation does not publish a default account password.
 
-Back up PostgreSQL before upgrading the application image, and record the image digest alongside the backup. The current embedded SQL migrations run transactionally on PostgreSQL. If a migration fails, startup must remain unavailable; the failed migration and its DDL transaction are not recorded as successful. Keep the database intact, use the migration error to repair the blocking schema or restore the pre-upgrade backup, then retry with the same pinned image. Do not point an older application image at a database that has already completed a newer migration unless that downgrade is explicitly supported.
+Back up PostgreSQL before upgrading the application image, and record the image digest alongside the backup. The current embedded SQL migrations run transactionally on PostgreSQL. If a migration fails, startup must remain unavailable; the failed migration and its DDL transaction are not recorded as successful. Keep the database intact, correct the blocking migration and retry with a compatible pinned image. Do not point an older application image at a database that has already completed a newer migration unless that downgrade is explicitly supported.
 
 Back up the deployment's configured `NIU_VENDOR_ENCRYPTION_KEY` separately in a private secret store. Restore that same key with the database: a new key, or an obsolete generated setup key, cannot decrypt the saved Provider credentials and startup rejects the configuration. A database backup does not contain this encryption key. Verify restoration in an isolated database before replacing a running deployment. Contain outbound access and recovery polling during verification so restored uncertain operations cannot be replayed unintentionally.
 
@@ -29,6 +29,18 @@ Use images built from pinned revisions. The smoke script does not build or remov
 Fixture smoke outcomes provide no acceptance evidence. Qualify installation and upgrade behavior through actual current-input end-to-end execution and independent checks of final saved data and artifacts. A native executable run does not qualify the Linux container, and database restoration alone does not qualify application startup or recovery. Record unverified scope explicitly.
 
 On shutdown, readiness is withdrawn and new work stops before active requests are drained. The shutdown deadline bounds draining; unfinished durable work resumes from PostgreSQL after restart.
+
+The Compose stop grace period is six minutes. Allow 240 seconds for HTTP
+drain, then background workers, up to 60 seconds for tracked completion and
+diagnostic tasks and 15 seconds for queued accounting writes. After a timeout,
+use durable attempt references for reconciliation. Never resubmit uncertain
+work to obtain a replacement receipt.
+
+Active text streams renew holds at most once a minute, on upstream activity.
+A ten-minute idle window bounds stale reservations. A release returns capacity
+without proving nonexecution. Late reported usage uses the original price.
+Released credit lots may have been reassigned. When the original allocation
+is gone the known credit liability stays pending for reconciliation.
 
 ## Storage and health
 
@@ -58,3 +70,17 @@ GitHub creates new container packages as private by default. Maintainers must
 make the package publicly readable before the anonymous publication gate can
 succeed; repository visibility alone is insufficient. See the
 [GitHub container registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+## Safe rollback
+
+Before a rolling upgrade, check both images against an upgraded copy with
+`--check-schema`. Exact migration checks can refuse an older image even after
+an additive change. If either image is incompatible, drain writers and use a
+coordinated maintenance window. Prepare a compatible forward fix before switching.
+
+The installer verifies the selected rollback image against the live database
+before changing the image selection. It never restores a dump in place. Use
+`rollback --version` to select a compatible release. Database recovery is a
+separate operator decision. Freeze writes, preserve the current database and
+transaction logs, recover into a separate database, and reconcile later
+authorizations, charges, transfers and provider receipts before switching.

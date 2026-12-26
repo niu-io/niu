@@ -14,6 +14,8 @@ SELECT jsonb_build_object(
         'atoms_per_unit', '1000000000'
     ) END,
     'created_at', o.created_at,
+    'creation_unconfirmed', o.aggregator = 'stripe' AND provider.order_id IS NULL
+        AND EXISTS (SELECT 1 FROM customer_topup_creation_claims z WHERE z.order_id = o.id),
     'status', CASE
         WHEN s.order_id IS NOT NULL THEN 'paid'
         WHEN c.order_id IS NOT NULL THEN 'closed'

@@ -169,14 +169,14 @@
   .public-models-shell::before {
     content: "";
     position: absolute;
-    top: -195px;
-    right: -95px;
-    width: clamp(340px, 32vw, 520px);
-    height: clamp(340px, 32vw, 520px);
+    top: 0;
+    right: 0;
+    width: clamp(500px, 48vw, 800px);
+    aspect-ratio: 1;
     pointer-events: none;
     z-index: 0;
     background-color: var(--canvas-motif-ink-subtle);
-    transform: rotate(22deg);
+    transform: translate(25%, -45%) rotate(22deg);
     -webkit-mask-image: url('../../assets/canvas-swirl-motif.svg');
     mask-image: url('../../assets/canvas-swirl-motif.svg');
     -webkit-mask-repeat: no-repeat;

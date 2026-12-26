@@ -2525,9 +2525,21 @@ Content type: `application/json`.
       "required": [
         "basic_default_mode",
         "metrics",
-        "filters"
+        "filters",
+        "stored_revision",
+        "applied_revision"
       ],
       "properties": {
+        "stored_revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "applied_revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
         "basic_default_mode": {
           "type": "string",
           "enum": [
@@ -2548,6 +2560,11 @@ Content type: `application/json`.
             "basic_default_mode"
           ],
           "properties": {
+            "revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
             "observed_events": {
               "type": "integer",
               "format": "int64",
@@ -27894,6 +27911,10 @@ Content type: `application/json`.
             "closed"
           ]
         },
+        "creation_unconfirmed": {
+          "type": "boolean",
+          "description": "A Stripe checkout creation was claimed without a confirmed merchant reference."
+        },
         "checkout_url": {
           "type": [
             "string",
@@ -28068,6 +28089,10 @@ Content type: `application/json`.
               "paid",
               "closed"
             ]
+          },
+          "creation_unconfirmed": {
+            "type": "boolean",
+            "description": "A Stripe checkout creation was claimed without a confirmed merchant reference."
           },
           "checkout_url": {
             "type": [
@@ -28356,6 +28381,10 @@ Content type: `application/json`.
             "closed"
           ]
         },
+        "creation_unconfirmed": {
+          "type": "boolean",
+          "description": "A Stripe checkout creation was claimed without a confirmed merchant reference."
+        },
         "checkout_url": {
           "type": [
             "string",
@@ -28423,7 +28452,7 @@ HTTP 503: Durable storage unavailable
 
 `POST /api/v1/organizations/{organization}/billing/topups/{order}/reconcile`
 
-Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.
+Installation administrator or organization-wide billing owner/admin. Queries the original configured merchant under bounded query admission. For an unbound Stripe creation claim a platform administrator may supply the Checkout Session identifier from the merchant dashboard in Stripe-Checkout-Session. It is only a lookup hint. The original configuration and an independent merchant response must match before binding. Exact verified paid evidence funds atomically once; verified closed evidence records closure without funding. Never creates a checkout or automatically retries. Already paid or closed orders return their durable status without requiring merchant configuration or an upstream query. A successful response reports durable status, not necessarily paid. EPay query recovery is unsupported (501); signed notifications remain available. Merchant activation and received-cash funding require separate deployment evidence.
 
 Implementation: `implemented`. Operation: `reconcileCustomerTopup`.
 
@@ -28440,6 +28469,17 @@ Each array entry is an alternative; schemes within one entry are required togeth
 ```
 
 ### Parameters
+
+`Stripe-Checkout-Session` (header, optional)
+
+Platform administrator recovery hint for an unbound Stripe order. Never used as evidence of payment.
+
+```json
+{
+  "type": "string",
+  "maxLength": 255
+}
+```
 
 `organization` (path, required)
 
@@ -28509,6 +28549,10 @@ Content type: `application/json`.
             "paid",
             "closed"
           ]
+        },
+        "creation_unconfirmed": {
+          "type": "boolean",
+          "description": "A Stripe checkout creation was claimed without a confirmed merchant reference."
         },
         "checkout_url": {
           "type": [
@@ -28585,7 +28629,7 @@ HTTP 502: Integration unavailable, unresolved payment evidence or query admissio
 
 `POST /payments/stripe/notify`
 
-Server-to-server callback; no installation or workspace bearer token is required. Verifies the signature over the original request bytes before parsing JSON, then requires an existing merchant-bound order and its saved checkout session. Paid evidence must match the saved session, amount, currency and configured live mode. Settlement is idempotent. Creating a checkout or visiting its return URL does not credit a balance. Unsupported or unrelated events are rejected rather than silently acknowledged. Maximum request body: 262144 bytes.
+Server-to-server callback; no installation or workspace bearer token is required. Verifies the signature over the original request bytes before parsing JSON, then requires an existing merchant-bound order. An unbound creation claim also requires an independent merchant query with the original configuration before saving the session. Paid evidence must match the saved session, amount, currency and configured live mode. Settlement is idempotent. Creating a checkout or visiting its return URL does not credit a balance. Unsupported or unrelated events are rejected rather than silently acknowledged. Maximum request body: 262144 bytes.
 
 Implementation: `implemented`. Operation: `receiveStripePaymentNotification`.
 
@@ -38204,7 +38248,7 @@ Implementation: `implemented`. Operation: `createChatCompletion`.
 
 ### Supported scope
 
-Basic chat is implemented for configured native provider routes. Local buffered_full output rules support single-choice plain text streaming: retain the real upstream stream until terminal evidence, inspect the complete bounded output, then emit compatible sanitized chunks. Required output withholding emits a guardrail_output_withheld SSE error without [DONE]; known executed usage remains billable. Text buffering is limited to 1 MiB and total stream bytes to 2 MiB, with four concurrent collectors per process. Output rules with tools or structured format remain unsupported. Observation-only plain-text streams preserve delivery and asynchronously record clear, matched or indeterminate without transforming output. Mandatory and observation rules compose across workspace/key scopes. Optional collection and inspection have separate bounded capacity; observation overload does not deny the request. Function tools, streaming tool deltas, and structured JSON are opt-in on OpenAI-compatible routes only. Niu validates tool-call shape and structured JSON against a valid self-contained schema; json_object output must be an object. Schema compilation is offline and limited to 64 KiB, 4096 JSON nodes and depth 32, with bounded regular expressions. Niu does not execute tools. Structured JSON streaming validates assembled output before releasing [DONE], with a 1 MiB total content/refusal bound and at most 128 choices. Partial deltas are provisional; invalid final output sends an upstream_invalid_response SSE error without [DONE], while reported terminal usage remains accounting evidence. Token-priced routes support function calls, text-only tool results and user image_url inputs on models declaring image input. Images use reported prompt-token accounting; no separately billed media operations are admitted. Image TPM admission reserves the configured route input-token ceiling plus the output bound instead of estimating image tokens from compressed bytes or URL length. Serialized messages, tool definitions, tool choices and response-format instructions count toward the configured input byte guard. Hosted tools, audio/video input and image output remain unsupported. Chat pools allow at most one different-credential successor after a canonical OpenRouter immediate HTTP 401 with durable nonexecution and released holds, preserving operation price and funding under one deadline. Other errors and streams already returned to the client are not retried.
+Basic chat is implemented for configured native provider routes. Non-empty mandatory buffered output rules are rejected before dispatch to preserve the delivery and privacy contract. Observation-only plain-text streams preserve delivery and asynchronously record clear, matched or indeterminate without transforming output. Mandatory and observation rules compose across workspace/key scopes. Optional collection and inspection have separate bounded capacity; observation overload does not deny the request. Function tools, streaming tool deltas, and structured JSON are opt-in on OpenAI-compatible routes only. Niu validates tool-call shape and structured JSON against a valid self-contained schema; json_object output must be an object. Schema compilation is offline and limited to 64 KiB, 4096 JSON nodes and depth 32, with bounded regular expressions. Niu does not execute tools. Structured JSON streaming validates assembled output before releasing [DONE], with a 1 MiB total content/refusal bound and at most 128 choices. Partial deltas are provisional; invalid final output sends an upstream_invalid_response SSE error without [DONE], while reported terminal usage remains accounting evidence. Token-priced routes support function calls, text-only tool results and user image_url inputs on models declaring image input. Images use reported prompt-token accounting; no separately billed media operations are admitted. Image TPM admission reserves the configured route input-token ceiling plus the output bound instead of estimating image tokens from compressed bytes or URL length. Serialized messages, tool definitions, tool choices and response-format instructions count toward the configured input byte guard. Hosted tools, audio/video input and image output remain unsupported. Managed pools and multi-credential routes allow one successor only after a confirmed connection failure, connection-phase timeout or immediate 401, 403, 404 or 429 refusal with durable nonexecution and released holds. The operation retains its price, funding and deadline. No retry follows a 5xx, uncertain execution or returned stream.
 
 ### Authentication
 
@@ -38545,7 +38589,7 @@ Niu operation UUID grouping the request execution. Distinct from the attempt UUI
 }
 ```
 
-HTTP 503: Durable storage or configured route unavailable. guardrail_output_busy identifies exhausted full-output collection capacity before admission or dispatch.
+HTTP 503: Durable storage or configured route unavailable.
 
 Response header: `x-niu-attempt-id`.
 
@@ -42230,7 +42274,7 @@ Implementation: `implemented`. Operation: `createImageGeneration`.
 
 ### Supported scope
 
-Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes.
+Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes. Direct routes forward provider extensions. Translated routes reject unknown fields before dispatch.
 
 ### Authentication
 
@@ -50026,6 +50070,27 @@ Content type: `application/json`.
               "null"
             ],
             "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
+          },
+          "candidate_pricing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Distinct selling schedules of eligible candidate-priced routes. The first schedule belongs to the displayed representative. The selected candidate determines the actual price at admission.",
+            "properties": {
+              "basis": {
+                "const": "selected_candidate"
+              },
+              "billing_mode": {
+                "type": "string"
+              },
+              "schedules": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
           },
           "customer_pricing": {
             "anyOf": [
@@ -59574,7 +59639,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
 ```json
 {
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": [
     "model",
     "prompt"
@@ -59615,61 +59680,30 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "auto",
-        "standard",
-        "hd",
-        null
       ]
     },
     "style": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "vivid",
-        "natural",
-        null
       ]
     },
     "response_format": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "b64_json",
-        "url",
-        null
       ]
     },
     "output_format": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "png",
-        "jpeg",
-        "webp",
-        null
       ]
     },
     "background": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "transparent",
-        "opaque",
-        "auto",
-        null
       ]
     },
     "user": {

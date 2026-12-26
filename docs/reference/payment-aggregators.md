@@ -1,5 +1,23 @@
 # Payment aggregator integration
 
+## Recovering a Stripe creation with no saved session
+
+A creation claim is durable before the merchant request. If creation times out
+or saving the response fails, reopen the original order with the same
+idempotency key. The status exposes `creation_unconfirmed`. A replay leaves
+that claim in place and sends no new creation request.
+
+A signed Checkout event can recover the missing session. A platform
+administrator can also provide the merchant dashboard session identifier as
+the optional `Stripe-Checkout-Session` header to the existing order
+reconciliation endpoint. The identifier only locates the merchant record.
+Recovery requires the original claim, merchant configuration digest and an
+independent authenticated query matching order reference, amount, currency,
+payment mode, environment and session. Conflicting references fail. A paid
+callback must also agree with the query's payment intent. Pending sessions
+grant no funds. Inconclusive results remain available for operator review.
+Never use browser return parameters to authorize a credit.
+
 ## Hosted 0.3 funding
 
 Stripe is the only gateway for new online top-ups. Customers see the methods available for the configured Stripe merchant. A verified payment credits the organization balance. Returning from checkout alone does not add funds.

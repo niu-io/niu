@@ -113,6 +113,10 @@ Content type: `application/json`.
             "closed"
           ]
         },
+        "creation_unconfirmed": {
+          "type": "boolean",
+          "description": "A Stripe checkout creation was claimed without a confirmed merchant reference."
+        },
         "checkout_url": {
           "type": [
             "string",

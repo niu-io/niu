@@ -1,4 +1,20 @@
-# Current buffered output policy execution
+# Output inspection and delivery
+
+Current gateways reject activation of nonempty `buffered_full` policies.
+Requests with a previously stored mandatory output gate stop before upstream
+dispatch. Existing policies retain their original meaning until an owner
+revises them. When confidential output must be withheld or redacted, keep the
+workload paused. An approved `observe_only` policy collects bounded diagnostic
+evidence and offers no withholding or redaction guarantee. Inspection capacity
+and recording failures cannot replace an already generated response.
+
+The default built-in mode, workspace overrides, external processing consent
+and filter definitions are database-backed. Compare `stored_revision` and
+`applied_revision` in the filter administration response. Gateways refresh a
+complete snapshot before processing a request. Queued sidecar work rechecks
+the workspace consent and configuration fingerprint before sending.
+
+## Historical buffered output execution
 
 This supplements the [Guardrails acceptance matrix](guardrails-acceptance-matrix.md) with two actual S04-3 output-policy executions. It does not close the entire F09 local/external input/output, consent, preview, revision/rollback and failure-coverage criterion.
 

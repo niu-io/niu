@@ -104,8 +104,8 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                     && !deadline
                         .saturating_duration_since(std::time::Instant::now())
                         .is_zero()
-                    && (error.is_preexecution_pool_failover_eligible()
-                        || previous_response.is_some())
+                    && previous_response.is_none()
+                    && error.is_preexecution_pool_failover_eligible()
                     && let Some(next_model) = fallbacks.pop_front()
                 {
                     public_model = next_model;
@@ -159,6 +159,12 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             crate::guardrails::input::Protocol::GenerateContent => extra.generate_content_streaming,
             _ => body["stream"] == true,
         };
+        if let Err(error) = crate::admin::filters::reload_runtime(&state).await {
+            return (
+                public_model,
+                previous_response.map_or_else(|| Err(error), Ok),
+            );
+        }
         let filter_outcome = state
             .filter_coordinator
             .pre_dispatch(
@@ -178,12 +184,11 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             }
             return (public_model, Ok(resp));
         }
-        body = filter_outcome.body;
         let active_restore_map = filter_outcome.restore_map;
         let request = ProtocolAttempt {
             public_model: &public_model,
             headers: &headers,
-            body: body.clone(),
+            body: filter_outcome.body,
             stream,
             timeout,
             deadline,
@@ -235,86 +240,85 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             let principal_bg = principal.clone();
             let public_model_bg = public_model.clone();
             let headers_bg = headers.clone();
-            let body_bg = body.clone();
+            let body_bg = request.body;
             let extra_bg = extra.clone();
             let resolved_bg = request.resolved;
             let prefetched_bg = request.prefetched_guardrails;
-            let restore_bg = active_restore_map.clone();
-            crate::filter_coordinator::run_to_end_non_stream(deadline, async move {
-                let req_bg = ProtocolAttempt {
-                    public_model: &public_model_bg,
-                    headers: &headers_bg,
-                    body: body_bg,
-                    stream: false,
-                    timeout,
-                    deadline,
-                    retry,
-                    resolved: resolved_bg,
-                    prefetched_guardrails: prefetched_bg,
-                    extra: &extra_bg,
-                };
-                let res = match protocol {
-                    crate::guardrails::input::Protocol::Chat => {
-                        super::chat::execute_chat_attempt(&state_bg, &principal_bg, req_bg).await
-                    }
-                    crate::guardrails::input::Protocol::Responses => {
-                        super::responses::execute_responses_attempt(
-                            &state_bg,
-                            &principal_bg,
-                            req_bg,
-                        )
-                        .await
-                    }
-                    crate::guardrails::input::Protocol::Messages => {
-                        super::messages::execute_messages_attempt(&state_bg, &principal_bg, req_bg)
-                            .await
-                    }
-                    crate::guardrails::input::Protocol::GenerateContent => {
-                        super::generate_content::execute_generate_content_attempt(
-                            &state_bg,
-                            &principal_bg,
-                            req_bg,
-                        )
-                        .await
-                    }
-                    _ => Err(ApiError::unavailable()),
-                };
-                match res {
-                    Ok((dispatch, provider_res)) => {
-                        let op = dispatch.operation;
-                        let att = dispatch.attempt;
-                        let mut resp = finalize_response(&state_bg, dispatch, provider_res).await;
-                        if !restore_bg.is_empty() && resp.status().is_success() {
-                            let (mut parts, resp_body) = resp.into_parts();
-                            if let Ok(bytes) =
-                                axum::body::to_bytes(resp_body, 16 * 1024 * 1024).await
-                            {
-                                let final_bytes = match serde_json::from_slice::<Value>(&bytes) {
-                                    Ok(mut json_val) => {
-                                        crate::filter_coordinator::restore_json_value(
-                                            &mut json_val,
-                                            &restore_bg,
-                                        );
-                                        serde_json::to_vec(&json_val)
-                                            .map(axum::body::Bytes::from)
-                                            .unwrap_or(bytes)
-                                    }
-                                    Err(_) => bytes,
-                                };
-                                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                                resp = Response::from_parts(
-                                    parts,
-                                    axum::body::Body::from(final_bytes),
-                                );
-                            } else {
-                                resp = Response::from_parts(parts, axum::body::Body::empty());
-                            }
+            let restore_bg = active_restore_map;
+            crate::filter_coordinator::run_to_end_non_stream(
+                state.diagnostic_writes.clone(),
+                deadline,
+                async move {
+                    let req_bg = ProtocolAttempt {
+                        public_model: &public_model_bg,
+                        headers: &headers_bg,
+                        body: body_bg,
+                        stream: false,
+                        timeout,
+                        deadline,
+                        retry,
+                        resolved: resolved_bg,
+                        prefetched_guardrails: prefetched_bg,
+                        extra: &extra_bg,
+                    };
+                    let res = match protocol {
+                        crate::guardrails::input::Protocol::Chat => {
+                            super::chat::execute_chat_attempt(&state_bg, &principal_bg, req_bg)
+                                .await
                         }
-                        Ok((op, att, resp))
+                        crate::guardrails::input::Protocol::Responses => {
+                            super::responses::execute_responses_attempt(
+                                &state_bg,
+                                &principal_bg,
+                                req_bg,
+                            )
+                            .await
+                        }
+                        crate::guardrails::input::Protocol::Messages => {
+                            super::messages::execute_messages_attempt(
+                                &state_bg,
+                                &principal_bg,
+                                req_bg,
+                            )
+                            .await
+                        }
+                        crate::guardrails::input::Protocol::GenerateContent => {
+                            super::generate_content::execute_generate_content_attempt(
+                                &state_bg,
+                                &principal_bg,
+                                req_bg,
+                            )
+                            .await
+                        }
+                        _ => Err(ApiError::unavailable()),
+                    };
+                    match res {
+                        Ok((dispatch, provider_res)) => {
+                            let op = dispatch.operation;
+                            let att = dispatch.attempt;
+                            // Restore in the buffered JSON before serialization. A
+                            // second body read could consume a large paid result.
+                            let mut provider_res = provider_res;
+                            if !restore_bg.is_empty()
+                                && let Ok(result) = &mut provider_res
+                                && result.response.status().is_success()
+                                && let Some(value) = result
+                                    .response
+                                    .extensions_mut()
+                                    .get_mut::<super::common::BufferedJsonOutput>()
+                            {
+                                crate::filter_coordinator::restore_json_value(
+                                    &mut value.0,
+                                    &restore_bg,
+                                );
+                            }
+                            let resp = finalize_response(&state_bg, dispatch, provider_res).await;
+                            Ok((op, att, resp))
+                        }
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
-                }
-            })
+                },
+            )
             .await
         };
         let (operation, attempt, response) = match outcome {
@@ -333,6 +337,7 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                     continue;
                 }
                 if allow_transport_retry
+                    && previous_response.is_none()
                     && error.is_preexecution_pool_failover_eligible()
                     && !deadline
                         .saturating_duration_since(std::time::Instant::now())
@@ -450,21 +455,7 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 )
                 .await;
         }
-        let rejected = failure.is_some_and(|failure| {
-            (failure.kind == niu_storage::RequestFailureKind::UpstreamHttpError
-                && matches!(
-                    failure.upstream_http_status,
-                    Some(401 | 403 | 404 | 429 | 502 | 503 | 504 | 529)
-                ))
-                || matches!(
-                    failure.kind,
-                    niu_storage::RequestFailureKind::UpstreamConnectionError
-                        | niu_storage::RequestFailureKind::UpstreamAccountRestricted
-                )
-                || (failure.kind == niu_storage::RequestFailureKind::UpstreamTimeout
-                    && failure.transport_phase
-                        == Some(niu_storage::RequestTransportPhase::Connection))
-        });
+        let rejected = failure.is_some_and(niu_storage::RequestFailure::permits_successor);
         if rejected
             && qualified
             && continuation.is_none()
@@ -481,26 +472,8 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             previous_response = Some(response);
             continue;
         }
-        // Pre-first-byte transparent pool failover to the next healthy candidate
-        // when the primary candidate returned a transient upstream error before
-        // emitting any body bytes to the client.
-        if rejected
-            && allow_transport_retry
-            && !response.status().is_success()
-            && !deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .is_zero()
-            && let Some(next_model) = fallbacks.pop_front()
-        {
-            public_model = next_model;
-            if let Some(model_field) = body.get_mut("model") {
-                *model_field = serde_json::json!(public_model);
-            }
-            excluded.clear();
-            continuation = None;
-            previous_response = Some(response);
-            continue;
-        }
+        // After dispatch, only the locked successor above can retry. Switching
+        // workspace aliases here would discard the predecessor and tariff.
         return (public_model, Ok(response));
     }
 }

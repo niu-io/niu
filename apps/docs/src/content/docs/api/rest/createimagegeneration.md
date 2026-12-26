@@ -89,7 +89,7 @@ Location: **header**. Optional. Optional opaque task correlation key. Requests w
 ```json
 {
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": [
     "model",
     "prompt"
@@ -130,61 +130,30 @@ Location: **header**. Optional. Optional opaque task correlation key. Requests w
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "auto",
-        "standard",
-        "hd",
-        null
       ]
     },
     "style": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "vivid",
-        "natural",
-        null
       ]
     },
     "response_format": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "b64_json",
-        "url",
-        null
       ]
     },
     "output_format": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "png",
-        "jpeg",
-        "webp",
-        null
       ]
     },
     "background": {
       "type": [
         "string",
         "null"
-      ],
-      "enum": [
-        "transparent",
-        "opaque",
-        "auto",
-        null
       ]
     },
     "user": {
@@ -343,4 +312,4 @@ Authorized under the chat invocation protocol so existing workspace API keys can
 
 **Supported scope:** implemented
 
-**Supported scope:** Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes.
+**Supported scope:** Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes. Direct routes forward provider extensions. Translated routes reject unknown fields before dispatch.

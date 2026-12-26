@@ -7,6 +7,16 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+// Through 0.4.13 an owner always required a supplied password. A request
+// for a setup link must never replay a receipt from that earlier format.
+fn legacy_onboarding_request(mut payload: serde_json::Value) -> Option<serde_json::Value> {
+    let owner = payload.get_mut("owner")?.as_object_mut()?;
+    if owner.remove("setup_link")?.as_bool()? {
+        return None;
+    }
+    Some(payload)
+}
+
 pub struct CustomerOwnerOnboarding<'a> {
     pub name: &'a str,
     pub email: &'a str,
@@ -177,9 +187,12 @@ impl Store {
             "owner": validated_owner.as_ref().map(|(n, e, _, setup)| serde_json::json!({"name": n, "email": e, "setup_link": setup})),
             "trial_credit_nanos": trial_credit_nanos,
         });
-        let request_sha256 =
-            Sha256::digest(serde_json::to_vec(&payload).map_err(|_| StoreError::Conflict)?)
-                .to_vec();
+        let request_digest = |body: &serde_json::Value| {
+            serde_json::to_vec(body)
+                .map(|bytes| Sha256::digest(bytes).to_vec())
+                .map_err(|_| StoreError::Conflict)
+        };
+        let request_sha256 = request_digest(&payload)?;
 
         let mut tx = self.begin_bounded_recording().await?;
         if let Some(key) = key_sha256 {
@@ -197,7 +210,11 @@ impl Store {
             .await?;
             if let Some((saved_hash, organization_id)) = saved {
                 if saved_hash != request_sha256 {
-                    return Err(StoreError::Conflict);
+                    let previous =
+                        legacy_onboarding_request(payload).ok_or(StoreError::Conflict)?;
+                    if saved_hash != request_digest(&previous)? {
+                        return Err(StoreError::Conflict);
+                    }
                 }
                 let org_row: Option<(String, String, String)> = sqlx::query_as(
                     "SELECT slug, name, account_kind FROM organizations WHERE id = $1",
@@ -761,5 +778,29 @@ impl Store {
             "in_flight_reservations": in_flight_reservations,
             "unsettled_attempts": unsettled_attempts,
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::legacy_onboarding_request;
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_password_requests_have_a_pre_setup_link_equivalent() {
+        let mut request = json!({
+            "owner": {"name": "Owner", "email": "owner@example.org", "setup_link": false},
+            "trial_credit_nanos": 10
+        });
+        assert_eq!(
+            legacy_onboarding_request(request.clone()),
+            Some(json!({
+                "owner": {"name": "Owner", "email": "owner@example.org"},
+                "trial_credit_nanos": 10
+            }))
+        );
+        request["owner"]["setup_link"] = json!(true);
+        assert!(legacy_onboarding_request(request).is_none());
+        assert!(legacy_onboarding_request(json!({"owner": null})).is_none());
     }
 }

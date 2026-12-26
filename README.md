@@ -50,10 +50,10 @@ Release acceptance is maintained in the [release checklist](docs/release-checkli
 
 ### 1. Self-Hosted Installation (Docker Compose)
 
-The installer generates `.env` secrets (`NIU_ADMIN_TOKENS`, `NIU_VENDOR_ENCRYPTION_KEY`, and PostgreSQL credentials), pulls the checksum-verified versioned image (`ghcr.io/niu-io/niu:v0.4.14`), starts PostgreSQL and the gateway, and verifies `/readyz`:
+The installer generates `.env` secrets (`NIU_ADMIN_TOKENS`, `NIU_VENDOR_ENCRYPTION_KEY`, and PostgreSQL credentials), pulls the checksum-verified versioned image (`ghcr.io/niu-io/niu:v0.4.15`), starts PostgreSQL and the gateway, and verifies `/readyz`:
 
 ```sh
-./scripts/install.sh install --version v0.4.14 --dir /opt/niu
+./scripts/install.sh install --version v0.4.15 --dir /opt/niu
 ```
 
 For the 0.3 source line, deployment policy is selected with `NIU_OPERATING_MODE`: omitted or `internal` starts Internal use; only explicit `resale` enables commercial operation. There is no dashboard switch. New Internal use installations start with an empty model list: sign in as installation administrator, choose a preset Provider and enter its key to import models. No customer pricing, currency setup or simulated recharge is required. End-user BYOK is a separate future capability. Hosted Niu Cloud explicitly uses `resale`.
@@ -106,15 +106,15 @@ curl http://localhost:2555/v1/chat/completions \
 
 ### 3. Upgrade & Rollback
 
-[`scripts/install.sh`](scripts/install.sh) performs a PostgreSQL `pg_dump` backup, runs `niu-gateway --check-encryption` against the target image before restarting, verifies `/readyz`, and automatically rolls back the image if a check fails. The pre-upgrade dump lets rollback restore the matching database when the previous image cannot start against the upgraded schema; pass `--keep-data` to skip that restore when the schema is known compatible:
+[`scripts/install.sh`](scripts/install.sh) backs up PostgreSQL and checks the target image on a restored copy before switching. Automatic and manual rollback both require the previous image to pass a read-only schema check. Neither restores an old dump over the live database. If the check fails, keep the database and select a compatible image with `rollback --version`. The legacy `--keep-data` flag is accepted.
 
 ```sh
 # Upgrade an existing installation to a pinned release
-./scripts/install.sh upgrade --version v0.4.14 --dir /opt/niu
+./scripts/install.sh upgrade --version v0.4.15 --dir /opt/niu
 
 # Roll back to the previous image version or inspect deployment health
 ./scripts/install.sh rollback --dir /opt/niu
-./scripts/install.sh rollback --keep-data --dir /opt/niu
+./scripts/install.sh rollback --version v0.4.15 --dir /opt/niu
 ./scripts/install.sh status --dir /opt/niu
 ```
 

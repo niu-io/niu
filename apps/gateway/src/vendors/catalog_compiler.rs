@@ -109,6 +109,7 @@ pub(super) fn compile_catalog(
     inputs: &niu_storage::VendorCatalogInputs,
     organization_id: Option<uuid::Uuid>,
     allow_internal_scope: bool,
+    projection: &mut PoolProjection<'_>,
 ) -> Result<BTreeMap<String, ModelConfig>, ApiError> {
     let mut models = static_models.clone();
     let mut routes = BTreeMap::new();
@@ -163,6 +164,10 @@ pub(super) fn compile_catalog(
         }
         models.remove(&pool.alias);
         if !pool.enabled
+            || (projection.prices.is_some()
+                && pool
+                    .project_id
+                    .is_some_and(|id| Some(id) != projection.project_id))
             || pool
                 .organization_id
                 .is_some_and(|owner| Some(owner) != organization_id)
@@ -178,6 +183,8 @@ pub(super) fn compile_catalog(
             .filter_map(|candidate| {
                 let route = *routes.get(candidate.alias.as_str())?;
                 (candidate.enabled
+                    && projection.can_advertise(route)
+                    && candidate_priced(pool, &candidate.alias, projection.prices)
                     && route.model.enabled
                     && (!pool.provider_managed || route.model.public_catalog)
                     && route_has_healthy_vendor(
@@ -201,8 +208,7 @@ pub(super) fn compile_catalog(
             .collect();
         // A directory read must not perform request load balancing. Choose
         // the highest-priority candidate, then the smallest alias so neither
-        // randomness nor candidate insertion order changes its metadata, while
-        // unioning verified native protocol flags across all eligible pool routes.
+        // randomness nor candidate insertion order changes its metadata. Capabilities come from this same route.
         let representative = eligible.iter().copied().max_by(|(a, _), (b, _)| {
             a.priority
                 .cmp(&b.priority)
@@ -210,13 +216,7 @@ pub(super) fn compile_catalog(
         });
         if let Some((_, route)) = representative {
             let mut model = compile_model(&route.vendor, &route.model)?;
-            for (_, candidate_route) in &eligible {
-                if let Ok(candidate_model) =
-                    compile_model(&candidate_route.vendor, &candidate_route.model)
-                {
-                    union_pool_protocol_capabilities(&mut model, &candidate_model);
-                }
-            }
+            projection.record(pool, &eligible);
             model.public_catalog = pool.organization_id.is_none() && pool.public_catalog;
             if pool.organization_id.is_some() {
                 model.pricing = None;
@@ -240,6 +240,7 @@ pub(super) fn compile_published_catalog(
     unhealthy_models: &BTreeMap<(uuid::Uuid, String), niu_storage::ModelHealthExclusion>,
     organization_id: Option<uuid::Uuid>,
     allow_internal_scope: bool,
+    projection: &mut PoolProjection<'_>,
 ) -> Result<BTreeMap<String, ModelConfig>, ApiError> {
     let mut models = registry.static_models.clone();
     for (alias, compiled) in &registry.routes {
@@ -282,6 +283,10 @@ pub(super) fn compile_published_catalog(
         }
         models.remove(&pool.alias);
         if !pool.enabled
+            || (projection.prices.is_some()
+                && pool
+                    .project_id
+                    .is_some_and(|id| Some(id) != projection.project_id))
             || pool
                 .organization_id
                 .is_some_and(|owner| Some(owner) != organization_id)
@@ -298,6 +303,8 @@ pub(super) fn compile_published_catalog(
                     let compiled = registry.routes.get(candidate.alias.as_str())?;
                     let route = &compiled.metadata;
                     (candidate.enabled
+                        && projection.can_advertise(route)
+                        && candidate_priced(pool, &candidate.alias, projection.prices)
                         && route.model.enabled
                         && (!pool.provider_managed || route.model.public_catalog)
                         && route_has_healthy_vendor(
@@ -330,9 +337,7 @@ pub(super) fn compile_published_catalog(
         });
         if let Some((_, compiled)) = representative {
             let mut model = compiled.model.clone();
-            for (_, candidate_compiled) in &eligible {
-                union_pool_protocol_capabilities(&mut model, &candidate_compiled.model);
-            }
+            projection.record(pool, &eligible);
             model.public_catalog = pool.organization_id.is_none() && pool.public_catalog;
             if pool.organization_id.is_some() {
                 model.pricing = None;
@@ -349,13 +354,44 @@ pub(super) fn compile_published_catalog(
     Ok(models)
 }
 
-fn union_pool_protocol_capabilities(target: &mut ModelConfig, candidate: &ModelConfig) {
-    target.supports_tool_calls |= candidate.supports_tool_calls;
-    target.supports_streaming_tool_calls |= candidate.supports_streaming_tool_calls;
-    target.supports_structured_output |= candidate.supports_structured_output;
-    target.supports_responses |= candidate.supports_responses;
-    target.supports_messages |= candidate.supports_messages;
-    target.supports_messages_streaming |= candidate.supports_messages_streaming;
-    target.supports_messages_tools |= candidate.supports_messages_tools;
-    target.supports_messages_streaming_tools |= candidate.supports_messages_streaming_tools;
+/// Only routes in this projection may contribute to the price and capability
+/// advertised for a pool. Never expose the underlying customer/provider aliases.
+#[derive(Default)]
+pub(super) struct PoolProjection<'a> {
+    pub prices: Option<&'a BTreeMap<String, serde_json::Value>>,
+    pub verified: BTreeMap<String, i64>,
+    pub project_id: Option<uuid::Uuid>,
+    pub pools: BTreeMap<String, niu_storage::ModelRoutePool>,
+}
+
+pub(super) fn candidate_priced(
+    pool: &niu_storage::ModelRoutePool,
+    alias: &str,
+    prices: Option<&BTreeMap<String, serde_json::Value>>,
+) -> bool {
+    pool.organization_id.is_some()
+        || pool.billing_mode != niu_storage::RoutePoolBillingMode::CandidateTariff
+        || prices.is_none_or(|p| p.contains_key(alias))
+}
+
+impl PoolProjection<'_> {
+    pub(super) fn can_advertise(&self, route: &niu_storage::VendorCatalogRoute) -> bool {
+        self.prices.is_none()
+            || self.verified.get(&route.model.alias) == Some(&route.model.revision)
+    }
+
+    fn record<T>(
+        &mut self,
+        pool: &niu_storage::ModelRoutePool,
+        eligible: &[(&niu_storage::RoutePoolCandidate, T)],
+    ) {
+        let mut record = pool.clone();
+        record.candidates = eligible.iter().map(|(c, _)| (*c).clone()).collect();
+        record.candidates.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| a.alias.cmp(&b.alias))
+        });
+        self.pools.insert(pool.alias.clone(), record);
+    }
 }
