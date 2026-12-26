@@ -35,7 +35,9 @@ ARG NIU_CORE_GIT_COMMIT
 ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
 COPY apps/gateway apps/gateway
-COPY sdks/mcp/src/toolsets.json sdks/mcp/src/toolsets.json
+# The gateway embeds the tool manifest from this source tree. Older releases
+# have the MCP sources but predate the manifest.
+COPY sdks/mcp/src sdks/mcp/src
 # Cargo resolves all workspace manifests. The historical upgrade build also
 # uses this recipe with releases that predate the CLI workspace member.
 RUN --mount=type=bind,source=apps,target=/source-apps,readonly \
