@@ -80,7 +80,7 @@ verified.
 
 ## Qualification and promotion
 
-Complete the current candidate's [release acceptance gate](docs/release-checklist.md).
+Complete the current candidate's [release acceptance gate](docs/release-checklist.md) with deployment readback and private evidence from Decken, Supen, unmodified Claude Code and unmodified Codex CLI.
 Historical GREEN evidence and local fixtures do not qualify a new hosted
 candidate. Verify relevant installation artifacts, authorization, configuration
 readback, model-pool revision conflicts, execution evidence, localization and

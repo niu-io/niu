@@ -67,7 +67,7 @@ Promotion of `release/<minor>` into `main` requires all of the following:
   green.
 - Recorded staging acceptance evidence bound to that commit, including hosted
   journeys where the release checklist requires them. Run
-  `python3 scripts/release-checklist.py --parent <current-gate-id> --check`
+  `python3 scripts/release-checklist.py --parent <current-gate-id> --evidence-dir "$EVIDENCE_DIR" --image-digest "$IMAGE_DIGEST" --check`
   against the explicitly agreed current gate and require `ELIGIBLE` (exit 0).
   The script validates records, not the journeys themselves. `BLOCKED` (exit 1)
   reports recorded blockers; `ASSESSMENT_INCOMPLETE` (exit 2) means missing scope

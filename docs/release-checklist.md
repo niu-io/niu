@@ -2,6 +2,38 @@
 
 This is the permanent release acceptance entry point for Niu. Keep this path stable across releases. Execution state and ownership live in Beads. This document describes the procedure and preserves historical evidence; generated snapshots are separate outputs, not a second backlog.
 
+## Minimum staging evidence for every promotion
+
+Check out the exact release commit. Set `IMAGE_DIGEST` to the build's OCI
+`sha256:<64 lowercase hex digits>` and `EVIDENCE_DIR` to a private directory
+outside the repository. The selected parent must pin `candidate.core` to the
+full commit and include a `release_gate.deployment` artifact descriptor.
+Each descriptor has a relative `artifact` path and the file's lowercase
+`sha256` hex digest. Keep raw inputs, credentials and customer data out of
+public records. Store only public-safe opaque references and digests.
+
+* The deployment descriptor points to the staging readback JSON. Include
+  `environment` set to `staging`, `deployment_id`, `core`, `image_digest`,
+  `deployed_at`, `observed_at` and `valid_until`. Capture the readback after
+  the runs. Use timezone-aware ISO 8601 timestamps and the deployment's
+  acceptance window.
+* Required cases must collectively include hosted evidence for `decken`,
+  `supen`, `claude-code` and `codex-cli`. In a case's existing `hosted-e2e`
+  evidence entry add `client` and `sha256`. Its `artifact` points to the run
+  receipt. Use the same `at` timestamp in both records.
+* Each receipt records `client`, `version`, the full `candidate` object,
+  `deployment_id`, `image_digest`, `at`, a distinct `attempt_id`, and
+  `live` and `verified` set to true. Claude Code and Codex CLI also require
+  `unmodified` set to true. Attach `request`, `result`, `usage` and `ledger`
+  descriptors for independently inspected per-attempt evidence. Use JSON
+  readbacks with the matching top-level `attempt_id` for usage and ledger.
+  Preserve the original request and result bytes even when two clients
+  produce identical output.
+* The tool checks file hashes, identity and time bounds. The release owner
+  independently verifies the origin of deployment evidence, actual client
+  behavior, final outputs and ledger reconciliation before recording approval.
+  An absent private bundle leaves promotion unverified.
+
 ## Execution procedure
 
 1. Select an explicitly agreed current acceptance scope in Beads. Do not reuse a retired scope or infer requirements from an old checklist. Identify the live immutable core, website and composition revisions. Record them on the release-gate parent before executing acceptance. A changed candidate invalidates prior GREEN evidence.
@@ -12,7 +44,7 @@ This is the permanent release acceptance entry point for Niu. Keep this path sta
 6. Validate the recorded evidence using an explicit current gate. This script reads Beads records; it does not run product journeys, fetch GitHub state or prove that the product works. It prints JSON and only writes a snapshot when `--output` is supplied. It never overwrites this permanent document by default.
 
 ```sh
-python3 scripts/release-checklist.py --parent <current-gate-id> --output /tmp/niu-release-assessment.md --check
+python3 scripts/release-checklist.py --parent <current-gate-id> --evidence-dir "$EVIDENCE_DIR" --image-digest "$IMAGE_DIGEST" --output /tmp/niu-release-assessment.md --check
 ```
 
 With `--check`, the result distinguishes three states:
