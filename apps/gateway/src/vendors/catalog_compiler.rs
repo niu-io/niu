@@ -183,6 +183,7 @@ pub(super) fn compile_catalog(
             .filter_map(|candidate| {
                 let route = *routes.get(candidate.alias.as_str())?;
                 (candidate.enabled
+                    && projection.can_advertise(route)
                     && candidate_priced(pool, &candidate.alias, projection.prices)
                     && route.model.enabled
                     && (!pool.provider_managed || route.model.public_catalog)
@@ -302,6 +303,7 @@ pub(super) fn compile_published_catalog(
                     let compiled = registry.routes.get(candidate.alias.as_str())?;
                     let route = &compiled.metadata;
                     (candidate.enabled
+                        && projection.can_advertise(route)
                         && candidate_priced(pool, &candidate.alias, projection.prices)
                         && route.model.enabled
                         && (!pool.provider_managed || route.model.public_catalog)
@@ -357,6 +359,7 @@ pub(super) fn compile_published_catalog(
 #[derive(Default)]
 pub(super) struct PoolProjection<'a> {
     pub prices: Option<&'a BTreeMap<String, serde_json::Value>>,
+    pub verified: BTreeMap<String, i64>,
     pub project_id: Option<uuid::Uuid>,
     pub pools: BTreeMap<String, niu_storage::ModelRoutePool>,
 }
@@ -372,6 +375,11 @@ pub(super) fn candidate_priced(
 }
 
 impl PoolProjection<'_> {
+    pub(super) fn can_advertise(&self, route: &niu_storage::VendorCatalogRoute) -> bool {
+        self.prices.is_none()
+            || self.verified.get(&route.model.alias) == Some(&route.model.revision)
+    }
+
     fn record<T>(
         &mut self,
         pool: &niu_storage::ModelRoutePool,

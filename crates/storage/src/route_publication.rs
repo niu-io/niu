@@ -518,6 +518,24 @@ impl Store {
         })
     }
 
+    /// A batch read for discovery and selection. Never use a catalog listing
+    /// or the presence of a configured API key as delivery evidence.
+    pub async fn verified_managed_models(
+        &self,
+        aliases: &[&str],
+        excluded: &[uuid::Uuid],
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        if aliases.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows: Vec<(String, i64)> = sqlx::query_as(include_str!("managed_route_evidence.sql"))
+            .bind(aliases)
+            .bind(excluded)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// Probe only the latest meaningful dispatch for each static alias and revision.
     /// Caller validation failures and throttling do not revoke a previous success.
     pub async fn static_route_evidence(

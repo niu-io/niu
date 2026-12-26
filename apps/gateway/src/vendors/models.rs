@@ -549,11 +549,16 @@ async fn resolve_pool(
         }
         eligible.push((candidate, route));
     }
-    let chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty() {
+    let mut chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty()
+    {
         reasoning_passthrough_fallback
     } else {
         eligible
     };
+    prefer_verified(state, &mut chosen_candidates, excluded_vendors, |r| {
+        r.model.revision
+    })
+    .await?;
     let route = match select_candidate(chosen_candidates) {
         Some(route) => route,
         None => {
@@ -636,6 +641,32 @@ async fn resolve_pool(
         personal_route: personal.then_some(route),
         pooled_key_count: 1,
     })
+}
+
+/// Use proven candidates when present. Newly configured routes must remain
+/// reachable for an explicit first smoke call before discovery advertises them.
+async fn prefer_verified<T>(
+    state: &AppState,
+    candidates: &mut Vec<(&niu_storage::RoutePoolCandidate, T)>,
+    excluded: &[uuid::Uuid],
+    revision: impl Fn(&T) -> i64,
+) -> Result<(), ApiError> {
+    if candidates.len() < 2 {
+        return Ok(());
+    }
+    let aliases: Vec<_> = candidates.iter().map(|(c, _)| c.alias.as_str()).collect();
+    let verified = state
+        .store
+        .verified_managed_models(&aliases, excluded)
+        .await
+        .map_err(ApiError::from_store)?;
+    let proven = |(c, r): &(&niu_storage::RoutePoolCandidate, T)| {
+        verified.get(&c.alias) == Some(&revision(r))
+    };
+    if candidates.iter().any(proven) {
+        candidates.retain(proven);
+    }
+    Ok(())
 }
 
 /// Weighted selection among the highest-priority eligible inference routes.
@@ -1023,6 +1054,19 @@ pub(crate) async fn generation_catalog_with_pools(
             .route_registry_live_eligibility()
             .await
             .map_err(ApiError::from_store)?;
+        if prices.is_some() {
+            let aliases: Vec<_> = published
+                .registry
+                .routes
+                .keys()
+                .map(String::as_str)
+                .collect();
+            projection.verified = state
+                .store
+                .verified_managed_models(&aliases, &[])
+                .await
+                .map_err(ApiError::from_store)?;
+        }
         let mut models = super::catalog_compiler::compile_published_catalog(
             &published.registry,
             &eligibility.unavailable,
@@ -1066,9 +1110,14 @@ pub(crate) async fn generation_catalog_with_pools(
                 .map(|excl| (alias.clone(), excl))
             })
             .collect();
-        let pools = projection.pools;
         let mut issues = static_route_issues(state, &published.registry.static_models).await?;
-        issues.retain(|name, _| !routes.contains_key(name) && !pools.contains_key(name));
+        issues.retain(|name, _| !routes.contains_key(name) && !projection.pools.contains_key(name));
+        for (alias, route) in &routes {
+            if !projection.can_advertise(route) {
+                issues.insert(alias.clone(), "live_verification_required");
+            }
+        }
+        let pools = projection.pools;
         super::image_evidence::project(
             state,
             &mut models,
@@ -1097,6 +1146,18 @@ pub(crate) async fn generation_catalog_with_pools(
         });
     }
     let (static_models, inputs) = super::publication::catalog_inputs(state).await?;
+    if prices.is_some() {
+        let aliases: Vec<_> = inputs
+            .routes
+            .iter()
+            .map(|route| route.model.alias.as_str())
+            .collect();
+        projection.verified = state
+            .store
+            .verified_managed_models(&aliases, &[])
+            .await
+            .map_err(ApiError::from_store)?;
+    }
     let mut models = super::catalog_compiler::compile_catalog(
         &static_models,
         &inputs,
@@ -1104,11 +1165,14 @@ pub(crate) async fn generation_catalog_with_pools(
         allow_internal,
         &mut projection,
     )?;
-    let pools = projection.pools;
     let mut issues = static_route_issues(state, &static_models).await?;
     for route in &inputs.routes {
         issues.remove(&route.model.alias);
+        if !projection.can_advertise(route) {
+            issues.insert(route.model.alias.clone(), "live_verification_required");
+        }
     }
+    let pools = projection.pools;
     for name in pools.keys() {
         issues.remove(name);
     }
@@ -1465,12 +1529,16 @@ async fn resolve_published(
                 reasoning_passthrough_fallback.push((candidate, route));
             }
         }
-        let chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty()
-        {
-            reasoning_passthrough_fallback
-        } else {
-            eligible
-        };
+        let mut chosen_candidates =
+            if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty() {
+                reasoning_passthrough_fallback
+            } else {
+                eligible
+            };
+        prefer_verified(state, &mut chosen_candidates, excluded_vendors, |r| {
+            r.metadata.model.revision
+        })
+        .await?;
         let chosen = match select_candidate(chosen_candidates) {
             Some(chosen) => chosen,
             None => {
