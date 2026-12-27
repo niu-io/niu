@@ -82,8 +82,13 @@ export function matchesCapabilities(model: Model, selected: CapabilitySelection)
   });
 }
 
-export function modelCapabilityTags(model: Model): string[] {
-  return capabilityGroups.flatMap(group => group.options
-    .filter(([value]) => capabilityValues(model, group.id).includes(value))
-    .map(([, label]) => group.id === 'features' ? label : `${label} ${group.id}`));
+// A group heading already identifies the direction. Standalone tags include it.
+export function modelCapabilityTags(model: Model, group?: CapabilityGroup): string[] {
+  return capabilityGroups.flatMap(({ id, options }) => {
+    if (group && group !== id) return [];
+    const values = capabilityValues(model, id);
+    return options
+      .filter(([value]) => values.includes(value))
+      .map(([, label]) => group || id === 'features' ? label : `${label} ${id}`);
+  });
 }

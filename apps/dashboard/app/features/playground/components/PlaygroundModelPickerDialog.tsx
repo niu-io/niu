@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ProviderLogo from '@/components/ProviderLogo';
-import { disambiguatedCatalogTitle, modelIdentity } from '@/lib/providers';
+import { catalogTitle, catalogTitleIncludesId, catalogTitles, modelIdentity } from '@/lib/providers';
 import type { Model } from '@/shell/dashboard-context';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 
@@ -66,16 +66,16 @@ export default function PlaygroundModelPickerDialog({
 
   const activeCategory = modelCategories.find(item => item.id === category) ?? modelCategories[0];
 
+  const titles = useMemo(() => catalogTitles(catalogModels ?? []), [catalogModels]);
   const matchedModels = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     const source = normalized ? usableModels : activeCategory?.models ?? usableModels;
     if (!normalized) return source;
     return source.filter(model => {
       if (model.toLowerCase().includes(normalized)) return true;
-      const modelObj = catalogModels?.find(item => item.id === model) ?? { id: model };
-      return disambiguatedCatalogTitle(modelObj, catalogModels ?? []).toLowerCase().includes(normalized);
+      return (titles.get(model) ?? catalogTitle(model)).toLowerCase().includes(normalized);
     });
-  }, [usableModels, query, activeCategory, catalogModels]);
+  }, [usableModels, query, activeCategory, titles]);
 
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -155,7 +155,7 @@ export default function PlaygroundModelPickerDialog({
               <div className="playground-model-selected-strip">
                 {selectedModels.map(model => {
                   const modelObj = catalogModels?.find(item => item.id === model) ?? { id: model };
-                  const chipLabel = disambiguatedCatalogTitle(modelObj, catalogModels ?? []);
+                  const chipLabel = titles.get(model) ?? catalogTitle(model);
                   return (
                     <span key={model} className="playground-model-selected-chip">
                       <ProviderLogo provider={modelIdentity(modelObj)} size="small" />
@@ -181,7 +181,7 @@ export default function PlaygroundModelPickerDialog({
             {matchedModels.map(model => {
               const selected = selectedModels.includes(model);
               const modelObj = catalogModels?.find(item => item.id === model) ?? { id: model };
-              const displayTitle = disambiguatedCatalogTitle(modelObj, catalogModels ?? []);
+              const displayTitle = titles.get(model) ?? catalogTitle(model);
               const rate = rateForModel(model);
               const unverified = unverifiedModels.includes(model);
               return (
@@ -198,7 +198,7 @@ export default function PlaygroundModelPickerDialog({
                   <span className="playground-model-option-body">
                     <span className="playground-model-option-title">
                       {displayTitle}
-                      {displayTitle !== model && <span className="sr-only"> {model}</span>}
+                      {!catalogTitleIncludesId(displayTitle, model) && <span className="sr-only"> {model}</span>}
                     </span>
                     {(rate || unverified) && (
                       <span className="playground-model-option-meta">

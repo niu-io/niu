@@ -196,8 +196,8 @@ describe('PublicModelsRoute & conditional Models links', () => {
       '/login?returnTo=%2Fmodels',
     );
 
-    expect(screen.getByText('$1.5/M input tokens')).toBeTruthy();
-    expect(screen.getByText('$6.00/M output tokens')).toBeTruthy();
+    expect(screen.getByText('/M input tokens').textContent).toBe('$1.5/M input tokens');
+    expect(screen.getByText('/M output tokens').textContent).toBe('$6.00/M output tokens');
     expect(screen.getByText('256K context')).toBeTruthy();
     expect(screen.getByText('32K max output')).toBeTruthy();
     expect(screen.getByText('No Niu charge')).toBeTruthy();
