@@ -178,6 +178,19 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(skeletons).toContain('minmax(min(100%,352px),1fr)');
   });
 
+  it('keeps the developer mark, wrapping title and exact model ID together on catalog cards', () => {
+    const table = readFileSync(join(appDir, 'features/models/components/ModelTable.tsx'), 'utf8');
+    const css = readFileSync(join(appDir, 'features/models/models.css'), 'utf8');
+    const header = table.slice(table.indexOf('className="models-card-header"'), table.indexOf('className="models-card-modalities"'));
+    expect(header).toContain('<ProviderLogo provider={modelIdentity(model)}');
+    expect(header).toContain('<h2>');
+    expect(header).toContain('className="models-card-version"');
+    expect(header).toContain('<code className="models-card-id">{model.id}</code>');
+    expect(table.match(/className="models-card-id"/g)).toHaveLength(1);
+    expect(css).toMatch(/\.models-card-identity\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).not.toMatch(/\.models-card-(?:identity|title|id)\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
   it('uses distinct brand-tinted fallback surface tokens on AvatarFallback instead of bg-muted', () => {
     const { container } = render(
       <Avatar>
@@ -584,7 +597,7 @@ describe('Shared UI primitives layout safeguards', () => {
 
     expect(modelsCss).toContain(':is(.page-content, .public-models-main):has(.models-empty)');
     expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"]:has(.models-empty),');
-    expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"] > .models-empty,');
+    expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"] > .models-empty');
     expect(modelsCss).toContain('.public-models-topbar { position: sticky;');
     expect(modelsCss).toContain('background: transparent; border-bottom: 1px solid transparent;');
     expect(modelsCss).toContain('.public-models-topbar[data-scrolled="true"]');

@@ -50,7 +50,8 @@ import {
   money,
 } from '@/lib/money';
 import {
-  disambiguatedCatalogTitle,
+  catalogTitleIncludesId,
+  catalogTitles,
   modelIdentity,
   modelProviderName,
 } from '@/lib/providers';
@@ -323,13 +324,14 @@ export default function PublicPricingRoute() {
     return t('Platform currency', '平台计费币种');
   }, [billingMode, publishedCurrency, publishedUnitName, t]);
 
+  const titles = useMemo(() => catalogTitles(models ?? []), [models]);
   const filteredModels = useMemo(() => {
     const source = models ?? [];
     const needle = query.trim().toLowerCase();
     const matched = source.filter(model => {
       if (!matchesCategory(model, category)) return false;
       if (!needle) return true;
-      const title = disambiguatedCatalogTitle(model, source).toLowerCase();
+      const title = (titles.get(model.id) ?? model.id).toLowerCase();
       const provider = (modelProviderName(model) ?? '').toLowerCase();
       return (
         model.id.toLowerCase().includes(needle) ||
@@ -360,7 +362,7 @@ export default function PublicPricingRoute() {
       });
     }
     return sorted;
-  }, [models, query, category, sort, billingMode]);
+  }, [models, query, category, sort, billingMode, titles]);
 
   const themeLabel =
     theme === 'light'
@@ -707,7 +709,7 @@ export default function PublicPricingRoute() {
                 </TableHeader>
                 <TableBody>
                   {filteredModels.map(model => {
-                    const displayTitle = disambiguatedCatalogTitle(model, models ?? []);
+                    const displayTitle = titles.get(model.id) ?? model.id;
                     const price = activePricing(model, billingMode);
                     const freeLabel = t('Free', '免费');
                     const inputRate = price
@@ -761,9 +763,11 @@ export default function PublicPricingRoute() {
                                   </Badge>
                                 )}
                               </div>
-                              <span className="public-pricing-model-id" title={model.id}>
-                                {model.id}
-                              </span>
+                              {!catalogTitleIncludesId(displayTitle, model.id) && (
+                                <span className="public-pricing-model-id" title={model.id}>
+                                  {model.id}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </TableCell>

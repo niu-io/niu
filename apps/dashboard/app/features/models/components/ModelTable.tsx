@@ -16,10 +16,11 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SidebarProvider, Sidebar, SidebarHeader, SidebarContent, SidebarGroup, SidebarGroupContent, useSidebar } from '@/components/ui/sidebar';
 import ProviderLogo from '@/components/ProviderLogo';
-import { modelIdentity, modelProviderName, catalogTitle, disambiguatedCatalogTitle } from '@/lib/providers';
+import { catalogSnapshot, catalogTitleIncludesId, catalogTitles, modelIdentity, modelProviderName } from '@/lib/providers';
 import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -252,6 +253,12 @@ function isFreeTariff(price?: CustomerPricing | CustomerUnitPricing | null) {
     : price.request_fee_nanos === '0' && price.minimum_charge_nanos === '0';
 }
 
+function formatTokenRate(price: CustomerPricing | CustomerUnitPricing, rate: string) {
+  return 'unit_name' in price
+    ? formatExactUnitAtoms(rate, price.unit_name, price.display_precision)
+    : money(rate, price.currency);
+}
+
 function ContextTariff({ price }: { price: CustomerPricing | CustomerUnitPricing }) {
   const { t } = useUILocale();
   const bands = [{ ...price, minimum_input_tokens: '0' }, ...(price.context_tiers ?? [])];
@@ -262,8 +269,7 @@ function ContextTariff({ price }: { price: CustomerPricing | CustomerUnitPricing
       <dl className="mt-1 flex flex-wrap gap-x-6 gap-y-1 text-sm">{categories.map(([key, label]) => {
         const value = band[key];
         if (value == null) return null;
-        const amount = 'unit_name' in price
-          ? formatExactUnitAtoms(value, price.unit_name, price.display_precision) : money(value, price.currency);
+        const amount = formatTokenRate(price, value);
         return <div key={key}><dt className="text-muted-foreground">{t(label)}</dt><dd>{amount}</dd></div>;
       })}</dl>
     </div>)}
@@ -369,6 +375,13 @@ function catalogTier(model: Model): number {
     model.customer_unit_pricing != null ||
     model.catalog != null;
   return documented ? 0 : 1;
+}
+
+function repeatsModelName(text: string, title: string, model: Model) {
+  const normalize = (value: string) => value.trim().replace(/[.。]$/, '').replace(/[-_\s]+/g, ' ').toLowerCase();
+  const description = normalize(text);
+  const names = [title, model.catalog?.name, model.id, model.id.split('/').at(-1)];
+  return names.some(name => name && normalize(name) === description);
 }
 
 function ModelTableContent({ models, header, publicMode = false }: { models: Model[]; header?: ReactNode; publicMode?: boolean }) {
@@ -506,14 +519,18 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     return () => {modelIdCopyRevision.current += 1;if (modelIdCopyTimer.current) clearTimeout(modelIdCopyTimer.current);};
   }, [selectedId]);
 
+  const titles = useMemo(() => catalogTitles(models), [models]);
   const filtered = useMemo(() => {
+    const title = (model: Model) => titles.get(model.id) ?? model.id;
+    const compareTitles = (a: Model, b: Model) =>
+      title(a).localeCompare(title(b), 'en', { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id);
     const value = query.trim().toLowerCase();
     const matches = popularModels.filter(
       model =>
         matchesCapabilities(model, capabilities) &&
         (!providersSelected.length || providersSelected.includes(modelProviderName(model) ?? '')) &&
         (!value ||
-          `${model.id} ${model.catalog?.name ?? ''} ${model.catalog?.description ?? ''} ${modelProviderName(model) ?? ''} ${model.upstream_model ?? ''}`
+          `${model.id} ${title(model)} ${model.catalog?.name ?? ''} ${model.catalog?.description ?? ''} ${modelProviderName(model) ?? ''} ${model.upstream_model ?? ''}`
             .toLowerCase()
             .includes(value)),
     );
@@ -521,23 +538,24 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
       if (!value) return 0;
       const id = model.id.toLowerCase();
       const upstream = (model.upstream_model ?? '').toLowerCase();
-      const name = (model.catalog?.name ?? '').toLowerCase();
+      const name = title(model).toLowerCase();
       if (id === value || upstream === value || name === value) return 0;
       if (id.startsWith(value) || upstream.startsWith(value) || name.startsWith(value)) return 1;
       if (id.includes(value) || upstream.includes(value) || name.includes(value)) return 2;
       return 3;
     };
     if (sort === 'name') {
-      return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || (a.catalog?.name || a.id).localeCompare(b.catalog?.name || b.id, 'en', {numeric:true,sensitivity:'base'}) || a.id.localeCompare(b.id));
+      return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || compareTitles(a, b));
     }
     if (sort === 'context') {
-      return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || (b.catalog?.context_length ?? -1) - (a.catalog?.context_length ?? -1) || (a.catalog?.name || a.id).localeCompare(b.catalog?.name || b.id, 'en', {numeric:true,sensitivity:'base'}));
+      return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || (b.catalog?.context_length ?? -1) - (a.catalog?.context_length ?? -1) || compareTitles(a, b));
     }
     return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || catalogTier(a) - catalogTier(b));
-  }, [popularModels, query, providersSelected, capabilities, sort]);
+  }, [popularModels, query, providersSelected, capabilities, sort, titles]);
   const visible = filtered.slice(0, limit);
   const DetailHeading = publicMode ? 'h1' : 'h2';
   const selected = models.find(model => model.id === selectedId) ?? null;
+  const selectedTitle = selected ? titles.get(selected.id) ?? selected.id : '';
   const selectedPrice = selected && (showUnitPricing(selected) ? selected.customer_unit_pricing : selected.customer_pricing);
   const selectedMedia = selected && showUnitPricing(selected) ? selected.customer_unit_pricing?.media_tariffs : undefined;
   const tieredPrice = selectedPrice?.context_tiers?.length ? selectedPrice : null;
@@ -678,10 +696,11 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
         <div className="models-results-heading"><span aria-live="polite">{filtered.length.toLocaleString(readUILocale())} {filtered.length === 1 ? uiT("model") : uiT("models")}</span>{filtered.length > 0 && (providersSelected.length > 0 || hasCapabilities || query) && <Button variant="ghost" size="sm" onClick={clearAllFilters}>{uiT("Clear filters")}</Button>}</div>
         {filtered.length === 0 ? <Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Search aria-hidden="true"/></EmptyMedia><EmptyTitle>{uiT("No matching models")}</EmptyTitle><EmptyDescription>{uiT("Try another search or remove a filter.")}</EmptyDescription></EmptyHeader>{(providersSelected.length > 0 || hasCapabilities || query) && <EmptyContent><Button variant="outline" onClick={clearAllFilters}>{uiT("Clear filters")}</Button></EmptyContent>}</Empty> : <div className="models-cards">
           {visible.map(model => {
-            const cardTitle = disambiguatedCatalogTitle(model, models);
-            const rawDesc = model.catalog?.description;
+            const cardTitle = titles.get(model.id) ?? model.id;
+            const snapshot = catalogSnapshot(cardTitle);
+            const rawDesc = model.catalog?.description?.trim();
             const hasHanDesc = /\p{Script=Han}/u.test(rawDesc ?? '');
-            const showDesc = publicMode && Boolean(rawDesc && (isZh ? hasHanDesc : !hasHanDesc));
+            const showDesc = publicMode && rawDesc && (isZh ? hasHanDesc : !hasHanDesc) && !repeatsModelName(rawDesc, cardTitle, model);
             const price = showUnitPricing(model) ? model.customer_unit_pricing : model.customer_pricing;
             const media = showUnitPricing(model) ? model.customer_unit_pricing?.media_tariffs : undefined;
             const free = !media?.length && !isVideoModel(model) && isFreeTariff(price);
@@ -691,76 +710,89 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             const maxOutputText = model.catalog?.max_completion_tokens != null
               ? `${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(model.catalog.max_completion_tokens)} ${uiT("max output", "最大输出")}`
               : null;
-            const tags = modelCapabilityTags(model);
+            const modalities = (group: 'input' | 'output') =>
+              modelCapabilityTags(model, group).map(label => uiT(label)).join(isZh ? '、' : ', ');
+            const input = modalities('input');
+            const output = modalities('output');
+            const tags = modelCapabilityTags(model, 'features');
             const uncallable = isUncallable(model);
             const issues = readinessIssues(model);
             const missingProcurement = issues.includes('procurement_pricing_missing');
             const missingSelling = issues.includes('selling_price_missing');
             const detailHref = `${catalogPath}/${model.id.split('/').map(encodeURIComponent).join('/')}${catalogSearch}`;
-            return <article key={model.id} className="models-card" onClick={event => { if (shouldIgnoreRowNavigation(event)) return; void navigate(detailHref); }}>
-              <div className="models-card-header">
-                <ProviderLogo provider={modelIdentity(model)} size="default" />
-                <div className="models-card-identity">
-                  <div className="models-card-title-row">
-                    <Link className="models-card-title text-foreground" title={cardTitle} to={detailHref}>{cardTitle}</Link>
-
+            return <article key={model.id}>
+              <Card className="models-card gap-0 shadow-none" onClick={event => { if (shouldIgnoreRowNavigation(event)) return; void navigate(detailHref); }}>
+                <div className="models-card-header">
+                  <ProviderLogo provider={modelIdentity(model)} />
+                  <div className="models-card-identity">
+                    <h2>
+                      <Link className="models-card-title text-foreground" to={detailHref}>
+                        {snapshot ? <>{cardTitle.slice(0, -snapshot.length)}<span className="models-card-version">{snapshot}</span></> : cardTitle}
+                      </Link>
+                    </h2>
+                    {!catalogTitleIncludesId(cardTitle, model.id) && <code className="models-card-id">{model.id}</code>}
                   </div>
-                  {tags.length > 0 ? (
-                    <div className="models-card-tags" aria-label={uiT("Model capabilities")}>
-                      {tags.map(tag => <Badge key={tag} variant="secondary" className="models-card-tag font-normal">{uiT(tag)}</Badge>)}
-                    </div>
-                  ) : cardTitle !== model.id ? (
-                    <span className="models-card-id" title={model.id}>{model.id}</span>
-                  ) : null}
                 </div>
-              </div>
-
-              <div className="models-card-body">
-                {showDesc ? (
-                  <p className="models-description">{rawDesc}</p>
-                ) : tags.length > 0 && cardTitle !== model.id ? (
-                  <span className="models-card-id" title={model.id}>{model.id}</span>
-                ) : null}
-              </div>
-
-              <div className="models-card-footer">
-                <div className="models-card-rates">
-                  {uncallable ? <span className="text-muted-foreground">{readinessBadgeText(model, uiT, isPlatformAdmin)}</span> : model.billing_source === 'own_api_key' ? <span>{uiT("No Niu charge")}</span> : price?.context_tiers?.length && !free ? <span>{uiT('Context tiers')}</span> : free ? <span>{uiT("Free")}</span> : price?.prompt_rate != null && price.completion_rate != null ? <><span>{'unit_name' in price ? formatExactUnitAtoms(price.prompt_rate, price.unit_name, price.display_precision) : money(price.prompt_rate, price.currency)}{uiT("/M input tokens")}</span><span>{'unit_name' in price ? formatExactUnitAtoms(price.completion_rate, price.unit_name, price.display_precision) : money(price.completion_rate, price.currency)}{uiT("/M output tokens")}</span></> : null}
-                  {!uncallable && model.billing_source !== 'own_api_key' && !!media?.length && <span>{media.length === 1 ? <MediaUnitRate tariff={media[0]} /> : uiT("Media rates")}</span>}
-                  {!uncallable && model.billing_source !== 'own_api_key' && requestCharges(price).map(charge => <span key={charge.label}>{uiT(charge.label)} · {charge.amount}</span>)}
-                  {contextText && <span>{contextText}</span>}
-                  {maxOutputText && <span>{maxOutputText}</span>}
+                {(input || output) && <dl className="models-card-modalities">
+                  {input && <div><dt>{uiT("Input")}</dt><dd>{input}</dd></div>}
+                  {output && <div><dt>{uiT("Output")}</dt><dd>{output}</dd></div>}
+                </dl>}
+                {tags.length > 0 && (
+                  <div className="models-card-tags" aria-label={uiT("Model capabilities")}>
+                    {tags.map(tag => <Badge key={tag} variant="secondary" className="models-card-tag font-normal">{uiT(tag)}</Badge>)}
+                  </div>
+                )}
+                {showDesc && <p className="models-description">{rawDesc}</p>}
+                <div className="models-card-footer">
+                  <div className="models-card-rates">
+                    {uncallable ? (
+                      <span>{readinessBadgeText(model, uiT, isPlatformAdmin)}</span>
+                    ) : model.billing_source === 'own_api_key' ? (
+                      <span>{uiT("No Niu charge")}</span>
+                    ) : price?.context_tiers?.length && !free ? (
+                      <span>{uiT('Context tiers')}</span>
+                    ) : free ? (
+                      <span>{uiT("Free")}</span>
+                    ) : price?.prompt_rate != null && price.completion_rate != null ? (
+                      <>
+                        <span><strong>{formatTokenRate(price, price.prompt_rate)}</strong>{uiT("/M input tokens")}</span>
+                        <span><strong>{formatTokenRate(price, price.completion_rate)}</strong>{uiT("/M output tokens")}</span>
+                      </>
+                    ) : null}
+                    {!uncallable && model.billing_source !== 'own_api_key' && !!media?.length && <span>{media.length === 1 ? <MediaUnitRate tariff={media[0]} /> : uiT("Media rates")}</span>}
+                    {!uncallable && model.billing_source !== 'own_api_key' && requestCharges(price).map(charge => <span key={charge.label}>{uiT(charge.label)} · {charge.amount}</span>)}
+                  </div>
+                  <div className="models-card-meta">
+                    {(contextText || maxOutputText) && <div className="models-card-limits">
+                      {contextText && <span>{contextText}</span>}
+                      {maxOutputText && <span>{maxOutputText}</span>}
+                    </div>}
+                    {uncallable ? <>
+                      {(missingSelling || missingProcurement) && <span className="models-card-status">{uiT("Not published")}</span>}
+                      <div className="models-card-actions">
+                        {isPlatformAdmin && missingProcurement && <Link className="text-foreground underline underline-offset-2" to="/admin/providers">{uiT("Complete Provider rate")}</Link>}
+                        {isPlatformAdmin && (missingSelling || issues.includes('zero_price_on_paid_route')) && <Link className="text-foreground underline underline-offset-2" to={pricingSetupHref(model)}>{uiT("Publish selling price")}</Link>}
+                      </div>
+                    </> : <>
+                      {!hasGenerationOutput(model) && !canTryUnverifiedChat(model) &&
+                        <span className="models-card-status">{uiT("Preview not supported")}</span>}
+                      <div className="models-card-actions">
+                        {(() => {
+                          const trial = modelTrialLabels(model, uiT);
+                          return <>
+                            {(hasChatOutput(model) || canTryUnverifiedChat(model)) && (needsApiKey
+                              ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'chat' }); }}>{trial.chat}</Button>
+                              : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'chat')}>{trial.chat}</Link></Button>)}
+                            {isVideoModel(model) && (needsApiKey
+                              ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'video' }); }}>{trial.video}</Button>
+                              : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'video')}>{trial.video}</Link></Button>)}
+                          </>;
+                        })()}
+                      </div>
+                    </>}
+                  </div>
                 </div>
-
-                <div className="models-card-meta">
-                  {uncallable ? <>
-                    {(missingSelling || missingProcurement) && <span className="text-muted-foreground">{uiT("Not published")}</span>}
-                    <div className="models-card-actions">
-                      {isPlatformAdmin && missingProcurement && <Link className="text-foreground underline underline-offset-2" to="/admin/providers">{uiT("Complete Provider rate")}</Link>}
-                      {isPlatformAdmin && (missingSelling || issues.includes('zero_price_on_paid_route')) && <Link className="text-foreground underline underline-offset-2" to={pricingSetupHref(model)}>{uiT("Publish selling price")}</Link>}
-                    </div>
-                  </> : <>
-                    {!hasGenerationOutput(model) && !canTryUnverifiedChat(model) ? (
-                      <span className="text-muted-foreground">{uiT("Preview not supported")}</span>
-                    ) : showDesc && cardTitle !== model.id ? (
-                      <span className="models-card-id-inline" title={model.id}>{model.id}</span>
-                    ) : <span />}
-                    <div className="models-card-actions">
-                      {(() => {
-                        const trial = modelTrialLabels(model, uiT);
-                        return <>
-                          {(hasChatOutput(model) || canTryUnverifiedChat(model)) && (needsApiKey
-                            ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'chat' }); }}>{trial.chat}</Button>
-                            : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'chat')}>{trial.chat}</Link></Button>)}
-                          {isVideoModel(model) && (needsApiKey
-                            ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'video' }); }}>{trial.video}</Button>
-                            : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'video')}>{trial.video}</Link></Button>)}
-                        </>;
-                      })()}
-                    </div>
-                  </>}
-                </div>
-              </div>
+              </Card>
             </article>;
           })}
         </div>}
@@ -769,10 +801,12 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     </div>}
     {selected ? <aside className="model-route-detail" aria-label={uiF("{0} route details", [selected.id])}>
       <Button asChild variant="ghost" size="sm" className="w-fit px-0"><Link to={catalogPath + catalogSearch}><ArrowLeft size={15} />{uiT("All models")}</Link></Button>
-      <div className="model-route-detail-heading"><ProviderLogo provider={modelIdentity(selected)} size="small" /><DetailHeading className="min-w-0 break-words text-lg font-semibold">{catalogTitle(selected)}</DetailHeading></div>
-      <div className="flex min-w-0 flex-wrap items-center gap-2"><code className="min-w-0 break-all text-sm text-muted-foreground">{selected.id}</code><Button type="button" variant="ghost" size="sm" aria-label={uiT("Copy model ID", "复制模型 ID")} onClick={() => void copyModelId()}><Clipboard size={14} aria-hidden="true" />{modelIdFeedback?.model === selected.id && modelIdFeedback.copied ? uiT("Copied") : uiT("Copy")}</Button></div>
+      <div className="model-route-detail-heading"><ProviderLogo provider={modelIdentity(selected)} size="small" /><DetailHeading className="min-w-0 break-words text-lg font-semibold">{selectedTitle}</DetailHeading></div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {!catalogTitleIncludesId(selectedTitle, selected.id) && <code className="min-w-0 break-all text-sm text-muted-foreground">{selected.id}</code>}
+        <Button type="button" variant="ghost" size="sm" aria-label={uiT("Copy model ID", "复制模型 ID")} onClick={() => void copyModelId()}><Clipboard size={14} aria-hidden="true" />{modelIdFeedback?.model === selected.id && modelIdFeedback.copied ? uiT("Copied") : uiT("Copy")}</Button></div>
       {modelIdFeedback?.model === selected.id && !modelIdFeedback.copied && <p role="alert" className="error-text">{uiT("Clipboard access is unavailable. Select and copy the model ID instead.", "无法访问剪贴板，请选择并复制模型 ID。")}</p>}
-      {selected.catalog?.description && (showOriginalDescription ? <Collapsible open={descriptionOpen} onOpenChange={open => setExpandedDescription(open ? selectedId : null)} className="space-y-2">
+      {selected.catalog?.description && !repeatsModelName(selected.catalog.description, selectedTitle, selected) && (showOriginalDescription ? <Collapsible open={descriptionOpen} onOpenChange={open => setExpandedDescription(open ? selectedId : null)} className="space-y-2">
         <CollapsibleTrigger asChild aria-controls="model-description"><Button ref={descriptionTriggerRef} variant="ghost" size="sm" className="px-0 scroll-mt-24">{descriptionOpen ? uiT('Hide original description', '收起原始说明') : uiT('Upstream model description', '上游模型说明')}<ChevronDown className={descriptionOpen ? 'rotate-180' : ''} size={14} aria-hidden="true" /></Button></CollapsibleTrigger>
         <CollapsibleContent id="model-description" className="break-words leading-6 [&_p+p]:mt-3 [&_a]:underline [&_a]:underline-offset-2"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{a:({children,href}) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>}}>{selected.catalog.description}</ReactMarkdown></CollapsibleContent>
       </Collapsible> : <Collapsible open={descriptionOpen} onOpenChange={open => setExpandedDescription(open ? selectedId : null)} className="space-y-2">

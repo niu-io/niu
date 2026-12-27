@@ -60,8 +60,31 @@ it('renders provider metadata and preserves the developer/model detail path', ()
   expect(screen.getByText('Provider description')).toBeTruthy();
   expect(screen.getByText('128K context')).toBeTruthy();
   expect(screen.getByText('16K max output')).toBeTruthy();
-  expect(screen.getByText('$0.00/M input tokens')).toBeTruthy();
-  expect(screen.getByText('$2.00/M output tokens')).toBeTruthy();
+  expect(screen.getByText('/M input tokens').textContent).toBe('$0.00/M input tokens');
+  expect(screen.getByText('/M output tokens').textContent).toBe('$2.00/M output tokens');
+});
+
+it.each([true, false])('keeps versions visible through filtering and navigation in public mode %s', async publicMode => {
+  const user = userEvent.setup();
+  const variants = ['0423', '0731'].map(version => ({
+    ...models[0],
+    id: `deepseek/deepseek-v4-flash-${version}`,
+    catalog: { name: 'DeepSeek: DeepSeek V4 Flash', description: `DeepSeek V4 Flash ${version}.` },
+  }));
+  render(<MemoryRouter initialEntries={['/models']}>
+    <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode={publicMode} models={variants} /></SidebarProvider>} /></Routes>
+  </MemoryRouter>);
+  const title = 'DeepSeek V4 Flash 0731';
+  const link = screen.getByRole('link', { name: title });
+  const card = link.closest('article');
+  expect(card?.querySelector('.provider-logo img')).toBeTruthy();
+  expect(card?.querySelector('.models-card-version')?.textContent).toBe('0731');
+  expect(card?.querySelector('code')?.textContent).toBe(variants[1].id);
+  expect(card?.querySelector('.models-description')).toBeNull();
+  await user.type(screen.getByRole('textbox', { name: 'Search models by name or ID' }), title);
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+  await user.click(screen.getByRole('link', { name: title }));
+  expect(screen.getByRole('heading', { name: title })).toBeTruthy();
 });
 
 it('provides a working catalog recovery action for an unavailable model', async () => {
@@ -97,8 +120,8 @@ it('shows the request fee when base token rates are zero', () => {
 it('formats published token rates without floating point artifacts or rounding tiny rates to zero', () => {
   const enriched = [{ ...models[0], customer_pricing: {currency:'USD',unit:'nanounits_per_million_tokens' as const,prompt_rate:'1100000000',completion_rate:'1000'} }];
   render(<MemoryRouter><SidebarProvider><ModelTable models={enriched}/></SidebarProvider></MemoryRouter>);
-  expect(screen.getByText('$1.1/M input tokens')).toBeTruthy();
-  expect(screen.getByText('$0.000001/M output tokens')).toBeTruthy();
+  expect(screen.getByText('/M input tokens').textContent).toBe('$1.1/M input tokens');
+  expect(screen.getByText('/M output tokens').textContent).toBe('$0.000001/M output tokens');
 });
 
 it('preserves Provider filters when their group is collapsed with the keyboard', async () => {
@@ -615,8 +638,8 @@ it('keeps native Gemini models discoverable by text modalities, hides OpenAI cha
   expect(screen.getAllByRole('article')).toHaveLength(3);
   const geminiCard = screen.getByRole('link', { name: 'Gemini 4 Neon' }).closest('article');
   if (!geminiCard) throw new Error('Expected Gemini 4 Neon model card');
-  expect(within(geminiCard).getByText('Text input')).toBeTruthy();
-  expect(within(geminiCard).getByText('Text output')).toBeTruthy();
+  expect(within(geminiCard).getByText('Input').nextElementSibling?.textContent).toBe('Text');
+  expect(within(geminiCard).getByText('Output').nextElementSibling?.textContent).toBe('Text');
   expect(within(geminiCard).getByText('Preview not supported')).toBeTruthy();
   expect(within(geminiCard).queryByRole('link', { name: 'Try' })).toBeNull();
   listView.unmount();
