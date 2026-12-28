@@ -2312,6 +2312,11 @@ pub(super) fn gateway_activity_filter(
 ///         "usage_confidence": {
 ///           "type": "string"
 ///         },
+///         "customer_hold_status": {
+///           "type": "string",
+///           "enum": ["active", "closed", "none"],
+///           "description": "Customer funds or credit units reserved as of this read. A closed hold was settled, released or expired. None means no hold was recorded. A closed or absent hold does not resolve a pending charge."
+///         },
 ///         "customer_charge_status": {
 ///           "type": "string"
 ///         },
@@ -3795,6 +3800,11 @@ pub async fn gateway_request(
 ///               "pattern": "^[0-9]+$"
 ///             }
 ///           }
+///         },
+///         "customer_hold_status": {
+///           "type": "string",
+///           "enum": ["active", "closed", "none"],
+///           "description": "Customer funds or credit units reserved as of this read. A closed hold was settled, released or expired. None means no hold was recorded. A closed or absent hold does not resolve a pending charge."
 ///         },
 ///         "customer_charge_status": {
 ///           "type": "string",

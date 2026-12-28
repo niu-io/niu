@@ -319,13 +319,13 @@ pub(super) fn inject_public_page_ssr(
         PublicSsrPage::Pricing => (
             "Pricing — Niu | Transparent Pay-As-You-Go AI Model Rates",
             format!(
-                "Live pay-as-you-go API pricing for {} callable AI models on Niu ({currency_label}). Zero platform subscription fee. One API key for Chat Completions, Responses, Messages, SDKs, and hosted MCP (/mcp).",
+                "Public rates for {} callable models on Niu ({currency_label}). Check model capabilities, billing units and any applicable request charges.",
                 models.len()
             ),
             "/pricing",
             "Niu API Pricing",
             format!(
-                "Transparent pay-as-you-go rates from the live Niu catalog ({} callable models, billing currency: {currency_label}). Zero monthly platform fee. One workspace key works across /v1/chat/completions, /v1/responses, /v1/messages, SDKs (@niu-io/sdk), and zero-install hosted MCP (/mcp). Rates are per 1M tokens.",
+                "The Niu catalog lists {} callable models with billing in {currency_label}. Check the rate schedule for each model. Workspace pricing and access can vary.",
                 models.len()
             ),
         ),

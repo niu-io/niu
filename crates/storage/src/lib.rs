@@ -121,6 +121,8 @@ pub use encryption_rotation::{
 };
 pub use password_logins::is_valid_email_address;
 mod branding;
+mod service_policies;
+pub use service_policies::{PolicyAction, ServicePolicies, ServicePolicySettings};
 mod route_publication;
 pub use route_publication::{
     LiveRouteEligibility, RouteRegistryCompiler, RouteRegistryPublication,
