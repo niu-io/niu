@@ -6034,6 +6034,7 @@ async fn execute_single_model_health_recovery(
         row.vendor_id, row.vendor_revision, row.model_alias
     );
     let input = niu_storage::BeginHealthProbeJobInput {
+        expected_model: None,
         vendor_id: row.vendor_id,
         provider_id: pricing.provider_id,
         job_kind: "auto_recovery",
@@ -6454,6 +6455,7 @@ async fn execute_single_vendor_cooldown_recovery(
     let job = match state
         .store
         .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            expected_model: None,
             vendor_id: row.vendor_id,
             provider_id: pricing.provider_id,
             job_kind: "auto_recovery",

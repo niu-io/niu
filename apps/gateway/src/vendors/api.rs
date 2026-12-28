@@ -3460,6 +3460,8 @@ pub struct ProbeModelHealthInput {
     #[serde(default)]
     expected_revision: Option<i64>,
     #[serde(default)]
+    expected_model_revision: Option<i64>,
+    #[serde(default)]
     probe_budget_authorized: bool,
     #[serde(default)]
     probe_budget_cap_nanos: Option<i64>,
@@ -3964,10 +3966,8 @@ pub async fn set_rate_recovery(
 ///                 "minimum": 1,
 ///                 "maximum": 50
 ///               },
-///               "expected_revision": {
-///                 "type": "integer",
-///                 "minimum": 1
-///               },
+///               "expected_revision": {"type": "integer", "minimum": 1, "description": "Credential revision approved for this run."},
+///               "expected_model_revision": {"type": "integer", "minimum": 1, "description": "Pin a saved model revision before a paid check. Requires exactly one explicit alias."},
 ///               "probe_budget_authorized": {
 ///                 "type": "boolean"
 ///               },
@@ -4036,7 +4036,7 @@ pub async fn set_rate_recovery(
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
 ///       "404": {"description": "Provider connection does not exist."},
-///       "409": {"description": "Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running."},
+///       "409": {"description": "Credential or model revision mismatch, idempotency key reused with different target or parameters, or probe job already running."},
 ///       "429": {"description": "An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses."},
 ///       "503": {"description": "Credential decryption or storage unavailable."}
 ///     },
@@ -4156,6 +4156,27 @@ pub async fn probe_model_health(
             .collect()
     };
 
+    let expected_model = if let Some(revision) = input.expected_model_revision {
+        if revision < 1
+            || input
+                .aliases
+                .as_ref()
+                .is_none_or(|aliases| aliases.len() != 1)
+        {
+            return Err(ApiError::invalid_request(
+                "A model revision requires one explicit model alias and a positive revision.",
+            ));
+        }
+        let [model] = targets.as_slice() else {
+            return Err(ApiError::conflict_message(
+                "Refresh the selected model before verifying access.",
+            ));
+        };
+        Some((model.clone(), revision))
+    } else {
+        None
+    };
+
     // Respect explicit upstream hard Retry-After wait windows across ALL probe
     // entrypoints: NEVER dispatch a paid probe before upstream's Retry-After elapses!
     // (Local backoff without an upstream Retry-After still permits explicit admin verification.)
@@ -4229,6 +4250,11 @@ pub async fn probe_model_health(
             .to_string()
             .as_bytes(),
         );
+        // Preserve the request fingerprints of existing callers without a model guard.
+        if let Some(revision) = input.expected_model_revision {
+            hasher.update(b"model-revision");
+            hasher.update(revision.to_be_bytes());
+        }
         let digest = hasher.finalize();
         let mut hex = String::with_capacity(digest.len() * 2);
         for byte in digest {
@@ -4242,6 +4268,7 @@ pub async fn probe_model_health(
     let job = match state
         .store
         .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            expected_model: expected_model.as_ref().map(|(m, rev)| (m, *rev)),
             vendor_id: id,
             provider_id: None,
             job_kind: "health_probe",
@@ -4644,6 +4671,8 @@ pub struct QualifyModelProtocolsInput {
     apply_verified: bool,
     #[serde(default)]
     expected_revision: Option<i64>,
+    #[serde(default)]
+    expected_vendor_revision: Option<i64>,
     #[serde(default)]
     probe_budget_authorized: bool,
     #[serde(default)]
@@ -5052,7 +5081,7 @@ async fn run_budgeted_protocol_probe(
 ///   "operation": {
 ///     "operationId": "qualifyProviderModelProtocols",
 ///     "summary": "Live-verify native Messages and Responses support on a Provider model under bounded probe authorization",
-///     "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.",
+///     "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without changing active purchase prices. Saving a new capability advances the model revision. A separate successful access check is required to restore route eligibility.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
@@ -5074,7 +5103,8 @@ async fn run_budgeted_protocol_probe(
 ///                 "items": {"type": "string", "enum": ["messages", "responses"]}
 ///               },
 ///               "apply_verified": {"type": "boolean", "default": true},
-///               "expected_revision": {"type": "integer", "minimum": 1},
+///               "expected_revision": {"type": "integer", "minimum": 1, "description": "Saved model revision. A stale revision blocks a new paid job before any probe."},
+///               "expected_vendor_revision": {"type": "integer", "minimum": 1, "description": "Credential revision approved for this run."},
 ///               "probe_budget_authorized": {"type": "boolean"},
 ///               "probe_budget_currency": {"type":"string","enum":["USD","CNY"],"default":"USD"},
 ///               "probe_budget_cap_nanos": {"type": "integer", "minimum": 0, "maximum": 50000000},
@@ -5105,7 +5135,7 @@ async fn run_budgeted_protocol_probe(
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
 ///       "404": {"description": "Provider connection or model alias does not exist."},
-///       "409": {"description": "Missing verified procurement pricing or concurrent model revision conflict."}
+///       "409": {"description": "Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key."}
 ///     },
 ///     "x-niu-implementation": "implemented"
 ///   },
@@ -5192,6 +5222,13 @@ pub async fn qualify_model_protocols(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+    if let Some(expected) = input.expected_vendor_revision
+        && expected != vendor.revision
+    {
+        return Err(ApiError::conflict_message(
+            "The API key changed. Refresh the model before verifying protocols.",
+        ));
+    }
     if !matches!(
         vendor.adapter.as_str(),
         "openai" | "openrouter" | "anthropic"
@@ -5346,6 +5383,9 @@ pub async fn qualify_model_protocols(
     let started = state
         .store
         .begin_protocol_qualification_job(niu_storage::BeginProtocolQualificationJobInput {
+            model: &target,
+            expected_model_revision: input.expected_revision,
+            expected_vendor_revision: vendor.revision,
             vendor_id: id,
             provider_id: pricing.provider_id,
             probe_budget_authorized: true,

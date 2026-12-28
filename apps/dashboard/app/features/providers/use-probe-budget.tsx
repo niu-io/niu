@@ -50,6 +50,13 @@ export function endpointCurrency(base?: string) {
   }
 }
 
+export function formatExactNanos(nanos: number): string {
+  const safe = Math.max(0, Math.round(nanos));
+  const whole = Math.floor(safe / 1_000_000_000);
+  const frac = String(safe % 1_000_000_000).padStart(9, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
 export function useProbeBudget(base?: string) {
   const { currency, failed } = usePlatformCurrency();
   const { t } = useLocale();

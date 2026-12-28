@@ -595,6 +595,31 @@ async fn compute_same_last4_disambiguator(
     Ok(max_existing.unwrap_or(0).saturating_add(1))
 }
 
+/// Check the exact mapping read by the gateway under the job transaction.
+/// Existing jobs replay first, including a qualification that advanced its own revision.
+async fn check_probe_model(
+    tx: &mut Transaction<'_, Postgres>,
+    model: &crate::VendorModelView,
+    expected: i64,
+) -> Result<(), StoreError> {
+    if model.revision != expected {
+        return Err(StoreError::Conflict);
+    }
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT revision FROM vendor_models
+         WHERE vendor_id = $1 AND alias = $2 AND upstream_model = $3 FOR SHARE",
+    )
+    .bind(model.vendor_id)
+    .bind(&model.alias)
+    .bind(&model.upstream_model)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if found != Some(expected) {
+        return Err(StoreError::Conflict);
+    }
+    Ok(())
+}
+
 /// Strictly verify an active worker lease fence inside an open transaction.
 /// Expired leases, mismatched owners, mismatched claim generations, or terminal
 /// job states are unconditionally rejected with `StoreError::Conflict`.
@@ -5067,6 +5092,11 @@ impl Store {
                 .get("request_fingerprint")
                 .and_then(Value::as_str);
             if existing.job_kind != "protocol_qualification"
+                || existing.expected_vendor_revision != input.expected_vendor_revision
+                || existing
+                    .retail_publication_policy
+                    .get("expected_model_revision")
+                    .is_some_and(|value| value.as_i64() != input.expected_model_revision)
                 || stored_fp != Some(input.request_fingerprint)
                 || existing.probe_budget_currency != input.probe_budget_currency
                 || existing.probe_budget_cap_nanos != input.probe_budget_cap_nanos
@@ -5086,6 +5116,19 @@ impl Store {
         let Some(current_revision) = vendor_rev else {
             return Err(StoreError::Conflict);
         };
+        if current_revision != input.expected_vendor_revision
+            || input.model.vendor_id != input.vendor_id
+        {
+            return Err(StoreError::Conflict);
+        }
+        check_probe_model(
+            &mut tx,
+            input.model,
+            input
+                .expected_model_revision
+                .unwrap_or(input.model.revision),
+        )
+        .await?;
         let provider_id: Option<Uuid> = sqlx::query_scalar(
             "SELECT provider_id FROM vendor_supplier_ownership WHERE vendor_id = $1",
         )
@@ -5096,6 +5139,7 @@ impl Store {
         let policy_meta = json!({
             "request_fingerprint": input.request_fingerprint,
             "scope": "single_run_protocol_qualification",
+            "expected_model_revision": input.expected_model_revision,
         });
         let insert_query = format!(
             "INSERT INTO vendor_onboarding_jobs (
@@ -5314,6 +5358,10 @@ impl Store {
             return Err(StoreError::Conflict);
         }
 
+        if let Some((model, revision)) = input.expected_model {
+            check_probe_model(&mut tx, model, revision).await?;
+        }
+
         if input.job_kind == "auto_recovery" {
             let has_uncertain: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
@@ -5402,6 +5450,7 @@ impl Store {
 }
 
 pub struct BeginHealthProbeJobInput<'a> {
+    pub expected_model: Option<(&'a crate::VendorModelView, i64)>,
     pub vendor_id: Uuid,
     pub provider_id: Option<Uuid>,
     pub job_kind: &'a str,
@@ -5444,6 +5493,9 @@ fn probe_tiers(value: Value) -> Result<Vec<crate::ContextPriceTier>, StoreError>
 }
 
 pub struct BeginProtocolQualificationJobInput<'a> {
+    pub expected_vendor_revision: i64,
+    pub model: &'a crate::VendorModelView,
+    pub expected_model_revision: Option<i64>,
     pub vendor_id: Uuid,
     pub provider_id: Option<Uuid>,
     pub probe_budget_authorized: bool,

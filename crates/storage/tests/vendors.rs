@@ -795,3 +795,87 @@ async fn internal_access_scope_is_explicit_and_keeps_historical_personal_rows(po
     assert!(route.visible_to(None, true));
     assert!(!route.visible_to(None, false));
 }
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL with permission to create test databases"]
+async fn paid_model_checks_reject_stale_approvals_but_replay_the_original_job(pool: PgPool) {
+    use niu_storage::{
+        BeginHealthProbeJobInput, BeginProtocolQualificationJobInput, OperatorAuditActor,
+        ProtocolQualificationJobStart,
+    };
+
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    let vendor = store
+        .create_vendor(vendor_input(Uuid::new_v4(), "Verification", vec![0x11; 48]))
+        .await
+        .unwrap();
+    let saved = store
+        .upsert_vendor_model(vendor.id, model_input("assistant", "example/model"))
+        .await
+        .unwrap();
+    let key = Uuid::new_v4();
+    let start = |idempotency_key| BeginProtocolQualificationJobInput {
+        vendor_id: vendor.id,
+        provider_id: None,
+        model: &saved,
+        expected_vendor_revision: vendor.revision,
+        expected_model_revision: Some(saved.revision),
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 2_000_000,
+        probe_budget_currency: "USD",
+        probe_payer: "platform",
+        lease_owner: "qualification",
+        idempotency_key,
+        request_fingerprint: "protocols",
+        actor: OperatorAuditActor::Installation,
+    };
+    let ProtocolQualificationJobStart::Created(first) = store
+        .begin_protocol_qualification_job(start(key))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new job");
+    };
+    let mut change = model_input(&saved.alias, &saved.upstream_model);
+    change.expected_revision = Some(saved.revision);
+    change.capabilities["supports_messages"] = json!(true);
+    let updated = store.upsert_vendor_model(vendor.id, change).await.unwrap();
+    assert_ne!(updated.revision, saved.revision);
+    assert!(matches!(
+        store.begin_protocol_qualification_job(start(key)).await,
+        Ok(ProtocolQualificationJobStart::Existing(job)) if job.id == first.id
+    ));
+    assert!(matches!(
+        store
+            .begin_protocol_qualification_job(start(Uuid::new_v4()))
+            .await,
+        Err(StoreError::Conflict)
+    ));
+    let health = BeginHealthProbeJobInput {
+        vendor_id: vendor.id,
+        provider_id: None,
+        job_kind: "health_probe",
+        expected_vendor_revision: Some(vendor.revision),
+        expected_model: Some((&saved, saved.revision)),
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 2_000_000,
+        probe_budget_currency: "USD",
+        probe_payer: "platform",
+        lease_owner: "access",
+        idempotency_key: Uuid::new_v4(),
+        request_fingerprint: "health",
+        actor: OperatorAuditActor::Installation,
+    };
+    assert!(matches!(
+        store.begin_health_probe_job(health).await,
+        Err(StoreError::Conflict)
+    ));
+    let jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM vendor_onboarding_jobs WHERE vendor_id=$1")
+            .bind(vendor.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(jobs, 1);
+}

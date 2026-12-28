@@ -1,3 +1,4 @@
+import { formatExactNanos } from '@/features/providers/use-probe-budget';
 import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
 import { privacyPolicy, serviceTerms } from '@/features/policies/documents';
 import { policyUrl } from '@/features/policies/policies';
@@ -26,6 +27,13 @@ function collectTsxFiles(dir: string): string[] {
 }
 
 describe('Shared UI primitives layout safeguards', () => {
+  it('keeps paid verification receipts precise down to one nanounit', () => {
+    expect(formatExactNanos(1)).toBe('0.000000001');
+    expect(formatExactNanos(17_070)).toBe('0.00001707');
+    expect(formatExactNanos(2_000_000)).toBe('0.002');
+    expect(formatExactNanos(0)).toBe('0');
+  });
+
   it('excludes a collapsed off-canvas sidebar from keyboard traversal', () => {
     const sidebar = readFileSync(resolve(process.cwd(), 'app/components/ui/sidebar.tsx'), 'utf8');
     expect(sidebar).toContain('inert={state === "collapsed" && collapsible === "offcanvas" || undefined}');
