@@ -303,6 +303,23 @@ async fn run_admission_writer(store: Store, mut receiver: mpsc::Receiver<Admissi
     }
 }
 
+/// The tracked task owns the observation even when its caller disconnects.
+/// On a slow database, let the answer through while persistence continues.
+/// Retain backpressure when the tracker already has a full queue of work.
+pub(crate) async fn wait_for_completion(
+    tracker: &tokio_util::task::TaskTracker,
+    task: tokio::task::JoinHandle<()>,
+) {
+    if tracker.len() > QUEUE_CAPACITY {
+        let _ = task.await;
+    } else if tokio::time::timeout(Duration::from_secs(4), task)
+        .await
+        .is_err()
+    {
+        tracing::warn!("completion recording continues after the response wait expired");
+    }
+}
+
 async fn run_completion_writer(
     store: Store,
     mut receiver: mpsc::Receiver<CompletionCommand>,
@@ -357,7 +374,7 @@ async fn run_completion_writer(
                         }
                     }
                 }
-                let store = store.clone();
+                let store = store.for_completion_batch();
                 in_flight.spawn(async move {
                     let (completions, replies): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
                     let persisted = persist_completion_batch(&store, completions).await;
@@ -452,7 +469,7 @@ async fn run_priced_completion_writer(
                             reply,
                         ));
                 }
-                let store = store.clone();
+                let store = store.for_completion_batch();
                 in_flight.spawn(async move {
                     let mut group_tasks = JoinSet::new();
                     for (_, (scope, grouped_batch)) in grouped {

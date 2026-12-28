@@ -155,6 +155,7 @@ mod accounting;
 mod background_work;
 mod balance_policy_history;
 mod balance_reservations;
+mod completion_connection;
 mod financial_recovery;
 mod financial_transactions;
 pub(crate) use financial_transactions::{commit_tx, rollback_tx};
@@ -428,6 +429,7 @@ type BrandingCache =
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
+    completion_connect_deadline: Option<tokio::time::Instant>,
     route_compiler: Option<std::sync::Arc<dyn RouteRegistryCompiler>>,
     branding_cache: BrandingCache,
     platform_currency_cache: std::sync::Arc<std::sync::OnceLock<String>>,
@@ -896,6 +898,7 @@ impl Store {
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             pool,
+            completion_connect_deadline: None,
             route_compiler: None,
             branding_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             platform_currency_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
@@ -1727,7 +1730,7 @@ impl Store {
             }));
         }
 
-        let mut tx = self.begin_bounded_recording().await?;
+        let mut tx = self.begin_completion_recording(attempt_ids[0]).await?;
         let updated: Vec<Uuid> = sqlx::query_scalar(
             r#"
                 WITH input AS MATERIALIZED (

@@ -479,7 +479,8 @@ impl StreamAttempt {
 
     async fn complete_observation(self, observation: StreamCompletion) {
         let writes = self.diagnostic_writes.clone();
-        let _ = writes.spawn(self.persist_observation(observation)).await;
+        let task = writes.spawn(self.persist_observation(observation));
+        crate::admission::wait_for_completion(&writes, task).await;
     }
 
     async fn persist_observation(self, observation: StreamCompletion) {
@@ -691,9 +692,8 @@ async fn persist_stream_failure(
     completion_id: Option<String>,
 ) {
     let writes = context.diagnostic_writes.clone();
-    let _ = writes
-        .spawn(persist_stream_failure_inner(context, kind, completion_id))
-        .await;
+    let task = writes.spawn(persist_stream_failure_inner(context, kind, completion_id));
+    crate::admission::wait_for_completion(&writes, task).await;
 }
 
 async fn persist_stream_failure_inner(
@@ -837,12 +837,9 @@ where
             ..Default::default()
         };
         let customer_tariff = match pending.attempt.as_ref() {
-            Some(ctx) if ctx.priced => ctx
-                .store
-                .attempt_customer_tariff(ctx.id)
-                .await
-                .ok()
-                .flatten(),
+            Some(ctx) if ctx.priced => {
+                crate::customer_response::response_tariff(&ctx.store, ctx.id).await
+            }
             _ => None,
         };
         let mut customer =
@@ -1016,12 +1013,8 @@ where
                 if let Some(ctx) = attempt.attempt.as_ref()
                     && ctx.priced
                 {
-                    let tariff = ctx
-                        .store
-                        .attempt_customer_tariff(ctx.id)
-                        .await
-                        .ok()
-                        .flatten();
+                    let tariff =
+                        crate::customer_response::response_tariff(&ctx.store, ctx.id).await;
                     customer_output.set_customer_tariff(tariff);
                 }
             }
