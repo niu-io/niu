@@ -18,11 +18,13 @@ Every Niu deployment runs one unified Provider, pricing, workspace, and ledger w
 Create a local environment file and replace every placeholder with a unique secret. Generate the Niu tokens with a cryptographically secure generator; keep the admin token separate from client API keys.
 
 ```sh
-cp .env.example .env
-docker compose up --build
+umask 077
+cp -n .env.example .env
+# Replace placeholders before running the next command.
+NIU_IMAGE=niu-local:source docker compose up --build -d
 ```
 
-The product is available on port `2555`. Open `http://localhost:2555/` for the workspace, `/docs/` for documentation, `/models/` for the public catalog, and `/workspaces/default/` for the dashboard. New installations start with an empty model list: complete initial administrator setup at `/setup` (or sign in with your installation administrator token), connect a Provider, and import models. Available models are enabled at the Provider's standard price (`100%`, no discount) by default. Only routes with `public_catalog = true` appear in the public catalog.
+For later Compose commands, keep the same local image selection. The product is available on port `2555`. Open `http://localhost:2555/` for the workspace, `/docs/` for documentation, `/models/` for the public catalog, and `/workspaces/default/` for the dashboard. New installations start with an empty model list: complete initial administrator setup at `/setup` (or sign in with your installation administrator token), connect a Provider, and import models. Available models are enabled at the Provider's standard price (`100%`, no discount) by default. Only routes with `public_catalog = true` appear in the public catalog.
 
 ## Included source notices
 
@@ -68,7 +70,7 @@ Compose passes this setting to the gateway. Terminate TLS at your hosting edge
 and keep the dashboard and management API under this same origin. HTTP evaluation
 access does not qualify production browser login.
 
-Use `/installation` and the installation administrator credential for initial
+Use `/setup` and the installation administrator credential for initial
 setup. After creating an organization and workspace, provision a member through
 `POST /api/v1/operators` with the saved organization/workspace references:
 `{"organization_id":"<organization_id>","project_id":"<workspace_id>","name":"Workspace owner","role":"owner","expires_in_seconds":3600}`.
@@ -87,36 +89,33 @@ When password sign-in is configured, Limited Preview registration defaults to `a
 
 `NIU_ADMIN_TOKENS` grants installation-wide administration. `NIU_DATABASE_URL` is mandatory for native startup; Compose supplies the internal database URL. Client keys are created through the management API, not supplied through `NIU_API_KEYS`.
 
-With the gateway running, use your admin bearer token to:
+With password sign-in disabled, open `/setup` on a trusted local connection with one installation token and set the billing currency in **Settings → General**. The equivalent one-time operation is `PUT /api/v1/admin/currency` with `{"currency":"USD"}` for a USD deployment. Password-based first setup already initializes the currency.
 
-1. `POST /api/v1/organizations` with `{"name":"My organization"}`.
-2. `POST /api/v1/organizations/{organization_id}/projects` with `{"name":"My workspace"}`.
-3. `POST /api/v1/organizations/{organization_id}/projects/{project_id}/keys` with `{"name":"Application","ttl_seconds":86400}`. The key can call every model route available in the workspace.
-
-Each POST returns `201`. Use the returned IDs in the next path. The creation response includes its `token`; store it securely and use it as the bearer token for `/v1/models` and `/v1/chat/completions`. Every request requires `Content-Type: application/json` when sending a JSON body. Delete the key at the same keys path with `/{key_id}` appended to revoke it (`204`).
-
-New keys can access all model routes available in their workspace. Keys with explicit model restrictions receive a filtered model listing. Revocation and expiry are rechecked at dispatch admission. Default-workspace setup requires the installation bootstrap token; both the installation bootstrap token and authenticated member sessions can create organizations. Scoped operators can manage permitted workspace resources according to their role; operator/session management requires an owner.
+1. Confirm a published, callable Chat route and its price on `/models`. A bounded probe may incur a Provider charge.
+2. Send `POST /api/v1/admin/customers` with a stable `Idempotency-Key` and `{"name":"First request","account_kind":"organization","create_default_workspace":true,"trial_credit_nanos":"1000000000"}`. On a USD installation, this grants $1 of noncash credit atomically with the customer and workspace. Read `data.workspace_id`.
+3. Issue a scoped key at `POST /api/v1/workspaces/{workspace_id}/keys` using a separate stable UUID in `Idempotency-Key`. Include `name`, `ttl_seconds` and an explicit `allowed_models` list. The secret is returned only once. Store it securely and use it for `/v1/models` and inference. Revoke it with `DELETE /api/v1/workspaces/{workspace_id}/keys/{key_id}`.
+4. From the matching source checkout, `python3 scripts/first-request.py` lists callable public Chat models. On a fresh USD deployment, adding `--model` and one exact ID runs steps 2 and 3 and makes a billable call. Repeating the same script reuses the creation identifiers and skips a second inference. Use this as an alternative to the manual steps.
 
 Non-streaming responses include `x-niu-operation-id` and `x-niu-attempt-id` after dispatch, including provider errors. Streaming responses include these IDs on successful establishment. Every HTTP request also accepts or generates an edge correlation header (`x-request-id`) and echoes it on responses, including pre-dispatch authentication (`401`) and readiness (`503`) responses. The OpenAI-compatible streaming adapter persists completion and valid usage at the terminal event. Request `stream_options: {"include_usage": true}` when supported by the provider; the JavaScript SDK does this automatically. Missing/conflicting usage stays unknown, and interrupted streams remain uncertain. SSE events larger than 64 KiB are rejected. `/readyz` verifies database reachability, embedded migration schema currency, active routing registry resolution, and encryption key operability within a bounded timeout; `/healthz` reports process liveness.
 
 ## Commercial workspace provisioning
 
-Before commercial requests, an installation administrator must configure customer prices/spending capacity and separate platform procurement capacity. Workspace creation, customer gifts and standard-price enrollment do not create a procurement budget.
+Configure the Provider route, purchase offer, standard customer price and funding before paid use. Verify the live model, account balance, spend limits and key scope together. A discovery-only key can read models without authority to dispatch. If a request is interrupted, reconcile its attempt and any outstanding hold in Activity and the ledger before retrying.
 
-Inspect it with the installation administrator credential: `GET /admin/v1/organizations/{organization_id}/projects/{project_id}/budget?currency=USD`. Null `data` means unconfigured. Use the route’s actual currency; no conversion is implied.
+### Publish operator information
 
-For a missing budget, `POST /admin/v1/organizations/{organization_id}/projects/{project_id}/budget` accepts `{"currency":"USD","limit_nanos":"0"}`. Use zero only when the platform explicitly authorizes zero procurement expenditure and the route’s procurement rates are zero. It does not authorize paid supply. For paid supply, choose an explicitly authorized lifetime amount in currency nanounits (one currency unit is 1,000,000,000 nanounits), considering existing commitments. An example amount is not spending authorization. Keep administrator credentials and procurement configuration outside customer applications.
+Go to **Settings → General → Operator and policies**. The initial names 牛元公司 and Niu Ltd. are examples. Enter the verified legal names, address and public email for this installation. Preview both languages. `/privacy` and `/terms` show the built-in samples until publication. Drafts stay private. Optional HTTPS links replace the corresponding policy for visitors. Configure a separate HTTPS support link for refund requests. Withdrawal restores the samples and removes the published contact links.
 
-Read back the configuration before a new bounded request, then inspect its request record and customer charge. Missing or exhausted procurement capacity returns `503 service_not_ready`; customer balance exhaustion remains `402 budget_exceeded`. Adding customer credit does not repair platform capacity. A catalog listing or saved key does not prove readiness. See the [billing contract](https://github.com/niu-io/niu/blob/main/docs/architecture/billing.md).
+Review the service's actual logging and retention settings, Provider terms, support process, payment arrangements and local disclosure duties before confirming publication. The sample cannot establish the operator's identity or which law applies. Keep a dated copy of each published version and review changes to the service before updating notices.
 
 ## Rolling deployments, migrations, and observability
 
-For zero-downtime rolling upgrades across multiple gateway instances:
+Before rolling out a new gateway, verify that every serving version can stay ready on the migrated database. See [Safe rollback](#safe-rollback) and the [0.4.14 bridge](#serving-bridge-for-0414) below.
 
-1. Run `niu-gateway --migrate-only` as a dedicated pre-deploy migration job. If a migration fails, the job exits non-zero and existing serving instances remain untouched.
+1. Run `niu-gateway --migrate-only` as a dedicated pre-deploy migration job. If the job fails, stop the rollout. Earlier migrations may have committed and older instances can lose readiness. Check receipts and serving health before resuming.
 2. Optionally run `niu-gateway --check-schema` (or start gateway instances with `NIU_SKIP_STARTUP_MIGRATIONS=true`) so application instances verify exact schema currency at startup without contending on migration locks.
 3. Gate load-balancer traffic on `GET /readyz` (`200 OK`) while keeping `GET /healthz` for process liveness.
-4. Configure request payload capture policy with `NIU_REQUEST_PAYLOAD_CAPTURE`: `default` (captures sanitized request/response bodies unless `x-niu-log-payloads: false` is sent), `opt-in` (captures only when `x-niu-log-payloads: true` is sent), or `disabled` (never captures payloads). Retained payloads expire after 24 hours.
+4. Unrecognized values disable payload capture. Configure request payload capture policy with `NIU_REQUEST_PAYLOAD_CAPTURE`: `default` (captures sanitized request/response bodies unless `x-niu-log-payloads: false` is sent), `opt-in` (captures only when `x-niu-log-payloads: true` is sent), or `disabled` (never captures payloads). Retained payloads expire after 24 hours.
 5. Scrape `GET /api/v1/metrics` using an installation administrator bearer token. Responses include `instance_id` (configurable via `NIU_INSTANCE_ID`) and `started_at_ms` so multi-instance scrapers can distinguish replicas and detect process counter resets across restarts.
 
 
@@ -169,8 +168,10 @@ Dockerfile 会构建 Rust 网关、TypeScript 控制台和 Astro 文档，并将
 创建本地环境变量文件，并将每个占位符替换为唯一的密钥。使用密码学安全的生成器生成 Niu 令牌；将管理员令牌与客户端 API 密钥分开保管。
 
 ```sh
-cp .env.example .env
-docker compose up --build
+umask 077
+cp -n .env.example .env
+# Replace placeholders before running the next command.
+NIU_IMAGE=niu-local:source docker compose up --build -d
 ```
 
 产品在端口 `2555` 上可用。打开 `http://localhost:2555/` 进入工作空间，`/docs/` 查看文档，`/models/` 浏览公开模型目录，`/workspaces/default/` 进入控制台。全新实例启动时模型列表为空：请在 `/setup` 完成管理员初始化（或使用管理员令牌登录），连接模型供应商（Provider）并导入模型；可用模型默认按供应商标准售价（`100%` 无折扣）启用。只有设置了 `public_catalog = true` 的路由才会出现在公开模型目录中。
@@ -207,7 +208,7 @@ docker compose up -d --build niu
 
 该源地址不能包含路径、凭据、查询参数或锚点片段。留空会保持密码登录禁用状态；包含空白字符或无效的源地址会导致启动失败。Compose 会将此设置传递给网关。请在托管边缘终止 TLS，并将控制台和管理 API 保持在同一源地址下。HTTP 评估访问不符合生产环境浏览器登录的安全要求。
 
-初始设置请使用 `/installation` 和安装管理员凭据。创建组织和工作空间后，使用保存的组织/工作空间引用通过 `POST /api/v1/operators` 创建成员：
+初始设置请使用 `/setup` 和安装管理员凭据。创建组织和工作空间后，使用保存的组织/工作空间引用通过 `POST /api/v1/operators` 创建成员：
 `{"organization_id":"<organization_id>","project_id":"<workspace_id>","name":"Workspace owner","role":"owner","expires_in_seconds":3600}`。
 接着调用 `PUT /api/v1/members/{operator_id}/password`，传入成员的 `email` 以及长度至少为 8 个字符且不超过 1024 个 UTF-8 字节的密码。首次配置时省略 `expected_revision`；后续修改请使用返回的版本号（revision）。配置密码会吊销初始签发的 Bearer 会话。随后成员可在 `/login` 登录；控制台会通过安全的 HttpOnly Cookie 恢复后端会话。请勿将密码和初始配置凭据留在共享的命令历史或日志中。[成员会话参考文档](/docs/reference/api/#operator-roles-and-sessions)详细说明了角色边界、限流和吊销机制。
 
@@ -217,36 +218,33 @@ docker compose up -d --build niu
 
 `NIU_ADMIN_TOKENS` 授予安装实例全局管理权限。原生启动必须配置 `NIU_DATABASE_URL`；Compose 会自动提供内部数据库 URL。客户端密钥通过管理 API 创建，而非通过 `NIU_API_KEYS` 提供。
 
-网关运行后，使用您的管理员 Bearer 令牌执行以下操作：
+未启用密码登录时，在可信本地连接上使用一个安装令牌访问 `/setup`，在「平台设置 → 基础设置」设定计费币种。美元实例对应的一次性操作为 `PUT /api/v1/admin/currency`，请求体为 `{"currency":"USD"}`。密码管理员首次设置已包含币种初始化。
 
-1. 调用 `POST /api/v1/organizations`，请求体为 `{"name":"My organization"}`。
-2. 调用 `POST /api/v1/organizations/{organization_id}/projects`，请求体为 `{"name":"My workspace"}`。
-3. 调用 `POST /api/v1/organizations/{organization_id}/projects/{project_id}/keys`，请求体为 `{"name":"Application","ttl_seconds":86400}`。该密钥可以调用工作空间内所有可用的模型路由。
-
-每个 POST 请求均返回 `201`。请在下一步的路径中使用上一步返回的 ID。密钥创建响应包含明文 `token`；请妥善保存，并将其作为调用 `/v1/models` 和 `/v1/chat/completions` 的 Bearer 令牌。发送 JSON 请求体时，每个请求都必须包含 `Content-Type: application/json`。在相同的密钥集合路径后追加 `/{key_id}` 并发送 DELETE 请求即可吊销该密钥（返回 `204`）。
-
-新建密钥可以访问其所属工作空间内所有可用的模型路由。带有明确模型限制的密钥将收到过滤后的模型列表。在调度准入时会重新检查密钥的吊销和过期状态。设置默认工作空间需要安装引导令牌；安装引导令牌与已认证的成员会话均可创建组织。限定作用域的操作员可以根据其角色管理被允许的工作空间资源；操作员与会话管理则需要所有者（owner）权限。
+1. 在 `/models` 核实公开 Chat 路由可调用并查看价格。授权有界探活可能产生上游费用。
+2. 为 `POST /api/v1/admin/customers` 设置固定的 `Idempotency-Key` 并发送 `{"name":"First request","account_kind":"organization","create_default_workspace":true,"trial_credit_nanos":"1000000000"}`。美元实例将以一笔事务创建客户、默认工作空间和 1 美元非现金赠款。读取 `data.workspace_id`。
+3. 使用另一个固定的 UUID 作为 `Idempotency-Key`，向 `POST /api/v1/workspaces/{workspace_id}/keys` 提交 `name`、`ttl_seconds` 和明确的 `allowed_models` 列表。密钥明文只返回一次。安全保管密钥，用于 `/v1/models` 和推理。调用 `DELETE /api/v1/workspaces/{workspace_id}/keys/{key_id}` 撤销。
+4. 也可以在匹配版本的源码目录执行 `python3 scripts/first-request.py` 列出可用模型。在全新美元实例上加上 `--model` 和准确的模型 ID 将执行第 2、3 步并发起一次计费调用。以相同输入重试脚本会复用创建标识，跳过第二次推理。
 
 非流式响应在调度后（包括供应商报错时）会包含 `x-niu-operation-id` 和 `x-niu-attempt-id` 响应头。流式响应在成功建立连接时包含这些 ID。每个 HTTP 请求还会接收或生成边缘关联请求头（`x-request-id`），并在响应中原样回传（包括分发前的 `401` 认证响应与 `503` 就绪检查响应）。兼容 OpenAI 的流式适配器会在结束事件处持久化完成状态和有效用量。当供应商支持时，请请求 `stream_options: {"include_usage": true}`；JavaScript SDK 会自动执行此操作。缺失或冲突的用量将保持未知状态，中断的流则保持不确定状态。超过 64 KiB 的 SSE 事件会被拒绝。`/readyz` 在有界超时内校验数据库连通性、内嵌迁移 Schema 版本一致性、活跃路由注册表解析以及加密密钥可用性；`/healthz` 报告进程存活状态。
 
 ## 商业工作空间配置
 
-商业请求开始前，实例管理员必须分别配置客户价格与消费能力，以及平台采购容量。创建工作空间、发放客户余额和标准价格授权都不会创建采购预算。
+付费使用前，请配置供应商路由、采购报价、标准售价和客户资金。核实实际可调用模型、账户余额、消费上限和密钥授权范围。仅限发现的密钥可读取模型目录，无权发起推理。调用中断后，先在活动记录与账本中核对请求和未结清预留，再决定是否重试。
 
-使用实例管理员凭据调用 `GET /admin/v1/organizations/{organization_id}/projects/{project_id}/budget?currency=USD`。`data` 为 null 表示尚未配置。请使用路由实际币种；系统不会自动换汇。
+### 发布运营主体信息
 
-对于缺失的预算，`POST /admin/v1/organizations/{organization_id}/projects/{project_id}/budget` 接受 `{"currency":"USD","limit_nanos":"0"}`。仅当平台明确授权采购支出为零，且路由采购费率为零时才使用零值；它不授权付费供给。付费供给的累计金额必须由管理员明确授权，并考虑已有承诺。金额单位为币种纳单位（一个币种单位等于 1,000,000,000 纳单位）。示例金额不是消费授权。管理员凭据和采购配置不得进入客户应用。
+进入「平台设置 → 基础设置 → 运营主体与政策」。默认的“牛元公司”和“Niu Ltd.”是示例，请按本实例核实的主体填写中英文法定名称、地址及公开邮箱并分别预览。正式发布前，`/privacy`、`/terms` 展示内置范本，草稿不公开。可分别配置 HTTPS 链接替代两份政策，另行填写退款与支持链接。撤回后恢复范本并隐藏已发布的联系链接。
 
-先读回配置，再发起新的有界请求，完成后检查请求记录与客户费用。采购容量缺失或耗尽返回 `503 service_not_ready`；客户余额不足仍返回 `402 budget_exceeded`。增加客户余额不能修复平台容量。目录中存在模型或已保存密钥，不代表服务已经就绪。详见[计费契约](https://github.com/niu-io/niu/blob/main/docs/architecture/billing.md)。
+确认发布前请核对实际日志与保留配置、供应商条款、支持流程、支付安排和适用地区的披露要求。范本无法确定真实主体及适用法律。每次发布请留存带日期的版本，服务变更时重新审查披露内容。
 
 ## 滚动部署、数据库迁移与可观测性
 
-若要在多网关实例之间执行零停机滚动升级：
+滚动升级前，先确认迁移后的数据库能让所有在用版本保持就绪。请参阅[安全回滚](#safe-rollback)和 [0.4.14 过渡版本](#serving-bridge-for-0414)。
 
-1. 将 `niu-gateway --migrate-only` 作为专用的预部署迁移任务运行。如果迁移失败，该任务会以非零状态码退出，现有的服务实例不受影响。
+1. 将 `niu-gateway --migrate-only` 作为专用的预部署迁移任务运行。如果迁移失败，请停止发布。此前的迁移可能已提交，旧版本可能不再就绪，请先核对迁移记录和服务状态。
 2. 可选运行 `niu-gateway --check-schema`（或使用 `NIU_SKIP_STARTUP_MIGRATIONS=true` 启动网关实例），以便应用实例在启动时验证数据库 Schema 版本完全匹配，而无需争用迁移锁。
 3. 使用 `GET /readyz`（`200 OK`）作为负载均衡器的流量准入检查，同时保留 `GET /healthz` 用于进程存活检查。
-4. 通过 `NIU_REQUEST_PAYLOAD_CAPTURE` 配置请求载荷采集策略：`default`（默认采集脱敏后的请求/响应体，除非客户端发送 `x-niu-log-payloads: false`）、`opt-in`（仅在发送 `x-niu-log-payloads: true` 时采集）或 `disabled`（从不采集载荷）。保留的载荷将在 24 小时后过期。
+4. 无法识别的值会关闭载荷采集。通过 `NIU_REQUEST_PAYLOAD_CAPTURE` 配置请求载荷采集策略：`default`（默认采集脱敏后的请求/响应体，除非客户端发送 `x-niu-log-payloads: false`）、`opt-in`（仅在发送 `x-niu-log-payloads: true` 时采集）或 `disabled`（从不采集载荷）。保留的载荷将在 24 小时后过期。
 5. 使用安装实例管理员 Bearer 令牌抓取 `GET /api/v1/metrics`。响应包含 `instance_id`（可通过 `NIU_INSTANCE_ID` 配置）和 `started_at_ms`，以便多实例监控抓取器区分副本并检测跨重启的进程计数器重置。
 
 ## 在控制台中管理密钥
@@ -275,8 +273,25 @@ docker compose up -d --build niu
 
 Before a rolling upgrade, check both images against an upgraded copy with
 `--check-schema`. Exact migration checks can refuse an older image even after
-an additive change. If either image is incompatible, drain writers and use a
-coordinated maintenance window. Prepare a compatible forward fix before switching.
+an additive change. For the specific release pair described below, use the
+reviewed bridge for overlap. Otherwise, if either image is incompatible,
+drain writers and use a coordinated maintenance window. Prepare a compatible
+forward fix before switching.
+
+The installer checks the installed image against a migrated backup during
+upgrade. Use `upgrade --require-rollback` to stop before changing the live image
+or applying migrations to the live database if that check fails. The default
+upgrade warns and continues. A schema match alone cannot confirm application
+compatibility. Exercise both versions with real traffic on an isolated copy.
+
+For a restore drill, use a separate Compose project, port and database volume.
+Keep the restored database offline from other writers. The non-root gateway
+must be able to read the mounted public `config/niu.example.toml`. A private
+umask can make a copied file unreadable in the container. Restore the original
+readable mode only on that public template. Keep `.env` owner-only. Verify
+`--check-schema`, `--check-encryption` and `/readyz`, then compare the exact
+attempts, debits, grants, prices, policy revisions and outstanding holds before
+considering a traffic switch.
 
 The installer verifies the selected rollback image against the live database
 before changing the image selection. It never restores a dump in place. Use
@@ -284,3 +299,38 @@ before changing the image selection. It never restores a dump in place. Use
 separate operator decision. Freeze writes, preserve the current database and
 transaction logs, recover into a separate database, and reconcile later
 authorizations, charges, transfers and provider receipts before switching.
+
+### Serving bridge for 0.4.14
+
+The stock 0.4.14 gateway rejects a database with the new migration receipts.
+To keep serving during this specific transition, build a temporary gateway
+from the **target checkout** with Git history and Python 3.12 or later.
+Use an unused directory outside the checkout.
+
+```sh
+git fetch origin tag v0.4.14
+python3 scripts/prepare-upgrade-bridge.py ../niu-bridge
+(cd ../niu-bridge && cargo build --locked --release -p niu-gateway)
+```
+
+The script extracts the pinned 0.4.14 commit and verifies the exact target
+migration set. Keep the bridge binary separate from both release artifacts.
+Its serving startup and readiness accept the original checksums plus an
+ordered prefix of the reviewed additions (0504, then 0531 through 0536).
+Its offline schema check still requires the original database. Never use
+the bridge for migrations, restore jobs or general version downgrades.
+
+1. Rehearse on a restored copy. Exercise both gateways with real traffic and
+   reconcile balances, holds, request receipts and stream completions.
+2. Back up the database. Deploy the bridge on the original schema, check
+   `/readyz` and route traffic to it. Drain all stock 0.4.14 replicas.
+3. Run the target gateway's `--migrate-only` once. Monitor bridge readiness
+   throughout. Run the target's `--check-schema` and `--check-encryption`.
+4. Admit ready target replicas gradually. Drain the bridge after in-flight
+   streams finish. If the rollout stalls, keep compatible serving replicas
+   up and inspect the applied prefix. Preserve all writes. Return to the
+   original binary only on a verified original schema with reconciled data.
+
+The bridge retains the older feature set. Keep new policy publication and
+other new workflows closed until every request reaches the target version.
+The single-container installer does not build or deploy this bridge.
