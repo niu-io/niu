@@ -36,9 +36,16 @@ within four seconds of the first individual write. In-flight database operations
 keep their own timeouts. See the [PostgreSQL error codes](https://www.postgresql.org/docs/17/errcodes-appendix.html)
 and [transaction retry guidance](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html).
 
+The original completion ID also has a separate, scoped write. Buffered responses,
+streams and interrupted streams use the same retry policy for that write. This
+keeps the returned ID usable with both generation lookup endpoints when a short
+lock previously prevented the ID from being saved. The ID may still be absent
+if the upstream did not provide a consistent value or the write never succeeded.
+Use the Niu attempt ID to check the ledger in that case. An ID alone does not
+establish usage or authorize a charge.
+
 Replaying a storage write never dispatches inference. A conflicting receipt,
-unknown commit outcome or missing usage cannot trigger this extra contention
-loop. Each ledger still checks its own immutable posting. Once the observation
+unknown commit outcome or missing usage alone cannot trigger a retry. Each ledger still checks its own immutable posting. Once the observation
 is durable, ordinary financial recovery can finish missing postings.
 
 A prolonged outage, an exhausted write budget or a stopped process can still

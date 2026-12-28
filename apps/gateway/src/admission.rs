@@ -607,19 +607,18 @@ fn completion_contention(error: &StoreError) -> bool {
     )
 }
 
-async fn persist_one_completion(
-    store: &Store,
-    priced_scope: Option<TenantScope>,
-    record: GatewayCompletion,
-) -> bool {
+async fn retry_completion_write<F: Future<Output = Result<(), StoreError>>>(
+    attempt_id: Uuid,
+    mut write: impl FnMut() -> F,
+) -> Result<(), StoreError> {
     // Each operation starts fresh with the existing database timeouts.
     // Back off outside any transaction and stagger simultaneous completions.
     let started = tokio::time::Instant::now();
-    let jitter = u64::from(record.attempt_id.as_bytes()[15] % 32);
+    let jitter = u64::from(attempt_id.as_bytes()[15] % 32);
     let mut delays = [50, 150, 350, 750].into_iter();
     loop {
-        let Err(error) = write_completions(store, priced_scope, vec![record.clone()]).await else {
-            return true;
+        let Err(error) = write().await else {
+            return Ok(());
         };
         if completion_contention(&error)
             && let Some(ms) = delays.next()
@@ -630,13 +629,41 @@ async fn persist_one_completion(
                 continue;
             }
         }
+        return Err(error);
+    }
+}
+
+// The scoped lookup ID is written separately from accounting. Preserve it
+// across the same transient errors, including on an interrupted stream.
+pub(crate) async fn persist_completion_id(
+    store: &Store,
+    scope: TenantScope,
+    attempt_id: Uuid,
+    id: &str,
+) -> Result<(), StoreError> {
+    retry_completion_write(attempt_id, || {
+        store.save_attempt_completion_id(scope, attempt_id, id)
+    })
+    .await
+}
+
+async fn persist_one_completion(
+    store: &Store,
+    priced_scope: Option<TenantScope>,
+    record: GatewayCompletion,
+) -> bool {
+    let result = retry_completion_write(record.attempt_id, || {
+        write_completions(store, priced_scope, vec![record.clone()])
+    })
+    .await;
+    if let Err(error) = &result {
         tracing::warn!(
             error = %error,
             attempt_id = %record.attempt_id,
             "gateway completion fallback could not be persisted"
         );
-        return false;
     }
+    result.is_ok()
 }
 
 async fn persist_completion_batch(

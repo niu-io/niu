@@ -2166,8 +2166,7 @@ pub(super) async fn finalize_response(
                         );
                     }
                     if let Some(cid) = completion_id
-                        && store
-                            .save_attempt_completion_id(scope, attempt_id, &cid)
+                        && crate::admission::persist_completion_id(&store, scope, attempt_id, &cid)
                             .await
                             .is_err()
                     {

@@ -493,9 +493,7 @@ impl StreamAttempt {
             invalid_output,
         } = observation;
         if let Some(cid) = completion_id.as_deref()
-            && self
-                .store
-                .save_attempt_completion_id(self.scope, self.id, cid)
+            && crate::admission::persist_completion_id(&self.store, self.scope, self.id, cid)
                 .await
                 .is_err()
         {
@@ -704,9 +702,7 @@ async fn persist_stream_failure_inner(
     // Preserve any verified real upstream completion_id already delivered
     // before mid-stream disconnect/failure without affecting failure billing.
     if let Some(cid) = completion_id.as_deref()
-        && context
-            .store
-            .save_attempt_completion_id(context.scope, context.id, cid)
+        && crate::admission::persist_completion_id(&context.store, context.scope, context.id, cid)
             .await
             .is_err()
     {

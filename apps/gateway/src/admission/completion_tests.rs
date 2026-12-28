@@ -74,3 +74,48 @@ async fn completion_contention_isolated_to_one_attempt(pool: PgPool) {
     assert!(!persist_one_completion(&store, None, conflicting).await);
     store.complete_gateway_batch(records).await.unwrap();
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn completion_id_survives_a_short_lock_without_replacing_a_saved_id(pool: PgPool) {
+    let options = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .options([("lock_timeout", "75ms")]);
+    let writer = Store::from_pool(PgPool::connect_with(options).await.unwrap());
+    let scope = writer.default_workspace().await.unwrap();
+    let (_, attempt_id) = writer
+        .prepare_gateway_attempt(scope, "fast", None, "original")
+        .await
+        .unwrap();
+    let mut guard = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM attempts WHERE id=$1 FOR UPDATE")
+        .bind(attempt_id)
+        .fetch_one(&mut *guard)
+        .await
+        .unwrap();
+    let save = persist_completion_id(&writer, scope, attempt_id, "chatcmpl-original");
+    tokio::pin!(save);
+    // The session lock timeout should expire while the write is still retryable.
+    assert!(
+        timeout(Duration::from_millis(180), &mut save)
+            .await
+            .is_err()
+    );
+    guard.rollback().await.unwrap();
+    timeout(Duration::from_secs(4), save)
+        .await
+        .unwrap()
+        .unwrap();
+
+    persist_completion_id(&writer, scope, attempt_id, "chatcmpl-other")
+        .await
+        .unwrap();
+    let saved: String = sqlx::query_scalar("SELECT completion_id FROM attempts WHERE id=$1")
+        .bind(attempt_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, "chatcmpl-original");
+}
