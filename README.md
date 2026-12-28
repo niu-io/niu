@@ -83,6 +83,8 @@ Use the same inputs and installation identity for retries. The script reuses the
 
 [`scripts/install.sh`](scripts/install.sh) backs up PostgreSQL and migrates a restored copy. It checks encryption with the target image and checks the upgraded copy with the installed image. Add `--require-rollback` to stop before cutover if the installed image cannot verify that copy. Without that flag a failed rollback preflight issues a warning and the upgrade proceeds. Plan a maintenance window and prepare a compatible forward fix for schema changes. Automatic and manual rollback both require the previous image to pass a read-only schema check. Neither restores an old dump over the live database. If the check fails, keep the database and select a compatible image with `rollback --version`. The legacy `--keep-data` flag is accepted.
 
+Choose a payload policy in `.env` before upgrading. Set `NIU_REQUEST_PAYLOAD_CAPTURE=disabled` to prevent request and response body capture or `opt-in` to require explicit opt-in. The default can retain sanitized bodies. The installer adds the missing setting to recognized stock 0.4.13–0.4.15 Compose templates. For a custom file, add `NIU_REQUEST_PAYLOAD_CAPTURE: ${NIU_REQUEST_PAYLOAD_CAPTURE:-default}` under `services.niu.environment`. Check `data.payload_capture` at `/api/v1/public/policies` after recreating the gateway. This setting does not delete existing records.
+
 ```sh
 # Upgrade an existing installation to a pinned release
 ./scripts/install.sh upgrade --version v0.4.15 --dir /opt/niu

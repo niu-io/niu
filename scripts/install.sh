@@ -181,6 +181,47 @@ get_env_var() {
   fi
 }
 
+# Older installations retain their original Compose file across upgrades.
+# Only add the missing forwarding line to byte-identical public templates.
+ensure_capture_policy() (
+  cd "$1"
+  local tmp requested effective
+  if [[ ! -L compose.yaml ]]; then
+    case "$(sha256_file compose.yaml)" in
+      fa982b19ece1bbc794469f4944ddb678c73d47d7cc7bdb8668289d72b3049078|\
+      7443b53aa976e90526ad965b169ec31f10d5bc5f0178d64837e2e25aec7e42ac|\
+      ad0b1dd7db78ddfdf3844c4a295d8577606e05c578b227367ad17c1c956d7a1d)
+        tmp="$(mktemp ./compose.yaml.XXXXXXXX)"
+        trap 'rm -f "$tmp"' EXIT
+        cp -p compose.yaml "$tmp"
+        awk '{print} /^      NIU_CONFIG_FILE:/ {
+          print "      NIU_REQUEST_PAYLOAD_CAPTURE: ${NIU_REQUEST_PAYLOAD_CAPTURE:-default}"
+        }' compose.yaml >"$tmp"
+        mv "$tmp" compose.yaml
+        echo "Updated the stock Compose template to forward the payload capture setting."
+        ;;
+    esac
+  fi
+  # Check the resolved service, including overrides. Never print the rendered
+  # config or the interpolation environment. Both can contain credentials.
+  requested="$(docker compose --env-file .env config --environment |
+    awk '/^NIU_REQUEST_PAYLOAD_CAPTURE=/ {sub(/^[^=]*=/, ""); print}')"
+  effective="$(docker compose --env-file .env config niu | awk '
+    /^  [^ ]/ {niu = ($0 == "  niu:")}
+    niu && /^    [^ ]/ {env = ($0 == "    environment:")}
+    niu && env && /^      NIU_REQUEST_PAYLOAD_CAPTURE:/ {
+      sub(/^      NIU_REQUEST_PAYLOAD_CAPTURE: */, "")
+      gsub(/^"|"$/, "")
+      print
+    }')"
+  if [[ -n "$requested" && "$effective" != "$requested" ]]; then
+    echo 'error: the niu service does not forward NIU_REQUEST_PAYLOAD_CAPTURE. Check your Compose environment and overrides before starting.' >&2
+    exit 1
+  elif [[ -z "$effective" ]]; then
+    echo 'warning: this Compose service omits NIU_REQUEST_PAYLOAD_CAPTURE. Eligible bodies can be retained by default.' >&2
+  fi
+)
+
 wait_for_ready() {
   local port="$1"
   local timeout_secs="${2:-60}"
@@ -350,6 +391,7 @@ cmd_install() {
   set_env_var "$env_file" NIU_VERSION "$tag"
   set_env_var "$env_file" NIU_IMAGE "$target_image"
 
+  ensure_capture_policy "$dir"
   echo "Installing Niu ${tag} in ${dir} ..."
   prepare_image "$dir" "$tag" "$target_image"
   (
@@ -470,6 +512,7 @@ cmd_upgrade() {
     fi
   )
 
+  ensure_capture_policy "$dir"
   (
     local next_env
     next_env="$(mktemp "${env_file}.upgrade.XXXXXXXX")"
@@ -550,6 +593,7 @@ cmd_rollback() {
     exit 1
   fi
 
+  ensure_capture_policy "$dir"
   echo "Rolling back Niu to ${rollback_image} ..."
   set_env_var "$env_file" NIU_IMAGE "$rollback_image"
   set_env_var "$env_file" NIU_VERSION "$rollback_tag"

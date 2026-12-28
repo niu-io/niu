@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Prepare the serving-only 0.4.14 bridge for the reviewed migration prefix.
+"""Prepare a serving-only bridge for a reviewed migration prefix.
 
-Run from a checkout with the published 0.4.14 commit available. This tool
+Run from a checkout with the selected base commit available. This tool
 only creates a new source directory. It never connects to a database.
 """
 
@@ -15,6 +15,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "d914742ba1c0c0c609d44696d78476088d3ed2ce"
+CANDIDATE = "23d358b6411e0ae2f76e10bab3098c86969817b7"
+# The earlier 0.4.15 candidate already carries migrations through 0534.
+FIRST_ADDITION = {BASE: 504, CANDIDATE: 535}
 MIGRATIONS = Path("crates/storage/migrations")
 # SQLx uses SHA-384 of the exact SQL bytes. Do not discover or accept new
 # versions at build time. Each change needs a separate compatibility review.
@@ -84,7 +87,7 @@ def digests(directory: Path) -> dict[str, str]:
     return {p.name: sha384(p.read_bytes()).hexdigest() for p in directory.glob("*.sql")}
 
 
-def prepare(destination: Path) -> None:
+def prepare(destination: Path, base: str) -> None:
     if destination.exists() or destination.is_symlink():
         raise SystemExit("Choose an unused destination.")
     if destination.resolve().is_relative_to(ROOT):
@@ -92,17 +95,17 @@ def prepare(destination: Path) -> None:
     with tempfile.TemporaryDirectory(dir=destination.parent) as work:
         source = Path(work) / "bridge"
         source.mkdir(mode=0o700)
-        extract_and_patch(source)
+        extract_and_patch(source, base)
         if destination.exists() or destination.is_symlink():
             raise SystemExit("The destination is already in use.")
         source.rename(destination)
-    print("Prepared the 0.4.14 serving bridge. Use a distinct artifact name and retain the original.")
+    print(f"Prepared the serving bridge for {base}. Use a distinct artifact name and retain the original.")
 
 
-def extract_and_patch(destination: Path) -> None:
+def extract_and_patch(destination: Path, base: str) -> None:
     with tempfile.TemporaryFile() as source:
         subprocess.run(
-            ["git", "--no-replace-objects", "archive", "--format=tar", BASE],
+            ["git", "--no-replace-objects", "archive", "--format=tar", base],
             cwd=ROOT, stdout=source, check=True,
         )
         source.seek(0)
@@ -110,7 +113,13 @@ def extract_and_patch(destination: Path) -> None:
             bundle.extractall(destination, filter="data")
 
     baseline = digests(destination / MIGRATIONS)
-    if baseline.keys() & APPROVED.keys() or digests(ROOT / MIGRATIONS) != baseline | APPROVED:
+    additions = {k: v for k, v in APPROVED.items() if int(k[:4]) >= FIRST_ADDITION[base]}
+    expected = baseline | additions
+    if (
+        baseline.keys() & additions.keys()
+        or digests(ROOT / MIGRATIONS) != expected
+        or not APPROVED.items() <= expected.items()
+    ):
         raise SystemExit("Unreviewed migration set. Do not build or deploy this directory.")
 
     storage = destination / "crates/storage/src/lib.rs"
@@ -123,7 +132,7 @@ def extract_and_patch(destination: Path) -> None:
     end = code.index("        let expected: Vec<_> = MIGRATOR", start)
     approved = "\n".join(
         f'                ({int(name.split("_")[0])}, "{digest}"),'
-        for name, digest in APPROVED.items()
+        for name, digest in additions.items()
     )
     storage.write_text(
         code[:start] + VALIDATOR + code[start:end]
@@ -138,4 +147,7 @@ def extract_and_patch(destination: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="new source directory outside your checkout")
-    prepare(parser.parse_args().destination)
+    parser.add_argument("--base-commit", choices=tuple(FIRST_ADDITION), default=BASE,
+                        help="Reviewed source commit matching the running gateway (default 0.4.14)")
+    args = parser.parse_args()
+    prepare(args.destination, args.base_commit)

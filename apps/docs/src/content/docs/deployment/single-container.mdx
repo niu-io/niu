@@ -300,6 +300,22 @@ separate operator decision. Freeze writes, preserve the current database and
 transaction logs, recover into a separate database, and reconcile later
 authorizations, charges, transfers and provider receipts before switching.
 
+### Verify capture settings across upgrades
+
+Choose `NIU_REQUEST_PAYLOAD_CAPTURE` in the installation's `.env` before starting
+or upgrading. Use `disabled` to prevent new body capture. Accounting records
+remain available. The installer adds forwarding to unmodified 0.4.13, 0.4.14
+and early 0.4.15 Compose templates. It leaves custom files intact. Include
+this entry under `services.niu.environment` on custom installations.
+
+```yaml
+NIU_REQUEST_PAYLOAD_CAPTURE: ${NIU_REQUEST_PAYLOAD_CAPTURE:-default}
+```
+
+Check overrides, recreate the gateway, and verify `data.payload_capture` in
+`GET /api/v1/public/policies`. A value in the shell can override `.env`.
+A rollback to a gateway without this endpoint needs independent verification.
+
 ### Serving bridge for 0.4.14
 
 The stock 0.4.14 gateway rejects a database with the new migration receipts.
@@ -320,13 +336,22 @@ ordered prefix of the reviewed additions (0504, then 0531 through 0536).
 Its offline schema check still requires the original database. Never use
 the bridge for migrations, restore jobs or general version downgrades.
 
+For the earlier 0.4.15 candidate at `23d358b6411e0ae2f76e10bab3098c86969817b7`,
+fetch that exact commit and add `--base-commit 23d358b6411e0ae2f76e10bab3098c86969817b7`
+to the preparation command. This build verifies receipts through 0534 as its
+baseline and accepts only 0535 followed by 0536 during expansion. Verify the
+running commit before choosing a base. Other builds require a separate review.
+
 1. Rehearse on a restored copy. Exercise both gateways with real traffic and
    reconcile balances, holds, request receipts and stream completions.
-2. Back up the database. Deploy the bridge on the original schema, check
-   `/readyz` and route traffic to it. Drain all stock 0.4.14 replicas.
+2. Back up the database. Use `NIU_DISABLE_CATALOG_SYNC=true` on the temporary
+   bridge so the older refresh job cannot invalidate model readiness during
+   the transition. Deploy it on the original schema, check `/readyz` and the
+   callable catalog, and route traffic to it. Drain all stock replicas.
 3. Run the target gateway's `--migrate-only` once. Monitor bridge readiness
    throughout. Run the target's `--check-schema` and `--check-encryption`.
-4. Admit ready target replicas gradually. Drain the bridge after in-flight
+4. Use the normal sync settings on the target. Admit ready target replicas
+   gradually. Drain the bridge after in-flight
    streams finish. If the rollout stalls, keep compatible serving replicas
    up and inspect the applied prefix. Preserve all writes. Return to the
    original binary only on a verified original schema with reconciled data.
