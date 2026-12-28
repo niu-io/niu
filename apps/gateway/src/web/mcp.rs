@@ -613,7 +613,7 @@ fn handle_initialize(params: &Value) -> Value {
             "name": "niu",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Hosted Niu Streamable HTTP MCP server. Connect with 1-click OAuth 2.1 (PKCE + DCR via /.well-known/oauth-protected-resource) or pass `Authorization: Bearer niu_...` (or `x-niu-api-key`) on HTTP requests; pass `?discovery=public` for unauthenticated metadata/catalog inspection. Use `inspect_key`, `get_credits`, `list_models`, and `list_catalog_models` to discover workspace grants, balances, protocol capabilities, and customer pricing. Call `create_chat_completion` or `compare_models` with explicit model IDs, and use `get_generation` or `list_recent_requests` to inspect latency phases, tokens, and customer charges. By default `tools/list` exposes the lean `core` toolset; pass `?toolsets=all` (or `X-Niu-Mcp-Toolsets: all`) to list Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Each model call is a billed Niu request; Niu never chooses or substitutes a model."
+        "instructions": "Hosted Niu Streamable HTTP MCP server. Connect with 1-click OAuth 2.1 (PKCE + DCR via /.well-known/oauth-protected-resource) or pass `Authorization: Bearer niu_...` (or `x-niu-api-key`) on HTTP requests; pass `?discovery=public` for unauthenticated metadata/catalog inspection. Use `inspect_key`, `get_credits`, `list_models`, and `list_catalog_models` to discover workspace grants, balances, protocol capabilities, and customer pricing. Choose a callable model by capability. Use create_chat_completion or compare_models for chat_completions, generate_content for Gemini generate_content and create_image for image_generation. For responses or messages enable core,native_protocols. Inspect get_generation or list_recent_requests for usage and charges. By default `tools/list` exposes the lean `core` toolset; pass `?toolsets=all` (or `X-Niu-Mcp-Toolsets: all`) to list Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Each model call is a billed Niu request; Niu never chooses or substitutes a model."
     })
 }
 
@@ -908,43 +908,21 @@ fn filter_models_payload(mut payload: Value, args: &Map<String, Value>) -> Value
                     return false;
                 }
             }
-            if callable_only && item.get("callable").and_then(Value::as_bool) == Some(false) {
+            if callable_only && item.get("callable").and_then(Value::as_bool) != Some(true) {
                 return false;
             }
             if let Some(ref proto) = protocol {
-                let caps = item.get("capabilities");
-                let supported = match proto.as_str() {
-                    "chat" | "chat_completions" => caps
-                        .and_then(|c| c.get("chat_completions"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                    "responses" => caps
-                        .and_then(|c| c.get("responses"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    "messages" => caps
-                        .and_then(|c| c.get("messages"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    "embeddings" => caps
-                        .and_then(|c| c.get("embeddings"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    "generate_content" => caps
-                        .and_then(|c| c.get("generate_content"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    "image" | "image_generation" => caps
-                        .and_then(|c| c.get("image_generation"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    "video" => caps
-                        .and_then(|c| c.get("video"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    _ => true,
+                let capability = match proto.as_str() {
+                    "chat" => "chat_completions",
+                    "image" => "image_generation",
+                    name => name,
                 };
-                if !supported {
+                if item
+                    .get("capabilities")
+                    .and_then(|caps| caps.get(capability))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+                {
                     return false;
                 }
             }
@@ -1024,7 +1002,8 @@ async fn execute_tool(
                 "next_steps": [
                     "Connect directly to /mcp in any OAuth 2.1 MCP client (Cursor, Claude Desktop, VS Code, Claude Code) for 1-click browser approval via /connect.",
                     "For headless agents, pass `Authorization: Bearer niu_...` (or `x-niu-api-key`) on POST /mcp requests.",
-                    "Call `inspect_key`, `get_credits`, and `list_models` to verify accessible models and balances."
+                    "Call inspect_key, get_credits and list_models with callable_only=true to verify permissions, balances and protocol support.",
+                    "Match chat_completions to create_chat_completion, generate_content to generate_content and image_generation to create_image. Use core,native_protocols for Responses and Messages. If no model matches, report the unavailable capability before spending."
                 ]
             }))
         }
@@ -1716,7 +1695,7 @@ fn handle_prompt_get(params: &Value) -> Result<Value, RpcFailure> {
             let system = optional_str(&args, "system").map_err(|e| RpcFailure::new(-32602, e))?;
             let context = optional_str(&args, "context").map_err(|e| RpcFailure::new(-32602, e))?;
             let mut parts = vec![format!(
-                "Call Niu's create_chat_completion tool with model \"{model}\"."
+                "Check list_models for the explicit model {model:?}. For chat_completions use create_chat_completion, for generate_content use generate_content. For a Responses or Messages model use the matching native_protocols tool. If it is unavailable, report the missing capability without substituting a model."
             )];
             if let Some(sys) = system {
                 parts.push(format!("Include a system message: {sys:?}."));
@@ -1929,7 +1908,7 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                     "properties": {
                         "search": { "type": "string", "description": "Optional case-insensitive substring filter on model id or name." },
                         "protocol": { "type": "string", "enum": ["chat_completions", "responses", "messages", "embeddings", "generate_content", "image_generation", "video"] },
-                        "callable_only": { "type": "boolean", "description": "When true, filter out models with callable=false." },
+                        "callable_only": { "type": "boolean", "description": "Require explicit callable=true evidence." },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
                     },
                     "additionalProperties": false
@@ -1942,6 +1921,7 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "search": { "type": "string" },
+                        "callable_only": { "type": "boolean", "description": "Require explicit callable=true evidence." },
                         "protocol": { "type": "string", "enum": ["chat_completions", "responses", "messages", "embeddings", "generate_content", "image_generation", "video"] },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
                     },
@@ -2257,6 +2237,23 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
             }),
         ]);
     }
+    for tool in &mut tools {
+        if matches!(
+            tool["name"].as_str(),
+            Some(
+                "create_message"
+                    | "create_response"
+                    | "generate_content"
+                    | "create_image"
+                    | "create_embeddings"
+            )
+        ) {
+            tool["inputSchema"]["properties"]["log_payloads"] = json!({
+                "type": "boolean",
+                "description": "Set false to disable request and response body retention. A transport opt-out always wins."
+            });
+        }
+    }
     tools.retain(|tool| {
         tool["name"]
             .as_str()
@@ -2276,6 +2273,37 @@ mod tests {
         assert_eq!(format_nanos_decimal(97_930_000_000), "97.93");
         assert_eq!(format_nanos_decimal(2_500_000), "0.0025");
         assert_eq!(format_nanos_decimal(-12_345_000_000), "-12.345");
+    }
+
+    #[test]
+    fn core_discovery_requires_explicit_capabilities_and_honors_opt_out() {
+        let tools = tool_definitions(&resolve_toolsets(&McpQuery::default(), &HeaderMap::new()));
+        for name in [
+            "create_chat_completion",
+            "compare_models",
+            "generate_content",
+            "create_image",
+        ] {
+            assert!(tools.iter().any(|tool| tool["name"] == name
+                && tool["inputSchema"]["properties"]["log_payloads"]["type"] == "boolean"));
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("x-niu-log-payloads", HeaderValue::from_static("false"));
+        let args = json!({"log_payloads":true,"protocol":"chat_completions","callable_only":true});
+        let args = args.as_object().unwrap();
+        assert_eq!(
+            inference_options(&headers, args).unwrap(),
+            vec![("x-niu-log-payloads", "false".into())]
+        );
+        let filtered = filter_models_payload(
+            json!({"data":[
+                {"callable":true},{"capabilities":{"chat_completions":true}},
+                {"id":"ready","callable":true,"capabilities":{"chat_completions":true}}
+            ]}),
+            args,
+        );
+        assert_eq!(filtered["data"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["data"][0]["id"], "ready");
     }
 
     #[test]

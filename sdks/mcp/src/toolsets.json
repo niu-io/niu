@@ -62,6 +62,7 @@
       "native_protocols"
     ],
     "generate_content": [
+      "core",
       "native_protocols"
     ],
     "create_systemone": [
@@ -71,6 +72,7 @@
       "native_protocols"
     ],
     "create_image": [
+      "core",
       "native_protocols",
       "media"
     ],

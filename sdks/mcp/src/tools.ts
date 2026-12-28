@@ -113,7 +113,7 @@ export async function callTool(
       case "list_catalog_models": {
         const filter = parseListCatalogModelsArgs(raw);
         const result = await listCatalogModels(client);
-        return text(JSON.stringify(augmentModelsPricing(filterCatalogModelsResult(result, filter))));
+        return text(JSON.stringify(augmentModelsPricing(filterModelsResult(result, filter, true))));
       }
       case "get_generation": {
         const input = parseObjectArgs(raw, ["id"], "get_generation");
@@ -451,66 +451,36 @@ function parseRoutingContext(value: unknown): RoutingContext | undefined {
   };
 }
 
-function parseListModelsArgs(raw: unknown): { search?: string; pricedOnly?: boolean } {
-  const input = parseObjectArgs(raw, ["search", "priced_only"], "list_models");
-  const search = optionalString(input.search, "search")?.toLowerCase();
-  const pricedOnly = optionalBoolean(input.priced_only, "priced_only");
-  return { search, pricedOnly };
+type DiscoveryFilters = {
+  search?: string;
+  pricedOnly?: boolean;
+  callableOnly?: boolean;
+  protocol?: string;
+  capability?: string;
+};
+
+function parseListModelsArgs(raw: unknown): DiscoveryFilters {
+  const input = parseObjectArgs(raw, ["search", "priced_only", "protocol", "callable_only"], "list_models");
+  return {
+    search: optionalString(input.search, "search")?.toLowerCase(),
+    pricedOnly: optionalBoolean(input.priced_only, "priced_only"),
+    callableOnly: optionalBoolean(input.callable_only, "callable_only"),
+    protocol: optionalString(input.protocol, "protocol"),
+  };
 }
 
-function filterModelsResult(
-  result: unknown,
-  filter: { search?: string; pricedOnly?: boolean },
-): unknown {
-  if (!filter.search && !filter.pricedOnly) return result;
-  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
-  const record = result as { object?: unknown; data?: unknown };
-  if (!Array.isArray(record.data)) return result;
-  const filtered = record.data.filter((item) => {
-    if (item === null || typeof item !== "object") return false;
-    const model = item as { id?: unknown; customer_pricing?: unknown };
-    if (filter.search) {
-      const id = typeof model.id === "string" ? model.id.toLowerCase() : "";
-      if (!id.includes(filter.search)) return false;
-    }
-    if (filter.pricedOnly && (model.customer_pricing === null || model.customer_pricing === undefined)) {
-      return false;
-    }
-    return true;
-  });
-  return { ...record, data: filtered };
+function parseListCatalogModelsArgs(raw: unknown): DiscoveryFilters {
+  const input = parseObjectArgs(raw, ["search", "capability", "protocol", "callable_only"], "list_catalog_models");
+  return {
+    search: optionalString(input.search, "search")?.toLowerCase(),
+    callableOnly: optionalBoolean(input.callable_only, "callable_only"),
+    protocol: optionalString(input.protocol, "protocol"),
+    capability: optionalString(input.capability, "capability"),
+  };
 }
 
-function parseListCatalogModelsArgs(raw: unknown): { search?: string; capability?: string } {
-  const input = parseObjectArgs(raw, ["search", "capability"], "list_catalog_models");
-  const search = optionalString(input.search, "search")?.toLowerCase();
-  const capability = optionalString(input.capability, "capability");
-  if (
-    capability !== undefined &&
-    ![
-      "chat_completions",
-      "streaming",
-      "embeddings",
-      "messages",
-      "messages_streaming",
-      "generate_content",
-      "generate_content_streaming",
-      "responses",
-      "image_generation",
-    ].includes(capability)
-  ) {
-    throw new Error(
-      "capability must be one of chat_completions, streaming, embeddings, messages, messages_streaming, generate_content, generate_content_streaming, responses, image_generation",
-    );
-  }
-  return { search, capability };
-}
-
-function filterCatalogModelsResult(
-  result: unknown,
-  filter: { search?: string; capability?: string },
-): unknown {
-  if (!filter.search && !filter.capability) return result;
+function filterModelsResult(result: unknown, filter: DiscoveryFilters, catalog = false): unknown {
+  if (!filter.search && !filter.pricedOnly && !filter.callableOnly && !filter.protocol && !filter.capability) return result;
   if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
   const record = result as { object?: unknown; data?: unknown };
   if (!Array.isArray(record.data)) return result;
@@ -518,17 +488,22 @@ function filterCatalogModelsResult(
     if (item === null || typeof item !== "object") return false;
     const model = item as {
       id?: unknown;
+      name?: unknown;
       catalog?: unknown;
+      customer_pricing?: unknown;
+      callable?: boolean;
       capabilities?: Record<string, unknown>;
     };
     if (filter.search) {
-      const haystack = JSON.stringify({ id: model.id, catalog: model.catalog }).toLowerCase();
+      const haystack = JSON.stringify([model.id, model.name, catalog ? model.catalog : null]).toLowerCase();
       if (!haystack.includes(filter.search)) return false;
     }
-    if (filter.capability) {
-      if (model.capabilities?.[filter.capability] !== true) return false;
-    }
-    return true;
+    if (filter.pricedOnly && model.customer_pricing == null) return false;
+    if (filter.callableOnly && model.callable !== true) return false;
+    if (filter.capability && model.capabilities?.[filter.capability] !== true) return false;
+    const protocol = filter.protocol === "chat" ? "chat_completions" :
+      filter.protocol === "image" ? "image_generation" : filter.protocol;
+    return !protocol || model.capabilities?.[protocol] === true;
   });
   return { ...record, data: filtered };
 }
@@ -1268,23 +1243,10 @@ function parseGenerateContentArgs(raw: unknown): {
   body: Record<string, unknown>;
   options: GatewayRequestOptions;
 } {
-  const input = parseObjectArgs(
-    raw,
-    [
-      "model",
-      "contents",
-      "systemInstruction",
-      "tools",
-      "toolConfig",
-      "generationConfig",
-      "log_payloads",
-      "evaluation",
-      "routing_context",
-      "task_id",
-    ],
-    "generate_content",
-    MAX_MULTIMODAL_ARGUMENTS,
-  );
+  enforceMaxArguments(raw, "generate_content", MAX_MULTIMODAL_ARGUMENTS);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("generate_content requires an object");
+  const input = raw as Record<string, unknown>;
+  if (Object.keys(input).some(key => PROTO_KEYS.has(key))) throw new Error("Invalid Gemini request field");
   const model = assertModelName(input.model, "model");
   if (!Array.isArray(input.contents) || input.contents.length === 0) {
     throw new Error("contents are required");
@@ -1297,13 +1259,9 @@ function parseGenerateContentArgs(raw: unknown): {
   ) {
     throw new Error("generationConfig must be an object when provided");
   }
-  const body: Record<string, unknown> = {
-    contents: input.contents,
-    ...(input.generationConfig !== undefined ? { generationConfig: input.generationConfig } : {}),
-    ...(input.systemInstruction !== undefined ? { systemInstruction: input.systemInstruction } : {}),
-    ...(input.tools !== undefined ? { tools: input.tools } : {}),
-    ...(input.toolConfig !== undefined ? { toolConfig: input.toolConfig } : {}),
-  };
+  const body = { ...input };
+  delete body.model;
+  for (const key of CHAT_OPTION_KEYS) delete body[key];
   return {
     model,
     body,
@@ -2270,6 +2228,11 @@ export const toolDefinitions = [
       type: "object",
       additionalProperties: false,
       properties: {
+        protocol: {
+          type: "string",
+          enum: ["chat_completions", "responses", "messages", "embeddings", "generate_content", "image_generation", "video"],
+        },
+        callable_only: { type: "boolean", description: "Require explicit callable=true evidence." },
         search: {
           type: "string",
           description: "Optional case-insensitive substring filter on model id.",
@@ -2289,6 +2252,11 @@ export const toolDefinitions = [
       type: "object",
       additionalProperties: false,
       properties: {
+        protocol: {
+          type: "string",
+          enum: ["chat_completions", "responses", "messages", "embeddings", "generate_content", "image_generation", "video"],
+        },
+        callable_only: { type: "boolean", description: "Require explicit callable=true evidence." },
         search: {
           type: "string",
           description: "Optional case-insensitive substring filter on model id or catalog metadata.",
@@ -2617,7 +2585,7 @@ export const toolDefinitions = [
       "Call Niu's native Gemini GenerateContent endpoint (/v1beta/models/{model}:generateContent) on routes with supports_generate_content enabled. Supports client functionDeclarations, toolConfig, thinkingConfig, responseMimeType/responseSchema, and unpriced inlineData.",
     inputSchema: {
       type: "object",
-      additionalProperties: false,
+      additionalProperties: true,
       required: ["model", "contents"],
       properties: {
         model: { type: "string", minLength: 1 },
@@ -2740,7 +2708,7 @@ export const toolDefinitions = [
   {
     name: "create_image",
     description:
-      "Generate an image via Niu's OpenAI-compatible /v1/images/generations endpoint using an explicit image-capable model ID from list_models (with capabilities.image_generation === true). Supports both OpenRouter chat-image models (transparently bridged) and direct OpenAI-compatible image routes. Pass output_path to save decoded image bytes to disk cleanly without bloating context.",
+      "Generate an image via Niu's OpenAI-compatible /v1/images/generations endpoint using an explicit image-capable model ID from list_models (with capabilities.image_generation === true). Supports direct image routes, Gemini and compatible chat-image bridges. Pass output_path to save decoded image bytes to disk cleanly without bloating context.",
     inputSchema: {
       type: "object",
       additionalProperties: true,

@@ -656,7 +656,7 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
 
   assert.equal(toolDefinitions.length, 58);
   assert.ok(coreToolDefinitions.length <= 16, `expected <= 16 core tools, got ${coreToolDefinitions.length}`);
-  assert.equal(coreToolDefinitions.length, 14);
+  assert.equal(coreToolDefinitions.length, 16);
   assert.ok(toolDefinitions.some((tool) => tool.name === 'create_image'));
   assert.ok(toolDefinitions.some((tool) => tool.name === 'create_systemone'));
   assert.ok(coreToolDefinitions.some((tool) => tool.name === 'connect_guide'));
@@ -1215,7 +1215,7 @@ test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and -
   );
   assert.deepEqual(cliSpaceConfig.toolsets, ['core', 'video']);
 
-  // Default tools/list exposes only lean core set (14 tools <= 16)
+  // Default tools/list exposes only lean core set (16 tools)
   const coreClient = {
     baseURL: 'https://niu.io/v1',
     apiKey: 'workspace-key',
@@ -1224,7 +1224,7 @@ test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and -
   const listedDefault = JSON.parse(await dispatch(coreClient, rpc('tools/list', {})));
   const defaultNames = listedDefault.result.tools.map((t) => t.name);
   assert.ok(defaultNames.length <= 16, `expected <= 16 tools by default, got ${defaultNames.length}`);
-  assert.equal(defaultNames.length, 14);
+  assert.equal(defaultNames.length, 16);
   for (const required of [
     'connect_guide',
     'list_profiles',
@@ -1236,6 +1236,8 @@ test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and -
     'create_chat_completion',
     'compare_models',
     'list_recent_requests',
+    'generate_content',
+    'create_image',
     'get_generation',
     'list_pools',
     'get_pool',
@@ -1252,7 +1254,7 @@ test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and -
   const allClient = { ...coreClient, toolsets: ALL_TOOLSET_GROUPS };
   const listedAll = JSON.parse(await dispatch(allClient, rpc('tools/list', {})));
   assert.equal(listedAll.result.tools.length, 58);
-  assert.equal(getToolDefinitions(['core', 'video']).length, 26);
+  assert.equal(getToolDefinitions(['core', 'video']).length, 28);
 });
 
 test('create_systemone validates typed question objects, rejects bare strings, and forwards TypeSafe headers', async () => {
