@@ -16,6 +16,7 @@ pub(crate) mod image_evidence;
 mod models;
 pub(crate) mod onboarding;
 pub(crate) mod price_sources;
+mod probe_evidence;
 pub(crate) mod publication;
 pub(crate) mod route_pools;
 mod settlement_quote;

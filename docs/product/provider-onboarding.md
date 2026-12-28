@@ -142,4 +142,10 @@ In **Edit rates**, set the fee per completed request in the quote currency. Ente
 
 The provider API uses `purchase_request_fee_nanos` for the fee on a text offer or a source `settlement_quote`. A revision with an existing positive fee requires explicit resubmission, including an explicit zero to remove it. The separate customer field is `request_fee_nanos`. Publishing at cost includes the fee when creating a missing price. Editing a purchase never rewrites a customer price or historical attempt.
 
-A probe reserves the fee plus a bounded token estimate in the authorized currency. If that exceeds the cap, the quote remains available for manual verification. The operator can choose a higher cap within the platform limit. No automatic retry increases the authorized amount.
+A probe reserves the request fee plus a token allowance in the authorized currency. If the reservation exceeds the remaining authorization, the gateway skips the request. An operator can choose a higher cap within the platform limit. No automatic retry increases the authorization.
+
+### Read a verification result
+
+OpenAI-compatible chat probes and native Messages and Responses checks allow for up to 128 input tokens in their reservation, including the Provider's chat template. An OpenRouter Qwen3 check with optional reasoning requests a short visible reply and limits generation to 32 tokens including reasoning. It sends the template instruction and asks OpenRouter to disable reasoning on Chat and Responses. These instructions apply only to verification. Normal client requests keep their own choices.
+
+Provider-added input can exceed the allowance. A paid response can therefore cost more than its reservation. Niu records the actual cost even when a reply contains only reasoning, is from a different model or exceeds the token allowance. None of these replies qualifies the route. Missing settlement evidence leaves the expense pending reconciliation. If the actual cost exceeds the reservation, the job stops making paid requests and an automatic recovery grant that funded the overrun expires. Review the expense before starting a new job. Repeating the same idempotency key reads back the recorded result.

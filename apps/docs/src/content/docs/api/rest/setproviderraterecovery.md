@@ -7,7 +7,7 @@ description: "PUT /api/v1/admin/providers/connections/{id}/recovery"
 
 `PUT /api/v1/admin/providers/connections/{id}/recovery`
 
-Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.
+Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. An actual cost above its reservation ends the affected grant early. There is no automatic renewal or reuse of single-run budgets.
 
 Operation: `setProviderRateRecovery`.
 
@@ -178,6 +178,6 @@ Key or decision changed, or key not eligible
 
 ## Behavior and supported scope
 
-Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.
+Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. An actual cost above its reservation ends the affected grant early. There is no automatic renewal or reuse of single-run budgets.
 
 **Supported scope:** implemented

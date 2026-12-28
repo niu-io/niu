@@ -53,10 +53,13 @@ const MAX_CATALOG_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 const JOB_LEASE_SECONDS: i64 = 120;
 
-/// Verified upstream token caps for a bounded onboarding probe.
-/// Paid probes are ONLY dispatched when the upstream protocol & model enforce
-/// a verifiable hard cap on BOTH visible output and thinking/reasoning tokens
-/// (never guessing a fixed constant like 256 reasoning tokens).
+/// Chat templates and routing instructions count as input even for a one-line
+/// probe. Unlike the generation limit, this is a reservation allowance. Check
+/// reported usage before accepting evidence, including on compatible proxies.
+pub(super) const TEMPLATED_PROBE_INPUT_TOKENS: i64 = 128;
+
+/// Reserve an input allowance and enforce a combined upstream generation
+/// limit for visible and reasoning tokens. Never guess a thinking budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProbeHardCap {
     pub(crate) max_prompt_tokens: i64,
@@ -2245,7 +2248,7 @@ struct ExtractedProbeUsage {
 /// upper bound on BOTH visible output and thinking/reasoning tokens, with a
 /// verifiable token unit and budget-matching currency.
 /// Returns `None` for models with mandatory/uncapped reasoning tokens, non-token
-/// pricing, non-chat models, or currency mismatch — preventing any surprise overrun!
+/// pricing, non-chat models, or currency mismatch.
 pub(crate) fn verifiable_probe_hard_cap(
     adapter: &str,
     api_base: &str,
@@ -2405,7 +2408,7 @@ pub(crate) fn verifiable_probe_hard_cap(
                     96
                 };
                 return Some(ProbeHardCap {
-                    max_prompt_tokens: 64,
+                    max_prompt_tokens: TEMPLATED_PROBE_INPUT_TOKENS,
                     max_output_tokens,
                     max_thinking_tokens: 0,
                     gemini_disable_thinking: false,
@@ -2413,7 +2416,7 @@ pub(crate) fn verifiable_probe_hard_cap(
                 });
             }
             // OpenAI-compatible endpoints: skip reasoning models whose reasoning tokens
-            // are not strictly bounded by `max_tokens: 8` across third-party gateways.
+            // are not strictly bounded by `max_tokens` across third-party gateways.
             let is_reasoning_model = lower.starts_with("o1")
                 || lower.starts_with("o3")
                 || lower.starts_with("o4")
@@ -2426,8 +2429,12 @@ pub(crate) fn verifiable_probe_hard_cap(
                 return None;
             }
             Some(ProbeHardCap {
-                max_prompt_tokens: 64,
-                max_output_tokens: 8,
+                max_prompt_tokens: TEMPLATED_PROBE_INPUT_TOKENS,
+                max_output_tokens: if openrouter_qwen(adapter, api_base, &lower) {
+                    32
+                } else {
+                    8
+                },
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
                 text_only_modality: false,
@@ -2795,8 +2802,15 @@ impl VerifiedProbeRates {
             .unwrap_or_default()
     }
 
-    /// Exact conservative pre-dispatch upper bound in currency nanounits using
-    /// ONLY a verified upstream `ProbeHardCap` (never a magic constant).
+    pub(super) fn probe_snapshot(&self, cap: &ProbeHardCap) -> Value {
+        let mut snapshot = self.rate_snapshot.clone();
+        snapshot["bound_input_tokens"] = json!(cap.max_prompt_tokens);
+        snapshot["bound_output_tokens"] = json!(cap.max_output_tokens);
+        snapshot["bound_thinking_tokens"] = json!(cap.max_thinking_tokens);
+        snapshot
+    }
+
+    /// Cost of the reserved token envelope at the highest applicable rates.
     pub(crate) fn conservative_probe_bound_nanos(&self, cap: &ProbeHardCap) -> Option<i64> {
         let mut max_prompt = self
             .prompt_rate_per_1m_nanos
@@ -3076,6 +3090,18 @@ fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUs
     }
 }
 
+pub(super) fn visible_text(part: &Value) -> bool {
+    part.get("thought").and_then(Value::as_bool) != Some(true)
+        && !matches!(
+            part["type"].as_str(),
+            Some("thinking" | "reasoning" | "thinking_delta")
+        )
+        && part
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
 /// Verify that a 2xx probe response actually returned non-empty protocol-specific
 /// generation output. Empty candidates/choices/parts never verify.
 fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
@@ -3089,10 +3115,8 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
                         .and_then(Value::as_array)
                         .is_some_and(|parts| {
                             parts.iter().any(|part| {
-                                part.get("text")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|t| !t.trim().is_empty())
-                                    || part.get("functionCall").is_some()
+                                visible_text(part)
+                                    || part.get("functionCall").is_some_and(Value::is_object)
                             })
                         })
                 })
@@ -3102,10 +3126,7 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|blocks| {
                 blocks.iter().any(|b| {
-                    b.get("text")
-                        .and_then(Value::as_str)
-                        .is_some_and(|t| !t.trim().is_empty())
-                        || b.get("type").and_then(Value::as_str) == Some("tool_use")
+                    visible_text(b) || b.get("type").and_then(Value::as_str) == Some("tool_use")
                 })
             }),
         _ => parsed
@@ -3121,7 +3142,7 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
                     let has_parts = msg
                         .and_then(|m| m.get("content"))
                         .and_then(Value::as_array)
-                        .is_some_and(|arr| !arr.is_empty());
+                        .is_some_and(|arr| arr.iter().any(visible_text));
                     let has_tools = msg
                         .and_then(|m| m.get("tool_calls"))
                         .and_then(Value::as_array)
@@ -3158,7 +3179,10 @@ fn snapshot_suffix(s: &str) -> bool {
 }
 
 /// A pinned ID must match exactly. Do not accept a different model variant.
-fn response_model_matches_probed(upstream_model: &str, response_model: Option<&str>) -> bool {
+pub(super) fn response_model_matches_probed(
+    upstream_model: &str,
+    response_model: Option<&str>,
+) -> bool {
     let Some(reported_raw) = response_model.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
@@ -3332,6 +3356,101 @@ fn build_systemone_probe_payload(upstream_model: &str) -> Value {
     })
 }
 
+fn qwen3(model: &str) -> bool {
+    model
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("qwen3"))
+}
+
+pub(super) fn probe_instruction(model: &str) -> &'static str {
+    if qwen3(model) {
+        "Reply with OK. /no_think"
+    } else {
+        "Reply with OK."
+    }
+}
+
+pub(super) fn openrouter_qwen(adapter: &str, api_base: &str, model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    qwen3(&lower)
+        && !lower.contains("thinking")
+        && !lower.contains("instruct")
+        && !lower.contains("coder")
+        && (adapter == "openrouter" || public_rates::host(api_base) == "openrouter.ai")
+}
+
+fn chat_probe_body(adapter: &str, api_base: &str, model: &str, cap: &ProbeHardCap) -> Value {
+    let disable_reasoning = !cap.text_only_modality && openrouter_qwen(adapter, api_base, model);
+    let prompt = probe_instruction(model);
+    let mut body = json!({
+        "model": model,
+        "max_tokens": cap.max_output_tokens,
+        "messages": [{"role": "user", "content": prompt}]
+    });
+    if cap.text_only_modality {
+        body["modalities"] = json!(["text"]);
+    } else if disable_reasoning {
+        // Some endpoints honor only the template suffix, others only the API field.
+        // Neither is the spending limit. Keep the explicit output cap as well.
+        body["reasoning"] = json!({"enabled": false});
+    }
+    body
+}
+
+impl ProbeHardCap {
+    pub(super) fn covers(
+        &self,
+        prompt: Option<i64>,
+        completion: Option<i64>,
+        actual: Option<i64>,
+        reserved: i64,
+    ) -> bool {
+        prompt.is_some_and(|n| (0..=self.max_prompt_tokens).contains(&n))
+            && completion.is_some_and(|n| {
+                (0..=self
+                    .max_output_tokens
+                    .saturating_add(self.max_thinking_tokens))
+                    .contains(&n)
+            })
+            && actual.is_some_and(|n| (0..=reserved).contains(&n))
+    }
+
+    fn check_evidence(&self, mut result: ProbeOutcome, rates: &VerifiedProbeRates) -> ProbeOutcome {
+        // An upstream overrun is a real expense, but cannot authorize a route.
+        if result.ledger_state == "confirmed_verified"
+            && !rates
+                .conservative_probe_bound_nanos(self)
+                .is_some_and(|bound| {
+                    self.covers(
+                        result.prompt_tokens,
+                        result.completion_tokens,
+                        result.actual_cost_nanos,
+                        bound,
+                    )
+                })
+        {
+            result.ledger_state = "confirmed_unverified";
+            result.readiness_status = "capability_unconfirmed";
+        }
+        result
+    }
+}
+
+/// Probe responses are internal evidence. Never buffer an unbounded body to
+/// check its size after the fact. A partial response cannot settle the reserve.
+pub(super) async fn read_probe_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
+    const MAX_BYTES: usize = 256 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
+}
+
 pub(crate) async fn run_single_bounded_probe(
     state: &AppState,
     adapter: &str,
@@ -3432,17 +3551,10 @@ pub(crate) async fn run_single_bounded_probe(
                 }
                 client.post(&endpoint).bearer_auth(api_key).json(&body)
             }
-            _ => {
-                let mut body = json!({
-                    "model": upstream_model,
-                    "max_tokens": cap.max_output_tokens,
-                    "messages": [{"role": "user", "content": if upstream_model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase().starts_with("qwen3") {"Reply with OK. /no_think"} else {"Reply with OK."}}]
-                });
-                if cap.text_only_modality {
-                    body["modalities"] = json!(["text"]);
-                }
-                client.post(&endpoint).bearer_auth(api_key).json(&body)
-            }
+            _ => client
+                .post(&endpoint)
+                .bearer_auth(api_key)
+                .json(&chat_probe_body(adapter, api_base, upstream_model, cap)),
         }
     };
     let resp = match req.send().await {
@@ -3521,8 +3633,8 @@ pub(crate) async fn run_single_bounded_probe(
             reasoning_tokens: None,
         };
     }
-    let body_bytes = resp.bytes().await.ok();
-    if systemone {
+    let body_bytes = read_probe_body(resp).await;
+    let outcome = if systemone {
         let parsed = body_bytes
             .as_deref()
             .and_then(|b| serde_json::from_slice::<Value>(b).ok());
@@ -3542,7 +3654,7 @@ pub(crate) async fn run_single_bounded_probe(
                 reasoning_tokens: None,
             };
         };
-        return match crate::providers::adapters::typesafe::verify_systemone_response(
+        match crate::providers::adapters::typesafe::verify_systemone_response(
             status_code,
             &parsed,
             &[("is_ok", "noul")],
@@ -3660,15 +3772,17 @@ pub(crate) async fn run_single_bounded_probe(
                     reasoning_tokens: None,
                 }
             }
-        };
-    }
-    evaluate_probe_2xx_response(
-        adapter,
-        upstream_model,
-        status_code,
-        body_bytes.as_deref(),
-        rates,
-    )
+        }
+    } else {
+        evaluate_probe_2xx_response(
+            adapter,
+            upstream_model,
+            status_code,
+            body_bytes.as_deref(),
+            rates,
+        )
+    };
+    cap.check_evidence(outcome, rates)
 }
 
 fn agreement_target(
@@ -4727,7 +4841,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             upstream_model: &entry.upstream_id,
                             currency: &rates.currency,
                             reserved_bound_nanos: bound_nanos,
-                            rate_snapshot: &rates.rate_snapshot,
+                            rate_snapshot: &rates.probe_snapshot(cap),
                         })
                         .await
                     {
@@ -5971,7 +6085,7 @@ async fn execute_single_model_health_recovery(
             upstream_model: &row.upstream_model,
             currency: &rates.currency,
             reserved_bound_nanos: bound_nanos,
-            rate_snapshot: &rates.rate_snapshot,
+            rate_snapshot: &rates.probe_snapshot(&cap),
         })
         .await
     {
@@ -6044,7 +6158,7 @@ async fn execute_single_model_health_recovery(
     )
     .await;
 
-    let _ = state
+    if let Err(error) = state
         .store
         .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
             job_id: job.id,
@@ -6061,7 +6175,11 @@ async fn execute_single_model_health_recovery(
             completion_tokens: outcome.completion_tokens,
             reasoning_tokens: outcome.reasoning_tokens,
         })
-        .await;
+        .await
+    {
+        tracing::warn!(%error, job_id = %job.id, "Could not settle recovery probe");
+        return false;
+    }
 
     let _ = state
         .store
@@ -6379,7 +6497,7 @@ async fn execute_single_vendor_cooldown_recovery(
             upstream_model: &model.upstream_model,
             currency: &rates.currency,
             reserved_bound_nanos: 0,
-            rate_snapshot: &rates.rate_snapshot,
+            rate_snapshot: &rates.probe_snapshot(&cap),
         })
         .await
     {
@@ -6449,7 +6567,7 @@ async fn execute_single_vendor_cooldown_recovery(
     )
     .await;
 
-    let _ = state
+    if let Err(error) = state
         .store
         .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
             job_id: job.id,
@@ -6466,7 +6584,11 @@ async fn execute_single_vendor_cooldown_recovery(
             completion_tokens: outcome.completion_tokens,
             reasoning_tokens: outcome.reasoning_tokens,
         })
-        .await;
+        .await
+    {
+        tracing::warn!(%error, job_id = %job.id, "Could not settle recovery probe");
+        return false;
+    }
 
     let _ = state
         .store
@@ -6954,6 +7076,62 @@ mod tests {
             raw_usage: json!({}),
         };
         assert_eq!(rates.actual_cost_nanos(&usage), Some(62_500));
+    }
+
+    #[test]
+    fn templated_probe_limits_cover_reasoning_and_preserve_actual_overruns() {
+        let model = "qwen/qwen3.8-flash";
+        let base = "https://openrouter.ai/api/v1";
+        let rates = VerifiedProbeRates::from_official_price_entry(&json!({
+            "model": model,
+            "rates": [
+                {"condition": "paid_standard", "meter": "input_tokens", "amount": "1", "currency": "USD", "per_units": 1000000, "unit": "token"},
+                {"condition": "paid_standard", "meter": "output_tokens", "amount": "2", "currency": "USD", "per_units": 1000000, "unit": "token"}
+            ]
+        })).unwrap();
+        let cap = verifiable_probe_hard_cap("openrouter", base, model, &rates, "USD").unwrap();
+        let reserved = rates.conservative_probe_bound_nanos(&cap).unwrap();
+        assert_eq!(reserved, 192_000);
+        assert_eq!(rates.probe_snapshot(&cap)["bound_input_tokens"], 128);
+        let payload = chat_probe_body("openrouter", base, model, &cap);
+        assert_eq!(payload["max_tokens"], cap.max_output_tokens);
+        assert_eq!(payload["reasoning"]["enabled"], false);
+        assert!(
+            payload["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("/no_think")
+        );
+        assert!(
+            chat_probe_body("openai", "https://api.example.org/v1", model, &cap)
+                .get("reasoning")
+                .is_none()
+        );
+        assert!(
+            verifiable_probe_hard_cap("openrouter", base, "qwen/qwen3-thinking", &rates, "USD")
+                .is_none()
+        );
+        assert!(cap.covers(Some(69), Some(8), Some(85_000), reserved));
+        assert!(!cap.covers(Some(129), Some(1), Some(131_000), reserved));
+        assert!(!cap.covers(Some(1), Some(33), Some(67_000), reserved));
+        assert!(!cap.covers(Some(1), Some(1), None, reserved));
+        assert!(!cap.covers(Some(1), Some(1), Some(reserved + 1), reserved));
+        let body = json!({
+            "model":model,
+            "choices":[{"message":{"role":"assistant","content":"OK"}}],
+            "usage":{"prompt_tokens":256,"completion_tokens":2}
+        });
+        let outcome = evaluate_probe_2xx_response(
+            "openrouter",
+            model,
+            200,
+            Some(body.to_string().as_bytes()),
+            &rates,
+        );
+        let outcome = cap.check_evidence(outcome, &rates);
+        assert_eq!(outcome.ledger_state, "confirmed_unverified");
+        assert_eq!(outcome.readiness_status, "capability_unconfirmed");
+        assert_eq!(outcome.actual_cost_nanos, Some(260_000));
     }
 
     #[test]

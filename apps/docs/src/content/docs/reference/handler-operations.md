@@ -34902,7 +34902,7 @@ HTTP 502: Upstream catalog read failed; saved connection is retained.
 
 `GET /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including the remaining cooldown, pending verification and automatic recovery state. Healthy observations must match the current key, upstream model and serving revisions. A healthy observation alone does not establish public availability. Credentials are never returned.
 
 Implementation: `implemented`. Operation: `listVendorModelHealth`.
 
@@ -35013,7 +35013,7 @@ HTTP 404: Provider connection does not exist.
 
 `PUT /api/v1/admin/providers/connections/{id}/recovery`
 
-Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.
+Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. An actual cost above its reservation ends the affected grant early. There is no automatic renewal or reuse of single-run budgets.
 
 Implementation: `implemented`. Operation: `setProviderRateRecovery`.
 
@@ -35161,7 +35161,7 @@ HTTP 409: Key or decision changed, or key not eligible
 
 `POST /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). The reservation includes an allowance for Provider input templates and a bounded generation limit. Provider-reported actual costs are recorded in full. A cost above its reservation blocks further paid dispatches in this job. Replays with the same idempotency_key return durable results without resending upstream requests. Recovery requires usable output, a matching model, usage within the reservation and recorded settlement. The unhealthy count includes all probes that did not establish health. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 Implementation: `implemented`. Operation: `probeVendorModelHealth`.
 
@@ -35452,7 +35452,7 @@ HTTP 409: Manual health-flag clearing without new valid execution evidence is re
 
 `POST /api/v1/admin/providers/connections/{id}/protocols`
 
-Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records every probe attempt in vendor_onboarding_job_probes and platform_probe_expenses before dispatch; replays with the same idempotency_key return durable results without re-sending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.
+Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.
 
 Implementation: `implemented`. Operation: `qualifyProviderModelProtocols`.
 

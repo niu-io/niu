@@ -3484,7 +3484,7 @@ pub struct ClearModelHealthQuery {
 ///   "operation": {
 ///     "operationId": "listVendorModelHealth",
 ///     "summary": "List per-model upstream health observations for a Provider connection",
-///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.",
+///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including the remaining cooldown, pending verification and automatic recovery state. Healthy observations must match the current key, upstream model and serving revisions. A healthy observation alone does not establish public availability. Credentials are never returned.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -3749,7 +3749,7 @@ struct RateRecoveryInput {
 ///     "operationId": "setProviderRateRecovery",
 ///     "x-niu-implementation": "implemented",
 ///     "summary": "Authorize or revoke bounded HTTP 429 recovery for one Provider key",
-///     "description": "Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.",
+///     "description": "Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. An actual cost above its reservation ends the affected grant early. There is no automatic renewal or reuse of single-run budgets.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -3940,7 +3940,7 @@ pub async fn set_rate_recovery(
 ///   "operation": {
 ///     "operationId": "probeVendorModelHealth",
 ///     "summary": "Run a budgeted, idempotent live verification probe on enabled models of a Provider connection",
-///     "description": "Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.",
+///     "description": "Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). The reservation includes an allowance for Provider input templates and a bounded generation limit. Provider-reported actual costs are recorded in full. A cost above its reservation blocks further paid dispatches in this job. Replays with the same idempotency_key return durable results without resending upstream requests. Recovery requires usable output, a matching model, usage within the reservation and recorded settlement. The unhealthy count includes all probes that did not establish health. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
@@ -4297,7 +4297,6 @@ pub async fn probe_model_health(
 
     let mut probed = 0usize;
     let mut healthy = 0usize;
-    let mut unhealthy = 0usize;
     let mut skipped = 0usize;
     let mut total_spent_nanos = 0_i64;
     let mut recovered_any = false;
@@ -4388,7 +4387,7 @@ pub async fn probe_model_health(
                 upstream_model: &model.upstream_model,
                 currency: &rates.currency,
                 reserved_bound_nanos,
-                rate_snapshot: &rates.rate_snapshot,
+                rate_snapshot: &rates.probe_snapshot(&cap),
             })
             .await
             .map_err(ApiError::from_store)?;
@@ -4421,7 +4420,7 @@ pub async fn probe_model_health(
         .await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-        let _ = state
+        state
             .store
             .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
                 job_id: job.id,
@@ -4438,7 +4437,8 @@ pub async fn probe_model_health(
                 completion_tokens: outcome.completion_tokens,
                 reasoning_tokens: outcome.reasoning_tokens,
             })
-            .await;
+            .await
+            .map_err(ApiError::from_store)?;
 
         let settled_cost = match outcome.ledger_state {
             "confirmed_not_executed" => 0,
@@ -4470,7 +4470,6 @@ pub async fn probe_model_health(
                     healthy += 1;
                     "healthy"
                 } else {
-                    unhealthy += 1;
                     "uncertain"
                 }
             }
@@ -4493,7 +4492,6 @@ pub async fn probe_model_health(
                             retry_after_i32,
                         )
                         .await;
-                    unhealthy += 1;
                     "region_unavailable"
                 } else if outcome.http_status == Some(403) {
                     let _ = state
@@ -4508,7 +4506,6 @@ pub async fn probe_model_health(
                             retry_after_i32,
                         )
                         .await;
-                    unhealthy += 1;
                     "refused"
                 } else if outcome.http_status == Some(404) {
                     let _ = state
@@ -4523,7 +4520,6 @@ pub async fn probe_model_health(
                             retry_after_i32,
                         )
                         .await;
-                    unhealthy += 1;
                     "not_found"
                 } else if outcome.http_status == Some(429) {
                     let _ = state
@@ -4538,7 +4534,6 @@ pub async fn probe_model_health(
                             retry_after_i32,
                         )
                         .await;
-                    unhealthy += 1;
                     "rate_limited"
                 } else if outcome.http_status == Some(401) {
                     "credentials_rejected"
@@ -4565,13 +4560,13 @@ pub async fn probe_model_health(
         "replayed": false,
         "probed": probed,
         "healthy": healthy,
-        "unhealthy": unhealthy,
+        "unhealthy": probed - healthy,
         "skipped": skipped,
         "probe_budget_cap_nanos": budget_cap_nanos,
         "probe_spent_nanos": total_spent_nanos,
         "results": results,
     });
-    let _ = state
+    state
         .store
         .finish_protocol_qualification_job(
             job.id,
@@ -4583,7 +4578,8 @@ pub async fn probe_model_health(
             None,
             None,
         )
-        .await;
+        .await
+        .map_err(ApiError::from_store)?;
     if recovered_any {
         super::publication::invalidate_local_snapshot();
     }
@@ -4663,20 +4659,19 @@ fn default_true() -> bool {
 
 const DEFAULT_PROTOCOL_PROBE_BUDGET_CAP_NANOS: i64 = 2_000_000; // $0.002 USD
 const MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS: i64 = 50_000_000; // $0.05 USD
-const PROTOCOL_PROBE_MAX_INPUT_TOKENS: i64 = 64;
-const PROTOCOL_PROBE_MAX_OUTPUT_TOKENS: i64 = 32;
+const PROTOCOL_PROBE_CAP: super::onboarding::ProbeHardCap = super::onboarding::ProbeHardCap {
+    max_prompt_tokens: super::onboarding::TEMPLATED_PROBE_INPUT_TOKENS,
+    max_output_tokens: 32,
+    max_thinking_tokens: 0,
+    gemini_disable_thinking: false,
+    text_only_modality: false,
+};
 
 fn protocol_probe_upper_bound_nanos(
     pricing: &niu_storage::VerifiedProtocolProbePricing,
 ) -> Option<i64> {
     super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(pricing)
-        .conservative_probe_bound_nanos(&super::onboarding::ProbeHardCap {
-            max_prompt_tokens: PROTOCOL_PROBE_MAX_INPUT_TOKENS,
-            max_output_tokens: PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
-            max_thinking_tokens: 0,
-            gemini_disable_thinking: false,
-            text_only_modality: false,
-        })
+        .conservative_probe_bound_nanos(&PROTOCOL_PROBE_CAP)
 }
 
 fn protocol_reasoning(usage: &Value) -> Option<i64> {
@@ -4706,152 +4701,6 @@ fn protocol_probe_slot_alias(alias: &str, suffix: &str) -> String {
     let max_prefix = 255usize.saturating_sub(suffix.len());
     let prefix: String = alias.chars().take(max_prefix).collect();
     format!("{prefix}{suffix}")
-}
-
-fn extract_messages_usage(body: &Value) -> Option<(i64, i64, Option<i64>, Value)> {
-    let u = body.get("usage")?.as_object()?;
-    let input = u.get("input_tokens").and_then(Value::as_i64)?;
-    let output = u.get("output_tokens").and_then(Value::as_i64)?;
-    if input < 0 || output < 0 {
-        return None;
-    }
-    let cached = u
-        .get("cache_read_input_tokens")
-        .and_then(Value::as_i64)
-        .filter(|&v| v >= 0);
-    let cache_write = u
-        .get("cache_creation_input_tokens")
-        .and_then(Value::as_i64)
-        .filter(|&v| v >= 0);
-    let aggregate_input = input
-        .saturating_add(cached.unwrap_or(0))
-        .saturating_add(cache_write.unwrap_or(0));
-    Some((aggregate_input, output, cached, Value::Object(u.clone())))
-}
-
-fn extract_messages_sse_usage(body: &str) -> Option<(i64, i64, Option<i64>, Value)> {
-    let mut input: Option<i64> = None;
-    let mut output: Option<i64> = None;
-    let mut cached: Option<i64> = None;
-    let mut cache_write: Option<i64> = None;
-    for line in body.lines() {
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(data.trim()) else {
-            continue;
-        };
-        if let Some(u) = val.pointer("/message/usage").and_then(Value::as_object) {
-            if let Some(v) = u.get("input_tokens").and_then(Value::as_i64) {
-                input = Some(v);
-            }
-            if let Some(v) = u.get("output_tokens").and_then(Value::as_i64) {
-                output = Some(output.unwrap_or(0).max(v));
-            }
-            if let Some(v) = u.get("cache_read_input_tokens").and_then(Value::as_i64) {
-                cached = Some(v);
-            }
-            if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_i64) {
-                cache_write = Some(v);
-            }
-        }
-        if let Some(u) = val.get("usage").and_then(Value::as_object) {
-            if let Some(v) = u.get("input_tokens").and_then(Value::as_i64) {
-                input = Some(input.unwrap_or(0).max(v));
-            }
-            if let Some(v) = u.get("output_tokens").and_then(Value::as_i64) {
-                output = Some(output.unwrap_or(0).max(v));
-            }
-            if let Some(v) = u.get("cache_read_input_tokens").and_then(Value::as_i64) {
-                cached = Some(v);
-            }
-            if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_i64) {
-                cache_write = Some(v);
-            }
-        }
-    }
-    let (Some(i), Some(o)) = (input, output) else {
-        return None;
-    };
-    if i < 0 || o < 0 {
-        return None;
-    }
-    let agg = i
-        .saturating_add(cached.unwrap_or(0))
-        .saturating_add(cache_write.unwrap_or(0));
-    Some((
-        agg,
-        o,
-        cached,
-        json!({
-            "input_tokens": i,
-            "output_tokens": o,
-            "cache_read_input_tokens": cached,
-            "cache_creation_input_tokens": cache_write
-        }),
-    ))
-}
-
-fn extract_responses_usage(body: &Value) -> Option<(i64, i64, Option<i64>, Value)> {
-    let u = body.get("usage")?.as_object()?;
-    let input = u
-        .get("input_tokens")
-        .or_else(|| u.get("prompt_tokens"))
-        .and_then(Value::as_i64)?;
-    let output = u
-        .get("output_tokens")
-        .or_else(|| u.get("completion_tokens"))
-        .and_then(Value::as_i64)?;
-    if input < 0 || output < 0 {
-        return None;
-    }
-    let cached = body
-        .pointer("/usage/input_tokens_details/cached_tokens")
-        .or_else(|| body.pointer("/usage/prompt_tokens_details/cached_tokens"))
-        .and_then(Value::as_i64)
-        .filter(|&v| v >= 0);
-    Some((input, output, cached, Value::Object(u.clone())))
-}
-
-fn has_native_messages_structure_and_usage(body: &Value) -> (bool, bool) {
-    let Some(obj) = body.as_object() else {
-        return (false, false);
-    };
-    let has_content_array = obj.get("content").and_then(Value::as_array).is_some();
-    let has_message_shape = obj.get("type").and_then(Value::as_str) == Some("message")
-        || obj.get("role").and_then(Value::as_str) == Some("assistant")
-        || obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.is_empty());
-    let has_native_structure = has_content_array && has_message_shape;
-    let has_usage = extract_messages_usage(body).is_some();
-    (has_native_structure, has_usage)
-}
-
-fn has_native_messages_sse_events(body: &str) -> bool {
-    body.contains("event: message_start")
-        || body.contains("\"type\":\"message_start\"")
-        || body.contains("\"type\": \"message_start\"")
-        || body.contains("event: message_delta")
-        || body.contains("\"type\":\"message_delta\"")
-        || body.contains("event: content_block_delta")
-        || body.contains("\"type\":\"content_block_delta\"")
-}
-
-fn has_native_responses_structure_and_usage(body: &Value) -> (bool, bool) {
-    let Some(obj) = body.as_object() else {
-        return (false, false);
-    };
-    let has_object = obj.get("object").and_then(Value::as_str) == Some("response");
-    let has_id_and_output = obj
-        .get("id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| !id.is_empty())
-        && obj.get("output").and_then(Value::as_array).is_some();
-    let has_native_structure = has_object || has_id_and_output;
-    let has_usage = extract_responses_usage(body).is_some();
-    (has_native_structure, has_usage)
 }
 
 fn is_deterministic_non_executing_http_status(status: u16) -> bool {
@@ -4930,7 +4779,7 @@ async fn run_budgeted_protocol_probe(
         match crate::upstream::configured_client_for_endpoint(state, endpoint, timeout).await {
             Ok(c) => c,
             Err(_) => {
-                let _ = state
+                state
                     .store
                     .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
                         job_id,
@@ -4947,7 +4796,8 @@ async fn run_budgeted_protocol_probe(
                         reasoning_tokens: None,
                         actual_cost_nanos: Some(0),
                     })
-                    .await;
+                    .await
+                    .map_err(ApiError::from_store)?;
                 return Ok(RecordedProtocolProbe {
                     verified: false,
                     http_status: None,
@@ -4989,7 +4839,7 @@ async fn run_budgeted_protocol_probe(
             } else {
                 ("dispatched_uncertain", "reconciliation_required", None)
             };
-            let _ = state
+            state
                 .store
                 .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
                     job_id,
@@ -5006,7 +4856,8 @@ async fn run_budgeted_protocol_probe(
                     reasoning_tokens: None,
                     actual_cost_nanos: actual_cost,
                 })
-                .await;
+                .await
+                .map_err(ApiError::from_store)?;
             return Ok(RecordedProtocolProbe {
                 verified: false,
                 http_status: None,
@@ -5036,7 +4887,7 @@ async fn run_budgeted_protocol_probe(
         } else {
             ("dispatched_uncertain", "reconciliation_required", None)
         };
-        let _ = state
+        state
             .store
             .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
                 job_id,
@@ -5053,7 +4904,8 @@ async fn run_budgeted_protocol_probe(
                 reasoning_tokens: None,
                 actual_cost_nanos: actual_cost,
             })
-            .await;
+            .await
+            .map_err(ApiError::from_store)?;
         return Ok(RecordedProtocolProbe {
             verified: false,
             http_status: Some(status_i32),
@@ -5066,10 +4918,10 @@ async fn run_budgeted_protocol_probe(
         });
     }
 
-    let bytes = match response.bytes().await {
-        Ok(b) if b.len() <= 256 * 1024 => b,
-        _ => {
-            let _ = state
+    let bytes = match super::onboarding::read_probe_body(response).await {
+        Some(b) => b,
+        None => {
+            state
                 .store
                 .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
                     job_id,
@@ -5086,7 +4938,8 @@ async fn run_budgeted_protocol_probe(
                     reasoning_tokens: None,
                     actual_cost_nanos: None,
                 })
-                .await;
+                .await
+                .map_err(ApiError::from_store)?;
             return Ok(RecordedProtocolProbe {
                 verified: false,
                 http_status: Some(status_i32),
@@ -5100,114 +4953,23 @@ async fn run_budgeted_protocol_probe(
         }
     };
 
-    if is_stream {
-        let text = std::str::from_utf8(&bytes).unwrap_or("");
-        let has_native_structure =
-            content_type.contains("text/event-stream") && has_native_messages_sse_events(text);
-        let usage_extracted = extract_messages_sse_usage(text);
-        let has_usage = usage_extracted.is_some();
-        let verified = has_native_structure && has_usage;
-        let (prompt_tokens, completion_tokens, cached_tokens, usage_json) = match usage_extracted {
-            Some((p, c, ca, u)) => (Some(p), Some(c), ca, Some(u)),
-            None => (None, None, None, None),
-        };
-        let actual_cost = match (prompt_tokens, completion_tokens, usage_json.as_ref()) {
-            (Some(p), Some(c), Some(u)) => {
-                protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens, u)
-            }
-            _ => None,
-        };
-        let (new_state, settlement_status) = match (verified, actual_cost.is_some()) {
-            (true, true) => ("confirmed_verified", "settled"),
-            (false, true) => ("confirmed_unverified", "settled"),
-            _ => ("dispatched_uncertain", "reconciliation_required"),
-        };
-        let _ = state
-            .store
-            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
-                job_id,
-                lease_owner,
-                claim_generation,
-                model_alias: slot_alias,
-                new_state,
-                http_status: Some(status_i32),
-                response_model: None,
-                usage_json: usage_json.as_ref(),
-                prompt_tokens,
-                cached_input_tokens: cached_tokens,
-                completion_tokens,
-                reasoning_tokens: usage_json.as_ref().and_then(protocol_reasoning),
-                actual_cost_nanos: actual_cost,
-            })
-            .await;
-        let detail = if verified {
-            None
-        } else if !has_native_structure {
-            Some("Streaming /v1/messages did not return native Anthropic SSE events".to_owned())
-        } else {
-            Some(
-                "Streaming /v1/messages lacked native usage counts; marked pending reconciliation"
-                    .to_owned(),
-            )
-        };
-        return Ok(RecordedProtocolProbe {
-            verified,
-            http_status: Some(status_i32),
-            has_native_structure,
-            has_usage,
-            settlement_status,
-            reserved_bound_nanos,
-            actual_cost_nanos: actual_cost,
-            detail,
-        });
-    }
-
-    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
-        let _ = state
-            .store
-            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
-                job_id,
-                lease_owner,
-                claim_generation,
-                model_alias: slot_alias,
-                new_state: "dispatched_uncertain",
-                http_status: Some(status_i32),
-                response_model: None,
-                usage_json: None,
-                prompt_tokens: None,
-                cached_input_tokens: None,
-                completion_tokens: None,
-                reasoning_tokens: None,
-                actual_cost_nanos: None,
-            })
-            .await;
-        return Ok(RecordedProtocolProbe {
-            verified: false,
-            http_status: Some(status_i32),
-            has_native_structure: false,
-            has_usage: false,
-            settlement_status: "reconciliation_required",
-            reserved_bound_nanos,
-            actual_cost_nanos: None,
-            detail: Some(
-                "Upstream 2xx response was not valid JSON; marked pending reconciliation"
-                    .to_owned(),
-            ),
-        });
-    };
-
-    let (has_native_structure, has_usage, usage_extracted) = if is_messages {
-        let (s, u) = has_native_messages_structure_and_usage(&parsed);
-        (s, u, extract_messages_usage(&parsed))
+    // Buffered and streamed protocols share the same settlement and evidence gate.
+    let evidence = if is_stream {
+        let mut evidence =
+            super::probe_evidence::messages_stream(std::str::from_utf8(&bytes).unwrap_or(""));
+        evidence.native &= content_type.contains("text/event-stream");
+        evidence
     } else {
-        let (s, u) = has_native_responses_structure_and_usage(&parsed);
-        (s, u, extract_responses_usage(&parsed))
+        serde_json::from_slice(&bytes)
+            .map(|body| super::probe_evidence::buffered(&body, is_messages))
+            .unwrap_or_default()
     };
-    let response_model = parsed
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let verified = has_native_structure && has_usage;
+    let has_native_structure = evidence.native;
+    let response_model = evidence.model;
+    let model_matches =
+        super::onboarding::response_model_matches_probed(upstream_model, response_model.as_deref());
+    let usage_extracted = evidence.usage;
+    let has_usage = usage_extracted.is_some();
     let (prompt_tokens, completion_tokens, cached_tokens, usage_json) = match usage_extracted {
         Some((p, c, ca, u)) => (Some(p), Some(c), ca, Some(u)),
         None => (None, None, None, None),
@@ -5218,12 +4980,21 @@ async fn run_budgeted_protocol_probe(
         }
         _ => None,
     };
+    let verified = has_native_structure
+        && model_matches
+        && evidence.visible
+        && PROTOCOL_PROBE_CAP.covers(
+            prompt_tokens,
+            completion_tokens,
+            actual_cost,
+            reserved_bound_nanos,
+        );
     let (new_state, settlement_status) = match (verified, actual_cost.is_some()) {
         (true, true) => ("confirmed_verified", "settled"),
         (false, true) => ("confirmed_unverified", "settled"),
         _ => ("dispatched_uncertain", "reconciliation_required"),
     };
-    let _ = state
+    state
         .store
         .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
             job_id,
@@ -5240,18 +5011,27 @@ async fn run_budgeted_protocol_probe(
             reasoning_tokens: usage_json.as_ref().and_then(protocol_reasoning),
             actual_cost_nanos: actual_cost,
         })
-        .await;
+        .await
+        .map_err(ApiError::from_store)?;
     let detail = if verified {
         None
     } else if !has_native_structure {
-        Some(if is_messages {
+        Some(if is_stream {
+            "Streaming /v1/messages did not return native Anthropic SSE events".to_owned()
+        } else if is_messages {
             "Response lacked native Anthropic Messages structure (content array)".to_owned()
         } else {
             "Response lacked native OpenAI Responses structure (object='response' or output array)"
                 .to_owned()
         })
+    } else if actual_cost.is_none() {
+        Some("Usage could not be priced. Reconciliation is pending.".to_owned())
+    } else if !model_matches {
+        Some("The response did not confirm the requested model.".to_owned())
+    } else if !evidence.visible {
+        Some("No visible reply was returned. Actual cost was recorded.".to_owned())
     } else {
-        Some("Response lacked native token usage counts; marked pending reconciliation".to_owned())
+        Some("Usage exceeded the probe reservation. Actual cost was recorded.".to_owned())
     };
     Ok(RecordedProtocolProbe {
         verified,
@@ -5272,7 +5052,7 @@ async fn run_budgeted_protocol_probe(
 ///   "operation": {
 ///     "operationId": "qualifyProviderModelProtocols",
 ///     "summary": "Live-verify native Messages and Responses support on a Provider model under bounded probe authorization",
-///     "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records every probe attempt in vendor_onboarding_job_probes and platform_probe_expenses before dispatch; replays with the same idempotency_key return durable results without re-sending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.",
+///     "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
@@ -5606,8 +5386,9 @@ pub async fn qualify_model_protocols(
         "cache_write_prompt_rate": pricing.cache_write_prompt_rate,
         "reasoning_completion_rate": pricing.reasoning_completion_rate,
         "context_tiers": pricing.context_tiers,
-        "bound_input_tokens": PROTOCOL_PROBE_MAX_INPUT_TOKENS,
-        "bound_output_tokens": PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
+        "purchase_request_fee_nanos": pricing.purchase_request_fee_nanos,
+        "bound_input_tokens": PROTOCOL_PROBE_CAP.max_prompt_tokens,
+        "bound_output_tokens": PROTOCOL_PROBE_CAP.max_output_tokens,
     });
     let base = vendor.api_base.trim_end_matches('/');
     let mut results = serde_json::Map::new();
@@ -5617,6 +5398,12 @@ pub async fn qualify_model_protocols(
     let mut total_actual_nanos: Option<i64> = Some(0);
     let mut has_uncertain_expense = false;
 
+    let instruction = super::onboarding::probe_instruction(&target.upstream_model);
+    let qwen = super::onboarding::openrouter_qwen(
+        &vendor.adapter,
+        &vendor.api_base,
+        &target.upstream_model,
+    );
     if protocols.contains(&NativeProtocolKind::Messages) {
         let messages_endpoint = format!("{base}/messages");
         let buf_slot = protocol_probe_slot_alias(&target.alias, "#protocol:messages");
@@ -5638,8 +5425,8 @@ pub async fn qualify_model_protocols(
             &api_key,
             json!({
                 "model": target.upstream_model,
-                "max_tokens": 8,
-                "messages": [{ "role": "user", "content": "Reply ok." }]
+                "max_tokens": if qwen {PROTOCOL_PROBE_CAP.max_output_tokens} else {8},
+                "messages": [{ "role": "user", "content": instruction }]
             }),
             true,
             false,
@@ -5678,9 +5465,9 @@ pub async fn qualify_model_protocols(
                 &api_key,
                 json!({
                     "model": target.upstream_model,
-                    "max_tokens": 8,
+                    "max_tokens": if qwen {PROTOCOL_PROBE_CAP.max_output_tokens} else {8},
                     "stream": true,
-                    "messages": [{ "role": "user", "content": "Reply ok." }]
+                    "messages": [{ "role": "user", "content": instruction }]
                 }),
                 true,
                 true,
@@ -5761,6 +5548,14 @@ pub async fn qualify_model_protocols(
     if protocols.contains(&NativeProtocolKind::Responses) {
         let responses_endpoint = format!("{base}/responses");
         let resp_slot = protocol_probe_slot_alias(&target.alias, "#protocol:responses");
+        let mut payload = json!({
+            "model": target.upstream_model, "input": instruction,
+            "max_output_tokens": if qwen {PROTOCOL_PROBE_CAP.max_output_tokens} else {16},
+            "store": false
+        });
+        if qwen {
+            payload["reasoning"] = json!({"enabled":false});
+        }
         let outcome = run_budgeted_protocol_probe(
             &state,
             job.id,
@@ -5777,12 +5572,7 @@ pub async fn qualify_model_protocols(
             &responses_endpoint,
             &vendor.adapter,
             &api_key,
-            json!({
-                "model": target.upstream_model,
-                "input": "Reply ok.",
-                "max_output_tokens": 16,
-                "store": false
-            }),
+            payload,
             false,
             false,
         )
@@ -5874,7 +5664,7 @@ pub async fn qualify_model_protocols(
         "results": Value::Object(results),
         "capabilities": final_caps
     });
-    let _ = state
+    state
         .store
         .finish_protocol_qualification_job(
             job.id,
@@ -5908,7 +5698,7 @@ pub async fn qualify_model_protocols(
                 None
             },
         )
-        .await;
+        .await.map_err(ApiError::from_store)?;
     if let Some(err) = apply_err {
         return Err(err);
     }
