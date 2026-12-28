@@ -48,7 +48,7 @@ const groups = [
     ['Customer prices and statements', 'Customer selling prices, price enrollment, invoices and statements. Prices are independent of Provider purchase rates.', '(?:^/api/v1/admin/pricing|^/api/v1/admin/customers/[^/]+/pricing(?:/|$)|/billing(?:/|$))'],
   ]],
   ['Service and compatibility', [
-    ['Branding and settings', 'Public branding, theme configuration and runtime settings.', '^/api/v1/(?:public/(?:branding|currency)|admin/(?:branding|configuration|currency))$'],
+    ['Branding and settings', 'Public branding, theme configuration and runtime settings.', '^/api/v1/(?:public/(?:branding|currency|policies)|admin/(?:branding|configuration|currency|policies))$'],
     ['Audit and recovery', 'Platform overview, audit events and financial recovery controls.', '^/api/v1/admin/(?:audit|overview|finance/recovery)$'],
     ['Service health', 'Process health, readiness, OpenAPI discovery, and composed extension readiness.', '^/(?:healthz|readyz|enterprise/readyz|openapi\\.(?:json|yaml))$'],
     ['Workspace connections', 'Workspace OAuth connections such as Codex.', '/codex-connections(?:/|$)'],

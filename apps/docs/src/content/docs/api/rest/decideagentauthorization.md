@@ -7,7 +7,7 @@ description: "POST /api/v1/auth/agents/{code}"
 
 `POST /api/v1/auth/agents/{code}`
 
-Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
+Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. Management permissions require explicit selection from the original request. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
 
 Operation: `decideAgentAuthorization`.
 
@@ -171,7 +171,7 @@ Location: **header**. **Required.**
           "activity:read"
         ]
       },
-      "description": "Optional narrowed management capabilities approved by the human reviewer. When omitted, requested capabilities are preserved."
+      "description": "Only capabilities explicitly approved by the reviewer are granted. They must be a subset of the requested permissions. Omission or an empty list grants none."
     }
   }
 }
@@ -227,6 +227,6 @@ Request already decided or expired
 
 ## Behavior and supported scope
 
-Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
+Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. Management permissions require explicit selection from the original request. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
 
 **Supported scope:** implemented

@@ -155,6 +155,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1currency'
   /api/v1/public/currency:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1public~1currency'
+  /api/v1/admin/policies:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1policies'
+  /api/v1/public/policies:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1public~1policies'
   /api/v1/admin/routing/{reference}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1routing~1{reference}'
   /api/v1/admin/routing/{reference}/history:

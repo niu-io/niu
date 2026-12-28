@@ -272,6 +272,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/public/branding` — Read public branding and theme defaults](/docs/api/rest/getpublicbranding/)
 - [`GET /api/v1/public/config` — Read public instance configuration, branding, currency, and sign-in capabilities](/docs/api/rest/getpublicconfig/)
 - [`GET /api/v1/public/currency` — Read the configured platform currency](/docs/api/rest/getplatformcurrency/)
+- [`GET /api/v1/public/policies` — Read the published operator and service policies](/docs/api/rest/getpublicpolicies/)
 - [`GET /api/v1/session` — Read the current administrator's scope and permissions](/docs/api/rest/getadminsessionidentity/)
 - [`POST /api/v1/setup` — Create the first platform administrator account during initial setup](/docs/api/rest/completesetup/)
 
@@ -313,6 +314,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/admin/payments/integrations` — List supported payment integrations](/docs/api/rest/listpaymentintegrations/)
 - [`GET /api/v1/admin/payments/stripe/verification` — Read Stripe verification evidence](/docs/api/rest/getstripeverification/)
 - [`POST /api/v1/admin/payments/stripe/verification` — Check the configured Stripe account](/docs/api/rest/verifystripeaccount/)
+- [`GET /api/v1/admin/policies` — Read operator settings and publication state](/docs/api/rest/getservicepolicies/)
+- [`PUT /api/v1/admin/policies` — Save, publish or withdraw service policies](/docs/api/rest/saveservicepolicies/)
 - [`GET /api/v1/admin/pricing/customers` — List named companies for customer-specific promotions](/docs/api/rest/listretailcustomertargets/)
 - [`GET /api/v1/admin/pricing/models` — List models eligible for customer tariff publication](/docs/api/rest/listplatformpricingmodels/)
 - [`GET /api/v1/admin/pricing/organizations/{organization}/workspaces/{project}/tariffs` — Page current customer selling tariffs](/docs/api/rest/listplatformcustomertariffs/)

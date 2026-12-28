@@ -10,6 +10,7 @@ description: "Generated TypeScript declaration for GenerationView"
 ```typescript
 export type GenerationView = {
     id: string;
+    reference?: string;
     operation_id?: string;
     task_id?: string | null;
     model: string;
@@ -42,6 +43,7 @@ export type GenerationView = {
     } | null;
     customer_charge: {
         status: 'charged' | 'owner_funded' | 'pending' | 'unpriced' | 'not_charged';
+        hold_status?: 'active' | 'closed' | 'none';
         currency: string | null;
         amount_nanos: string | null;
     };

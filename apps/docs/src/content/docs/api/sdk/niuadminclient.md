@@ -1208,6 +1208,20 @@ generations(scope: TenantScope | WorkspaceScope): {
 };
 ```
 
+### getServicePolicies
+
+```typescript
+/** Platform only. A private draft may be newer than the published revision. */
+getServicePolicies(options?: RequestOptions): Promise<ServicePolicyConfiguration>;
+```
+
+### saveServicePolicies
+
+```typescript
+/** Publishing confirms this edition and the operator details for public display. */
+saveServicePolicies(current: Pick<ServicePolicyConfiguration['data'], 'revision' | 'edition'>, settings: ServicePolicySettings, action: ServicePolicyAction, options?: RequestOptions): Promise<ServicePolicyConfiguration>;
+```
+
 ### getBranding
 
 ```typescript

@@ -50,7 +50,17 @@ curl --fail-with-body -X POST "$NIU_ORIGIN/v1/messages/count_tokens" \
 
 ## Parameters
 
-No path, query, or header parameters are declared.
+### anthropic-version
+
+Location: **header**. Optional. One API version date, forwarded for native token counts.
+
+```json
+{
+  "type": "string",
+  "format": "date",
+  "default": "2023-06-01"
+}
+```
 
 ## Request body
 
