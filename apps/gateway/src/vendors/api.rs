@@ -1931,19 +1931,14 @@ pub async fn catalog(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
-    let (_, result) = read_inventory(&state, id, true).await?;
+    let (_, result) = read_inventory(&state, id, InventoryRead::Preview).await?;
     Ok(Json(result))
 }
 
-// Carry the configuration version privately so refresh cannot apply an old
-// upstream response after a concurrent endpoint or credential edit.
-async fn read_catalog(
-    state: &AppState,
-    id: Uuid,
-    headers: &HeaderMap,
-) -> Result<(i64, Value), ApiError> {
-    installation(state, headers).await?;
-    read_vendor_catalog_internal(state, id).await
+enum InventoryRead {
+    Preview,
+    Import,
+    Refresh,
 }
 
 /// Internal catalog reader shared by admin catalog routes and bounded background
@@ -1952,13 +1947,13 @@ pub(crate) async fn read_vendor_catalog_internal(
     state: &AppState,
     id: Uuid,
 ) -> Result<(i64, Value), ApiError> {
-    read_inventory(state, id, false).await
+    read_inventory(state, id, InventoryRead::Refresh).await
 }
 
 async fn read_inventory(
     state: &AppState,
     id: Uuid,
-    preview: bool,
+    purpose: InventoryRead,
 ) -> Result<(i64, Value), ApiError> {
     let vendor = state
         .store
@@ -2202,11 +2197,34 @@ async fn read_inventory(
                 .filter(|name| !name.is_empty() && name.len() <= 300)
                 .or(metadata.name.as_deref())
                 .unwrap_or(id);
+            // An inventory may contain just IDs. The normalized metadata
+            // type uses empty arrays for unknown fields. Preserve omissions
+            // during refresh while honoring explicit empty lists.
+            let mut catalog = json!(metadata);
+            if matches!(purpose, InventoryRead::Refresh)
+                && let Some(fields) = catalog.as_object_mut()
+            {
+                for field in [
+                    "input_modalities",
+                    "output_modalities",
+                    "supported_parameters",
+                ] {
+                    if !model[field].is_array()
+                        && !model["architecture"][field].is_array()
+                        && fields
+                            .get(field)
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    {
+                        fields.remove(field);
+                    }
+                }
+            }
             Some(json!({
                 "id": id,
                 "name": name,
                 "context_length": model.get("context_length").and_then(Value::as_u64),
-                "catalog": metadata,
+                "catalog": catalog,
             }))
         })
         .collect::<Vec<_>>();
@@ -2222,7 +2240,7 @@ async fn read_inventory(
             "prices": "advertised_only",
         }
     });
-    if preview {
+    if matches!(purpose, InventoryRead::Preview) {
         super::onboarding::preview_public_rates(
             state,
             &vendor.api_base,
@@ -2714,7 +2732,7 @@ pub async fn upsert_model(
 ///   "operation": {
 ///     "operationId": "refreshProviderCatalogMetadata",
 ///     "summary": "Refresh descriptive metadata for existing vendor model mappings",
-///     "description": "Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.",
+///     "description": "Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Omitted limits, modalities and supported parameters keep their existing values per alias. Display-only edits retain serving evidence. Changes to protocol capabilities or modality declarations require fresh evidence. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -2776,7 +2794,8 @@ pub async fn refresh_catalog(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let (revision, result) = read_catalog(&state, id, &headers).await?;
+    installation(&state, &headers).await?;
+    let (revision, result) = read_vendor_catalog_internal(&state, id).await?;
     let entries = result["data"]
         .as_array()
         .into_iter()
@@ -3132,7 +3151,7 @@ pub async fn import_models(
         .vendor_supplier(id)
         .await
         .map_err(ApiError::from_store)?;
-    let (revision, result) = read_catalog(&state, id, &headers).await?;
+    let (revision, result) = read_inventory(&state, id, InventoryRead::Import).await?;
     let prefix = resolve_import_prefix(supplier.as_ref(), &vendor.name);
     let data = result["data"]
         .as_array()
@@ -3389,6 +3408,11 @@ pub(super) fn imported_model_capabilities(
         && !non_text_output
         && !niu_media::has_non_chat_modality_token(upstream_model);
     let openrouter_chat = adapter == "openrouter" && openai_compatible_chat;
+    let messages = openrouter_chat
+        || (adapter == "anthropic"
+            && !non_text_output
+            && !declares_embedding_output
+            && !niu_media::has_non_chat_modality_token(upstream_model));
     let declared_parameters = catalog["supported_parameters"]
         .as_array()
         .filter(|parameters| !parameters.is_empty());
@@ -3419,10 +3443,10 @@ pub(super) fn imported_model_capabilities(
         "supports_embedding_dimensions": is_embedding_model,
         "supports_embedding_base64": is_embedding_model,
         "supports_responses": responses,
-        "supports_messages": openrouter_chat,
-        "supports_messages_streaming": openrouter_chat,
-        "supports_messages_tools": openrouter_chat,
-        "supports_messages_streaming_tools": openrouter_chat
+        "supports_messages": messages,
+        "supports_messages_streaming": messages,
+        "supports_messages_tools": messages,
+        "supports_messages_streaming_tools": messages
     })
 }
 
