@@ -913,49 +913,20 @@ fn translate_anthropic_response(
         message.insert("tool_calls".to_owned(), Value::Array(tool_calls));
     }
 
-    let usage_obj = raw.get("usage").and_then(Value::as_object);
-    let (usage_json, usage_totals, token_categories) = if let Some(u) = usage_obj {
-        let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let cache_read = u
-            .get("cache_read_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_write = u
-            .get("cache_creation_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let prompt_total = input.saturating_add(cache_read).saturating_add(cache_write);
-        let total = prompt_total.saturating_add(output);
-        let totals = (prompt_total > 0).then_some((prompt_total, output));
-        let cats = totals.and_then(|_| {
-            if cache_read == 0 && cache_write == 0 {
-                None
-            } else {
-                Some(niu_storage::RequestTokenCategories {
-                    cached_input_tokens: i64::try_from(cache_read).ok(),
-                    cache_write_input_tokens: i64::try_from(cache_write).ok(),
-                    reasoning_output_tokens: None,
-                })
+    let (usage_totals, token_categories) = super::messages::messages_usage(raw);
+    let usage_json = usage_totals.map(|(prompt_total, output)| {
+        let usage = &raw["usage"];
+        json!({
+            "prompt_tokens": prompt_total,
+            "completion_tokens": output,
+            "total_tokens": prompt_total + output,
+            "prompt_tokens_details": {
+                "text_tokens": usage["input_tokens"],
+                "cached_tokens": usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                "cache_creation_tokens": usage["cache_creation_input_tokens"].as_u64().unwrap_or(0)
             }
-        });
-        (
-            json!({
-                "prompt_tokens": prompt_total,
-                "completion_tokens": output,
-                "total_tokens": total,
-                "prompt_tokens_details": {
-                    "text_tokens": input,
-                    "cached_tokens": cache_read,
-                    "cache_creation_tokens": cache_write
-                }
-            }),
-            totals,
-            cats,
-        )
-    } else {
-        (Value::Null, None, None)
-    };
+        })
+    });
 
     let finish_reason = map_stop_reason(raw.get("stop_reason").and_then(Value::as_str));
     let mut out = json!({
@@ -969,7 +940,7 @@ fn translate_anthropic_response(
             "finish_reason": finish_reason
         }]
     });
-    if !usage_json.is_null() {
+    if let Some(usage_json) = usage_json {
         out["usage"] = usage_json;
     }
     Ok((out, usage_totals, token_categories))

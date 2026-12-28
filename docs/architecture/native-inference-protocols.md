@@ -241,6 +241,14 @@ supported Anthropic, but the stored-credential validator and database constraint
 only accepted OpenAI/OpenRouter, making managed Anthropic configuration impossible.
 An actual management request reproduced that HTTP 400 before the correction.
 
+Native Messages and native token counting retain a single dated
+`anthropic-version` through retries. Missing versions default to `2023-06-01`.
+The upstream determines support for the requested date. Invalid dates or
+repeated version headers are rejected before dispatch. Newer SDKs can send
+`2026-10-21` as described in the
+[Anthropic migration guide](https://platform.claude.com/docs/en/api/migration-2026-10-21).
+The Niu JavaScript SDK exposes `anthropicVersion` in request options.
+
 Model discovery and connection checks now use server-owned `x-api-key` and
 `anthropic-version: 2023-06-01` headers, following the
 [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list).

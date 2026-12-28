@@ -1013,17 +1013,21 @@ pub(super) async fn execute_chat_attempt(
         (None, false)
     } else {
         let optional_params = map_native_chat_params(&body, &model.provider)?;
-        let declined = chat_completions_decline_reason(
-            &model.upstream_model,
-            Some(&model.provider),
-            messages.clone(),
-            &optional_params,
-        )
-        .is_some();
-        if declined && !matches!(model.provider.as_str(), "anthropic" | "bedrock") {
+        // Use the same Messages endpoint and pinned HTTP client for simple and
+        // extended Anthropic requests. The generic adapter appends /v1/messages
+        // to a configured /v1 base, losing both the upstream reply and evidence.
+        let use_native = model.provider == "anthropic"
+            || chat_completions_decline_reason(
+                &model.upstream_model,
+                Some(&model.provider),
+                messages.clone(),
+                &optional_params,
+            )
+            .is_some();
+        if use_native && !matches!(model.provider.as_str(), "anthropic" | "bedrock") {
             return Err(ApiError::unsupported());
         }
-        (Some(optional_params), declined)
+        (Some(optional_params), use_native)
     };
     let api_key = resolved.api_key;
     let task_id = request_task_id(headers)?;
@@ -1188,14 +1192,8 @@ async fn execute_chat(
 
     let optional_params = native_optional_params.ok_or_else(ApiError::unsupported)?;
 
-    if chat_completions_decline_reason(
-        &model.upstream_model,
-        Some(&model.provider),
-        messages.clone(),
-        &optional_params,
-    )
-    .is_some()
-    {
+    // The dispatch plan already validated the native endpoint before admission.
+    if let Some(client) = upstream_client {
         return super::native_chat::execute_native_chat(
             state,
             public_model,
@@ -1204,7 +1202,7 @@ async fn execute_chat(
             &messages,
             optional_params,
             timeout,
-            upstream_client.ok_or_else(ApiError::unavailable)?,
+            client,
         )
         .await;
     }
