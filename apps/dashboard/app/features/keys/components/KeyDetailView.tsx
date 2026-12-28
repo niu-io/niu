@@ -24,12 +24,14 @@ import KeyHistoryDialog from './KeyHistoryDialog';
 import KeyLimits from './KeyLimits';
 import KeySettingsEditor from './KeySettingsEditor';
 import ConnectQuickStart from './ConnectQuickStart';
+import { quickStartForKey } from '../quick-start';
+import type { Model } from '@/shell/dashboard-context';
 
 type Scope = { organizationId: string; projectId: string };
 
 export default function KeyDetailView({ token, models, canWrite, canConfigureSpending = false, initialScope, initialData }: {
   token: string;
-  models: string[];
+  models: Model[];
   canWrite: boolean;
   canConfigureSpending?: boolean;
   initialScope: Scope | null;
@@ -304,7 +306,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
         key={`${token}:${key.id}`}
         compact
         token={token}
-        models={models}
+        models={models.map(model => model.id)}
         initialScope={initialScope}
         preferredKeyId={key.id}
         preferredKeySlug={key.slug}
@@ -324,15 +326,12 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
           <DialogHeader>
             <DialogTitle>{uiT("Connect with this API key", "使用此 API 密钥接入")}</DialogTitle>
             <DialogDescription>
-              {revealedSecret || key.token
-                ? uiT("Snippets below are pre-filled with this key and the current workspace endpoint.", "下方示例已自动填入此密钥与当前端点地址。")
-                : uiT("Reveal the key above to pre-fill it, or set NIU_API_KEY in your environment.", "可先在密钥详情中显示密钥以自动填入，或在环境变量中设置 NIU_API_KEY。")}
+              {uiT('Only callable models and protocols allowed by this key are shown.', '仅展示此密钥获准调用的可用模型和协议。')}
             </DialogDescription>
           </DialogHeader>
           <ConnectQuickStart
-            apiKey={revealedSecret || key.token || undefined}
             baseUrl={`${window.location.origin}${import.meta.env.BASE_URL.replace(/\/$/, '')}/v1`}
-            model={key.allowed_models.find(item => item !== '*') ?? models[0] ?? ''}
+            example={quickStartForKey(models, key)}
           />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setConnectOpen(false)}>
@@ -351,7 +350,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
             key={`${key.id}:${key.revision ?? 0}`}
             token={token}
             projectKey={key}
-            models={models}
+            models={models.map(model => model.id)}
             canWrite={canWrite}
             canConfigureSpending={canConfigureSpending}
             metadataPath={`${collectionPath}/${encodeURIComponent(key.id)}`}

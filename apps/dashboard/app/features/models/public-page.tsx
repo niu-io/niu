@@ -1,3 +1,4 @@
+import { PolicyLinks } from '@/features/policies/policies';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, type LoaderFunctionArgs } from 'react-router';
 import {
@@ -378,6 +379,7 @@ export default function PublicModelsRoute() {
             }
           />
         )}
+        <PolicyLinks />
       </main>
     </div>
   );

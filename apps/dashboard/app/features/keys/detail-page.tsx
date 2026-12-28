@@ -27,7 +27,7 @@ export default function KeyDetailRoute() {
     {({ token, models, session }) => <KeyDetailView
       key={`${token}:${workspace?.id ?? ''}`}
       token={token}
-      models={models.map(model => model.id)}
+      models={models}
       canWrite={session?.permissions.write === true}
       canConfigureSpending={session?.kind === 'installation' || session?.operator?.role === 'owner'}
       initialScope={workspace ? { organizationId: workspace.organization_id, projectId: workspace.id } : null}

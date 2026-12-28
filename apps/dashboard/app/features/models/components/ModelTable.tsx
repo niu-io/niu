@@ -2,6 +2,7 @@ import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { categories, tokenBand } from '@/features/retail-pricing/text-terms';
 import { generationCapability, modelProtocolSupport } from '../generation-capabilities';
+import { customerRate, isFreeTariff } from '../customer-rates';
 import '../models.css';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { IconCpu as Boxes } from "@tabler/icons-react";
@@ -30,11 +31,9 @@ import { capabilityGroups, capabilityValues, emptyCapabilities, matchesCapabilit
 import { Label } from '@/components/ui/label';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from '@/components/ui/empty';
 import { QuickKeyDialog, useQuickKeyProvisioner } from '@/features/generations/QuickKeyDialog';
-import ConnectQuickStart, {
-  type QuickStartCurlProtocol,
-  type QuickStartTargetId,
-} from '@/features/keys/components/ConnectQuickStart';
-import type { CustomerPricing, CustomerUnitPricing, CustomerTokenRates, Model } from '@/shell/dashboard-context';
+import ConnectQuickStart from '@/features/keys/components/ConnectQuickStart';
+import { quickStartForModel } from '@/features/keys/quick-start';
+import type { CustomerPricing, CustomerUnitPricing, Model } from '@/shell/dashboard-context';
 
 function ModelFilterButton({ activeCount = 0 }: { activeCount?: number }) {
   const { t: uiT } = useUILocale();
@@ -100,157 +99,26 @@ function apiBaseUrl() {
 function hasChatOutput(model: Model) {
   return generationCapability(model,'chat') === true;
 }
-function canTryUnverifiedChat(model: Model) {
+function unknownChatSupport(model: Model) {
   return generationCapability(model, 'chat') === null && !isVideoModel(model);
 }
 function hasGenerationOutput(model: Model) {
   return hasChatOutput(model) || isVideoModel(model);
 }
 function isVideoModel(model: Model) {
-  const cap = generationCapability(model, 'video');
-  return cap === true || (cap === null && /(?:^|\/|-)(?:seedance|wan2|kling|veo|sora|vidu|hailuo|luma|runway)(?:$|\/|-|\.)/i.test(model.id));
+  return modelProtocolSupport(model).video;
 }
 function modelTrialLabels(model: Model, uiT: (en: string, zh?: string) => string) {
-  const dual = (hasChatOutput(model) || canTryUnverifiedChat(model)) && isVideoModel(model);
+  const dual = hasChatOutput(model) && isVideoModel(model);
   return {
     chat: dual ? uiT("Try chat") : uiT("Try"),
     video: dual ? uiT("Try video") : uiT("Try"),
   };
 }
 
-type ModelQuickStartConfig =
-  | { kind: 'video'; title: string }
-  | {
-      kind: 'chat';
-      targets?: QuickStartTargetId[];
-      curlProtocol: QuickStartCurlProtocol;
-      title: string;
-    };
-
-function quickStartForModel(
-  model: Model,
-  uiT: (en: string, zh?: string) => string,
-): ModelQuickStartConfig | null {
-  if (isVideoModel(model)) {
-    return { kind: 'video', title: uiT("Generate a video with this model") };
-  }
-  const protocols = modelProtocolSupport(model);
-  if (!protocols.explicit) {
-    return hasChatOutput(model)
-      ? {
-          kind: 'chat',
-          curlProtocol: 'chat',
-          title: uiT("Run a chat completion with this model"),
-        }
-      : null;
-  }
-  const targets: QuickStartTargetId[] = [];
-  let curlProtocol: QuickStartCurlProtocol = 'chat';
-  if (protocols.chat) {
-    curlProtocol = 'chat';
-    targets.push('curl', 'openai', 'openai-python');
-  } else if (protocols.generateContent) {
-    curlProtocol = 'gemini';
-    targets.push('curl');
-  } else if (protocols.messages) {
-    curlProtocol = 'messages';
-    targets.push('curl');
-  } else if (protocols.responses) {
-    curlProtocol = 'responses';
-    targets.push('curl');
-  }
-  if (protocols.messages) targets.push('anthropic');
-  if (protocols.generateContent) targets.push('gemini');
-  if (protocols.messages) targets.push('claude');
-  if (protocols.responses) targets.push('codex');
-  if (protocols.chat) targets.push('cursor');
-
-  if (targets.length === 0) return null;
-
-  const title =
-    curlProtocol === 'gemini'
-      ? uiT("Generate content with this model", "使用此模型生成内容")
-      : curlProtocol === 'messages'
-        ? uiT("Send a message with this model", "使用此模型发送消息")
-        : curlProtocol === 'responses'
-          ? uiT("Create a response with this model", "使用此模型生成响应")
-          : uiT("Run a chat completion with this model");
-
-  return { kind: 'chat', targets, curlProtocol, title };
-}
-
-export function requestExample(baseUrl: string, model: Model) {
-  const safeBase = baseUrl.replace(/\/$/, '');
-  const origin = safeBase.replace(/\/v1(?:beta)?$/, '');
-  if (isVideoModel(model)) {
-    const body = { model: model.id, content: [{ type: 'text', text: 'A calm mountain lake at sunrise' }] };
-    return [
-      `curl "${safeBase}/video/jobs"`,
-      '  -H "Authorization: Bearer $NIU_API_KEY"',
-      '  -H "Content-Type: application/json"',
-      `  -d '${JSON.stringify(body)}'`,
-    ].join(` ${String.fromCharCode(92)}\n`);
-  }
-  const protocols = modelProtocolSupport(model);
-  if (protocols.explicit && !protocols.chat) {
-    if (protocols.generateContent) {
-      const encodedModel = model.id.split('/').map(encodeURIComponent).join('/');
-      const body = {
-        contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
-        generationConfig: { maxOutputTokens: 64 },
-      };
-      return [
-        `curl "${origin}/v1beta/models/${encodedModel}:generateContent"`,
-        '  -H "x-goog-api-key: $NIU_API_KEY"',
-        '  -H "Content-Type: application/json"',
-        `  -d '${JSON.stringify(body)}'`,
-      ].join(` ${String.fromCharCode(92)}\n`);
-    }
-    if (protocols.messages) {
-      const body = { model: model.id, max_tokens: 64, messages: [{ role: 'user', content: 'Hello' }] };
-      return [
-        `curl "${origin}/v1/messages"`,
-        '  -H "x-api-key: $NIU_API_KEY"',
-        '  -H "anthropic-version: 2023-06-01"',
-        '  -H "Content-Type: application/json"',
-        `  -d '${JSON.stringify(body)}'`,
-      ].join(` ${String.fromCharCode(92)}\n`);
-    }
-    if (protocols.responses) {
-      const body = { model: model.id, input: 'Hello', max_output_tokens: 64 };
-      return [
-        `curl "${safeBase}/responses"`,
-        '  -H "Authorization: Bearer $NIU_API_KEY"',
-        '  -H "Content-Type: application/json"',
-        `  -d '${JSON.stringify(body)}'`,
-      ].join(` ${String.fromCharCode(92)}\n`);
-    }
-  }
-  const body = { model: model.id, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 64 };
-  return [
-    `curl "${safeBase}/chat/completions"`,
-    '  -H "Authorization: Bearer $NIU_API_KEY"',
-    '  -H "Content-Type: application/json"',
-    `  -d '${JSON.stringify(body)}'`,
-  ].join(` ${String.fromCharCode(92)}\n`);
-}
-
 function MediaUnitRate({ tariff }: { tariff: ModelMediaTariff }) {
   const { t } = useUILocale();
   return <>{formatExactUnitAtoms(tariff.price.amount_atoms, tariff.unit_name, tariff.display_precision)} / {mediaQuantityInput(tariff.price.per_quantity)} {t(tariff.price.meter === 'video_tokens' ? 'video tokens' : tariff.price.meter)}</>;
-}
-
-function zeroTokenRates(rates: CustomerTokenRates) {
-  return rates.prompt_rate === '0' && rates.completion_rate === '0' &&
-    [rates.cached_prompt_rate, rates.cache_write_prompt_rate, rates.reasoning_completion_rate]
-      .every(rate => rate == null || rate === '0');
-}
-
-function isFreeTariff(price?: CustomerPricing | CustomerUnitPricing | null) {
-  if (!price || !zeroTokenRates(price) || !price.context_tiers?.every(zeroTokenRates)) return false;
-  return 'unit_name' in price
-    ? price.request_fee_atoms === '0' && price.minimum_charge_atoms === '0'
-    : price.request_fee_nanos === '0' && price.minimum_charge_nanos === '0';
 }
 
 function formatTokenRate(price: CustomerPricing | CustomerUnitPricing, rate: string) {
@@ -267,9 +135,10 @@ function ContextTariff({ price }: { price: CustomerPricing | CustomerUnitPricing
     {bands.map((band, index) => <div key={band.minimum_input_tokens} className="border-t py-2">
       <h4 className="text-sm font-medium">{t('Input tokens')} · {tokenBand(band.minimum_input_tokens, bands[index + 1]?.minimum_input_tokens)}</h4>
       <dl className="mt-1 flex flex-wrap gap-x-6 gap-y-1 text-sm">{categories.map(([key, label]) => {
-        const value = band[key];
+        const { amount: value, inherited } = customerRate(band, key);
         if (value == null) return null;
-        const amount = formatTokenRate(price, value);
+        const source = inherited === 'input' ? t("Same as input", "同输入价") : inherited === 'output' ? t("Same as output", "同输出价") : null;
+        const amount = [formatTokenRate(price, value), source].filter(Boolean).join(' · ');
         return <div key={key}><dt className="text-muted-foreground">{t(label)}</dt><dd>{amount}</dd></div>;
       })}</dl>
     </div>)}
@@ -411,6 +280,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
   const searchInputRef = useRef<HTMLInputElement>(null);
   const providersSelected = useMemo(() => searchParams.getAll('provider').filter(Boolean), [searchParams]);
   const capabilities = useMemo<Record<CapabilityGroup, string[]>>(() => ({
+    protocol: searchParams.getAll('protocol').filter(Boolean),
     input: searchParams.getAll('input').filter(Boolean),
     output: searchParams.getAll('output').filter(Boolean),
     features: searchParams.getAll('cap').filter(Boolean),
@@ -437,6 +307,8 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     else next.delete('q');
     if (nextSort && nextSort !== 'recommended') next.set('sort', nextSort);
     else next.delete('sort');
+    next.delete('protocol');
+    for (const item of nextCapabilities.protocol) next.append('protocol', item);
     next.delete('input');
     for (const item of nextCapabilities.input) next.append('input', item);
     next.delete('output');
@@ -481,6 +353,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     const sp = new URLSearchParams();
     if (query.trim()) sp.set('q', query);
     if (sort !== 'recommended') sp.set('sort', sort);
+    for (const item of capabilities.protocol) sp.append('protocol', item);
     for (const item of capabilities.input) sp.append('input', item);
     for (const item of capabilities.output) sp.append('output', item);
     for (const item of capabilities.features) sp.append('cap', item);
@@ -557,6 +430,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
   const selected = models.find(model => model.id === selectedId) ?? null;
   const selectedTitle = selected ? titles.get(selected.id) ?? selected.id : '';
   const selectedPrice = selected && (showUnitPricing(selected) ? selected.customer_unit_pricing : selected.customer_pricing);
+  const cacheRead = selectedPrice ? customerRate(selectedPrice, 'cached_prompt_rate') : null;
   const selectedMedia = selected && showUnitPricing(selected) ? selected.customer_unit_pricing?.media_tariffs : undefined;
   const tieredPrice = selectedPrice?.context_tiers?.length ? selectedPrice : null;
   const showOriginalDescription = Boolean(selected?.catalog?.description) && (!publicMode || (isZh ? !/\p{Script=Han}/u.test(selected?.catalog?.description ?? '') : /\p{Script=Han}/u.test(selected?.catalog?.description ?? '')));
@@ -690,7 +564,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
         </div>
 
         {(providersSelected.length > 0 || hasCapabilities) && <div className="flex flex-wrap gap-2 pt-3" aria-label={uiT("Active model filters")}>
-          {capabilityGroups.flatMap(group => group.options.filter(([value]) => capabilities[group.id].includes(value)).map(([value, label]) => <Button key={`${group.id}-${value}`} variant="secondary" size="sm" aria-label={isZh ? uiF("Remove {0} {1} filter", [uiT(label), group.id === 'input' ? '输入' : group.id === 'output' ? '输出' : '能力']) : uiF("Remove {0} {1} filter", [label, group.id])} onClick={() => toggleCapability(group.id, value)}>{group.id === 'features' ? uiT(label) : `${uiT(group.id === 'input' ? 'Input' : 'Output')}: ${uiT(label)}`}<X size={12} aria-hidden="true" /></Button>))}
+          {capabilityGroups.flatMap(group => group.options.filter(([value]) => capabilities[group.id].includes(value)).map(([value, label]) => <Button key={`${group.id}-${value}`} variant="secondary" size="sm" aria-label={isZh ? uiF("Remove {0} {1} filter", [uiT(label), group.id === 'input' ? '输入' : group.id === 'output' ? '输出' : group.id === 'protocol' ? '接口' : '能力']) : uiF("Remove {0} {1} filter", [label, group.id])} onClick={() => toggleCapability(group.id, value)}>{group.id === 'features' || group.id === 'protocol' ? uiT(label) : `${uiT(group.id === 'input' ? 'Input' : 'Output')}: ${uiT(label)}`}<X size={12} aria-hidden="true" /></Button>))}
           {providersSelected.map(provider => <Button key={provider} variant="secondary" size="sm" aria-label={uiF("Remove {0} provider filter", [provider])} onClick={() => { syncCatalogUrl({ providers: providersSelected.filter(value => value !== provider) }); setLimit(20); }}>{uiT("Provider:")}{" "}{provider}<X size={12} aria-hidden="true" /></Button>)}
         </div>}
         <div className="models-results-heading"><span aria-live="polite">{filtered.length.toLocaleString(readUILocale())} {filtered.length === 1 ? uiT("model") : uiT("models")}</span>{filtered.length > 0 && (providersSelected.length > 0 || hasCapabilities || query) && <Button variant="ghost" size="sm" onClick={clearAllFilters}>{uiT("Clear filters")}</Button>}</div>
@@ -714,7 +588,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
               modelCapabilityTags(model, group).map(label => uiT(label)).join(isZh ? '、' : ', ');
             const input = modalities('input');
             const output = modalities('output');
-            const tags = modelCapabilityTags(model, 'features');
+            const tags = [...modelCapabilityTags(model, 'protocol'), ...modelCapabilityTags(model, 'features')];
             const uncallable = isUncallable(model);
             const issues = readinessIssues(model);
             const missingProcurement = issues.includes('procurement_pricing_missing');
@@ -774,13 +648,13 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
                         {isPlatformAdmin && (missingSelling || issues.includes('zero_price_on_paid_route')) && <Link className="text-foreground underline underline-offset-2" to={pricingSetupHref(model)}>{uiT("Publish selling price")}</Link>}
                       </div>
                     </> : <>
-                      {!hasGenerationOutput(model) && !canTryUnverifiedChat(model) &&
+                      {!hasGenerationOutput(model) && !unknownChatSupport(model) &&
                         <span className="models-card-status">{uiT("Preview not supported")}</span>}
                       <div className="models-card-actions">
                         {(() => {
                           const trial = modelTrialLabels(model, uiT);
                           return <>
-                            {(hasChatOutput(model) || canTryUnverifiedChat(model)) && (needsApiKey
+                            {hasChatOutput(model) && (needsApiKey
                               ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'chat' }); }}>{trial.chat}</Button>
                               : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'chat')}>{trial.chat}</Link></Button>)}
                             {isVideoModel(model) && (needsApiKey
@@ -829,7 +703,10 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
       ) : null}
       <dl className="model-route-facts">
         {!tieredPrice && (!selectedMedia?.length || selectedPrice?.prompt_rate != null) && selected.billing_source !== 'own_api_key' && (!isVideoModel(selected) || hasChatOutput(selected)) && <><div><dt>{uiT("Input price")}</dt><dd>{showUnitPricing(selected) ? uiF("{0} /M tokens", [formatExactUnitAtoms(selected.customer_unit_pricing!.prompt_rate, selected.customer_unit_pricing!.unit_name, selected.customer_unit_pricing!.display_precision)]) : selected.customer_pricing != null ? uiF("{0} /M tokens", [money(selected.customer_pricing.prompt_rate, selected.customer_pricing.currency)]) : uiT("Not published")}</dd></div>
-        {showUnitPricing(selected) && selected.customer_unit_pricing?.cached_prompt_rate != null ? <div><dt>{uiT("Cache read price")}</dt><dd>{formatExactUnitAtoms(selected.customer_unit_pricing.cached_prompt_rate, selected.customer_unit_pricing.unit_name, selected.customer_unit_pricing.display_precision)}{" "}{uiT("/M tokens")}</dd></div> : selected.customer_pricing?.cached_prompt_rate != null ? <div><dt>{uiT("Cache read price")}</dt><dd>{money(selected.customer_pricing.cached_prompt_rate, selected.customer_pricing.currency)}{" "}{uiT("/M tokens")}</dd></div> : null}
+        {selectedPrice && <div><dt>{uiT("Cache read price")}</dt><dd>
+          {cacheRead?.amount != null ? uiF("{0} /M tokens", [formatTokenRate(selectedPrice, cacheRead.amount)]) : uiT('Unavailable', '暂无数据')}
+          {cacheRead?.amount != null && cacheRead.inherited === 'input' && <small className="block text-muted-foreground">{uiT("Same as input", "同输入价")}</small>}
+        </dd></div>}
         <div><dt>{uiT("Output price")}</dt><dd>{showUnitPricing(selected) ? uiF("{0} /M tokens", [formatExactUnitAtoms(selected.customer_unit_pricing!.completion_rate, selected.customer_unit_pricing!.unit_name, selected.customer_unit_pricing!.display_precision)]) : selected.customer_pricing != null ? uiF("{0} /M tokens", [money(selected.customer_pricing.completion_rate, selected.customer_pricing.currency)]) : uiT("Not published")}</dd></div></>}
         {selected.billing_source !== 'own_api_key' && selectedMedia?.map(tariff => <div key={JSON.stringify([tariff.channel, tariff.resolution, tariff.reference_video])}>
           <dt>{tariff.channel} · {tariff.resolution} · {uiT(tariff.reference_video ? 'With reference video' : 'No reference video')}</dt>
@@ -839,6 +716,10 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           <div key={charge.label}><dt>{uiT(charge.label)}</dt><dd>{charge.amount}</dd></div>)}
         {selected.catalog?.context_length != null && <div><dt>{uiT("Context length")}</dt><dd>{selected.catalog.context_length.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
         {selected.catalog?.max_completion_tokens != null && <div><dt>{uiT("Maximum output")}</dt><dd>{selected.catalog.max_completion_tokens.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
+        {!!capabilityValues(selected, 'protocol').length && <div>
+          <dt>{uiT('Supported APIs', '支持的接口')}</dt>
+          <dd>{modelCapabilityTags(selected, 'protocol').map(tag => uiT(tag)).join(isZh ? '、' : ', ')}</dd>
+        </div>}
         {!!capabilityValues(selected,'input').length && <div><dt>{uiT("Input modalities")}</dt><dd>{formatModalityList(capabilityValues(selected,'input'), isZh)}</dd></div>}
         {!!capabilityValues(selected,'output').length && <div><dt>{uiT("Output modalities")}</dt><dd>{formatModalityList(capabilityValues(selected,'output'), isZh)}</dd></div>}
 
@@ -862,7 +743,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           </div>;
         })() : null
       ) : <>
-        {canTryUnverifiedChat(selected) ? <p className="text-sm text-muted-foreground">{uiT("Support unverified")}</p>
+        {unknownChatSupport(selected) ? <p className="text-sm text-muted-foreground">{uiT("Support unverified")}</p>
           : !hasGenerationOutput(selected) && <p className="text-sm text-muted-foreground">{uiT("This model is not configured for a supported generation preview.")}</p>}
         {needsApiKey && (
           <p className="text-sm text-muted-foreground" role="status">
@@ -875,10 +756,10 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           {(() => {
             const trial = modelTrialLabels(selected, uiT);
             return <>
-              {(hasChatOutput(selected) || canTryUnverifiedChat(selected)) && (needsApiKey
+              {hasChatOutput(selected) && (needsApiKey
                 ? <Button type="button" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model: selected, kind: 'chat' }); }}>{trial.chat}</Button>
                 : <Button asChild><Link to={generationHref(selected, 'chat')}>{trial.chat}</Link></Button>)}
-              {!hasGenerationOutput(selected) && <Button asChild variant={canTryUnverifiedChat(selected) ? 'outline' : 'default'}><a href={`${import.meta.env.BASE_URL}docs/api/explorer/`}>{uiT("View API reference")}</a></Button>}
+              {!hasGenerationOutput(selected) && <Button asChild variant="default"><a href={`${import.meta.env.BASE_URL}docs/api/explorer/`}>{uiT("View API reference")}</a></Button>}
               {isVideoModel(selected) && (needsApiKey
                 ? <Button type="button" variant={hasChatOutput(selected) ? 'outline' : 'default'} onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model: selected, kind: 'video' }); }}>{trial.video}</Button>
                 : <Button asChild variant={hasChatOutput(selected) ? 'outline' : 'default'}><Link to={generationHref(selected, 'video')}>{trial.video}</Link></Button>)}
@@ -891,24 +772,8 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           )}
         </div>
         {(() => {
-          const quickStart = quickStartForModel(selected, uiT);
-          if (!quickStart) return null;
-          return (
-            <>
-              <ConnectQuickStart
-                key={selected.id}
-                baseUrl={baseUrl}
-                model={selected.id}
-                kind={quickStart.kind}
-                targets={quickStart.kind === 'chat' ? quickStart.targets : undefined}
-                curlProtocol={quickStart.kind === 'chat' ? quickStart.curlProtocol : undefined}
-                defaultTab="curl"
-                preferExactModel
-                title={quickStart.title}
-              />
-              <p className="model-route-example-note">{uiT("Set")}{" "}<code>NIU_API_KEY</code>{" "}{uiT("and run this request. The selected model ID is already filled in; a successful call generates output and may incur charges.")}</p>
-            </>
-          );
+          const example = quickStartForModel(selected);
+          return example ? <ConnectQuickStart key={selected.id} baseUrl={baseUrl} example={example} /> : null;
         })()}
       </>}
       {!publicMode && <Link className="model-activity-link" to={`${workspacePath}/executions?modelAlias=${encodeURIComponent(selected.id)}`}>{uiT("View requests for this model")}</Link>}

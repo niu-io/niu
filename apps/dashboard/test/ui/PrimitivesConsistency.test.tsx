@@ -1,3 +1,6 @@
+import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
+import { privacyPolicy, serviceTerms } from '@/features/policies/documents';
+import { policyUrl } from '@/features/policies/policies';
 import { tokenBand } from '@/features/retail-pricing/text-terms';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -1562,4 +1565,36 @@ it('applies theme-adaptive logo swirl watermarks to gray background canvases whi
   expect(models).toContain('@media not print');
   expect(models).toContain('.public-models-shell::before');
   expect(models).toContain("mask-image: url('../../assets/canvas-swirl-motif.svg')");
+});
+
+describe('Commercial surfaces', () => {
+  it('uses the configured name in each document and locale', () => {
+    for (const document of [privacyPolicy, serviceTerms]) {
+      for (const [zh, name] of [[true, '北岸工作室'], [false, 'North Shore Studio']] as const) {
+        const text = document(name, zh).flat().join('\n');
+        expect(text).toContain(name);
+        expect(text).not.toMatch(/牛元公司|Niu Ltd\./);
+      }
+    }
+    expect(policyUrl('https://legal.example/terms')).toBe('https://legal.example/terms');
+    for (const url of ['javascript:alert(1)', 'http://legal.example', 'https://guest@legal.example', 'https:///terms']) {
+      expect(policyUrl(url)).toBe('');
+    }
+  });
+
+  it('separates explicit zeros, inherited rates and incomplete prices', () => {
+    const rates = { prompt_rate: '107', completion_rate: '215', cached_prompt_rate_source: 'inherits_prompt' } as const;
+    expect(customerRate(rates, 'cached_prompt_rate')).toEqual({ amount: '107', inherited: 'input' });
+    expect(customerRate({ ...rates, cached_prompt_rate: '0' }, 'cached_prompt_rate')).toEqual({ amount: '0', inherited: null });
+    expect(customerRate(rates, 'cache_write_prompt_rate').amount).toBeNull();
+    const free = {
+      ...rates, prompt_rate: '0', completion_rate: '0', currency: 'USD', unit: 'nanounits_per_million_tokens',
+      reasoning_completion_rate_source: 'inherits_completion', cache_write_prompt_rate_source: 'inherits_prompt',
+      minimum_charge_nanos: '0', request_fee_nanos: '0',
+    } as const;
+    expect(isFreeTariff(free)).toBe(true);
+    expect(isFreeTariff({ ...free, request_fee_nanos: '1' })).toBe(false);
+    expect(isFreeTariff({ ...free, cached_prompt_rate_source: undefined })).toBe(false);
+    expect(isFreeTariff({ ...free, context_tiers: [{ ...rates, minimum_input_tokens: '2048' }] })).toBe(false);
+  });
 });
