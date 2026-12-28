@@ -1,7 +1,8 @@
 use std::{collections::HashMap, time::Duration};
 
 use niu_storage::{
-    GatewayAdmission, GatewayAdmissionStatus, GatewayCompletion, Principal, Store, TenantScope,
+    GatewayAdmission, GatewayAdmissionStatus, GatewayCompletion, Principal, Store, StoreError,
+    TenantScope,
 };
 use std::sync::{
     Arc,
@@ -359,11 +360,7 @@ async fn run_completion_writer(
                 }
                 let store = store.clone();
                 in_flight.spawn(async move {
-                    let (completions, replies): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
-                    let persisted = persist_completion_batch(&store, completions).await;
-                    for (reply, persisted) in replies.into_iter().zip(persisted) {
-                        let _ = reply.send(persisted);
-                    }
+                    persist_completion_batch(&store, None, batch).await;
                 });
             }
             Some(CompletionCommand::Shutdown(reply)) => {
@@ -458,13 +455,7 @@ async fn run_priced_completion_writer(
                     for (_, (scope, grouped_batch)) in grouped {
                         let store = store.clone();
                         group_tasks.spawn(async move {
-                            let (records, replies): (Vec<_>, Vec<_>) =
-                                grouped_batch.into_iter().unzip();
-                            let persisted =
-                                persist_priced_completion_batch(&store, scope, records).await;
-                            for (reply, persisted) in replies.into_iter().zip(persisted) {
-                                let _ = reply.send(persisted);
-                            }
+                            persist_completion_batch(&store, Some(scope), grouped_batch).await;
                         });
                     }
                     drain(&mut group_tasks, "gateway priced completion group").await;
@@ -479,51 +470,6 @@ async fn run_priced_completion_writer(
                 drain(&mut in_flight, "gateway priced completion").await;
                 return;
             }
-        }
-    }
-}
-
-async fn persist_priced_completion_batch(
-    store: &Store,
-    scope: TenantScope,
-    completions: Vec<GatewayCompletion>,
-) -> Vec<bool> {
-    use futures_util::StreamExt;
-    let count = completions.len();
-    match store
-        .complete_and_settle_gateway_batch(scope, completions.clone())
-        .await
-    {
-        Ok(()) => vec![true; count],
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                count,
-                "priced gateway completion batch failed; retrying records individually"
-            );
-            let mut persisted = vec![false; count];
-            futures_util::stream::iter(completions.into_iter().zip(persisted.iter_mut()))
-                .for_each_concurrent(8, |(completion, slot)| async move {
-                    let result = store
-                        .complete_and_settle_gateway_batch(
-                            completion.scope,
-                            vec![completion.clone()],
-                        )
-                        .await;
-                    *slot = match result {
-                        Ok(()) => true,
-                        Err(error) => {
-                            tracing::warn!(
-                                error = %error,
-                                attempt_id = %completion.attempt_id,
-                                "priced gateway completion fallback could not be persisted"
-                            );
-                            false
-                        }
-                    };
-                })
-                .await;
-            persisted
         }
     }
 }
@@ -631,41 +577,105 @@ async fn persist_admission_batch(store: &Store, batch: Vec<PendingAdmission>) {
     }
 }
 
-async fn persist_completion_batch(store: &Store, batch: Vec<GatewayCompletion>) -> Vec<bool> {
-    use futures_util::StreamExt;
-    let count = batch.len();
-    match store.complete_and_accrue_gateway_batch(batch.clone()).await {
-        Ok(()) => vec![true; count],
-        Err(error) => {
-            tracing::warn!(error = %error, count, "gateway completion batch failed; retrying records individually");
-            if matches!(
-                error,
-                niu_storage::StoreError::Conflict
-                    | niu_storage::StoreError::InvalidGatewayAdmissionBatch
-            ) {
-                let mut persisted = vec![false; count];
-                futures_util::stream::iter(batch.into_iter().zip(persisted.iter_mut()))
-                    .for_each_concurrent(8, |(completion, slot)| async move {
-                        let result = store
-                            .complete_and_accrue_gateway_batch(vec![completion.clone()])
-                            .await;
-                        *slot = match result {
-                            Ok(()) => true,
-                            Err(error) => {
-                                tracing::warn!(
-                                    error = %error,
-                                    attempt_id = %completion.attempt_id,
-                                    "gateway completion fallback could not be persisted"
-                                );
-                                false
-                            }
-                        };
-                    })
-                    .await;
-                persisted
-            } else {
-                vec![false; count]
-            }
+// A group can be blocked by a single attempt. Keep the original observations
+// and split the group before waiting. A retry only invokes idempotent storage
+// operations. It must never repeat a provider request or infer missing usage.
+async fn write_completions(
+    store: &Store,
+    priced_scope: Option<TenantScope>,
+    records: Vec<GatewayCompletion>,
+) -> Result<(), StoreError> {
+    match priced_scope {
+        Some(scope) => {
+            store
+                .complete_and_settle_gateway_batch(scope, records)
+                .await
         }
+        None => store.complete_and_accrue_gateway_batch(records).await,
     }
 }
+
+fn completion_contention(error: &StoreError) -> bool {
+    // Lock unavailable, deadlock, or serialization failure. In particular,
+    // neither an unknown commit outcome nor contradictory usage qualifies.
+    matches!(
+        error
+            .database_diagnostic()
+            .and_then(|d| d.sqlstate)
+            .as_deref(),
+        Some("55P03" | "40P01" | "40001")
+    )
+}
+
+async fn persist_one_completion(
+    store: &Store,
+    priced_scope: Option<TenantScope>,
+    record: GatewayCompletion,
+) -> bool {
+    // Each operation starts fresh with the existing database timeouts.
+    // Back off outside any transaction and stagger simultaneous completions.
+    let started = tokio::time::Instant::now();
+    let jitter = u64::from(record.attempt_id.as_bytes()[15] % 32);
+    let mut delays = [50, 150, 350, 750].into_iter();
+    loop {
+        let Err(error) = write_completions(store, priced_scope, vec![record.clone()]).await else {
+            return true;
+        };
+        if completion_contention(&error)
+            && let Some(ms) = delays.next()
+        {
+            let delay = Duration::from_millis(ms + jitter);
+            if started.elapsed() + delay < Duration::from_secs(4) {
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+        }
+        tracing::warn!(
+            error = %error,
+            attempt_id = %record.attempt_id,
+            "gateway completion fallback could not be persisted"
+        );
+        return false;
+    }
+}
+
+async fn persist_completion_batch(
+    store: &Store,
+    priced_scope: Option<TenantScope>,
+    batch: Vec<(GatewayCompletion, oneshot::Sender<bool>)>,
+) {
+    use futures_util::StreamExt;
+    let records = batch.iter().map(|(record, _)| record.clone()).collect();
+    let result = write_completions(store, priced_scope, records).await;
+    if let Err(error) = &result {
+        // Priced writes also have independent ledger stages. Preserve their
+        // existing per-attempt fallback, even after a partial ledger commit.
+        if priced_scope.is_some()
+            || completion_contention(error)
+            || matches!(
+                error,
+                StoreError::Conflict | StoreError::InvalidGatewayAdmissionBatch
+            )
+        {
+            tracing::warn!(
+                error = %error,
+                count = batch.len(),
+                "gateway completion batch failed; retrying records individually"
+            );
+            futures_util::stream::iter(batch)
+                .for_each_concurrent(8, |(record, reply)| async move {
+                    let persisted = persist_one_completion(store, priced_scope, record).await;
+                    let _ = reply.send(persisted);
+                })
+                .await;
+            return;
+        }
+        tracing::warn!(error = %error, count = batch.len(), "gateway completion batch failed");
+    }
+    for (_, reply) in batch {
+        let _ = reply.send(result.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod completion_tests;
