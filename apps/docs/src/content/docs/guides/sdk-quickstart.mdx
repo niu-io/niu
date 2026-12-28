@@ -80,7 +80,7 @@ import { GoogleGenAI } from '@google/genai';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.NIU_API_KEY,
-  httpOptions: { baseUrl: process.env.NIU_ORIGIN ?? 'https://niu.io' },
+  httpOptions: { apiVersion: 'v1beta', baseUrl: process.env.NIU_ORIGIN ?? 'https://niu.io' },
 });
 
 const response = await ai.models.generateContent({
@@ -247,7 +247,7 @@ import { GoogleGenAI } from '@google/genai';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.NIU_API_KEY,
-  httpOptions: { baseUrl: process.env.NIU_ORIGIN ?? 'https://niu.io' },
+  httpOptions: { apiVersion: 'v1beta', baseUrl: process.env.NIU_ORIGIN ?? 'https://niu.io' },
 });
 
 const response = await ai.models.generateContent({

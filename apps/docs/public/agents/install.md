@@ -79,8 +79,9 @@ Include `&workspace={workspace_slug}` whenever you already know the target works
 
 - Pick or confirm the **Workspace**
 - Choose **Session duration** (`1 hour`, `24 hours`, `7 days`, `30 days` default, `90 days`, `365 days`, or `No expiration (until revoked)`)
-- Keep **Allow model calls** enabled (default, covering all workspace models `["*"]`), narrow to specific models/interfaces, or switch to discovery/management-only access
-- Uncheck any requested management permissions under **Advanced options**
+- Start with discovery only. To permit charges, enable **Allow billable model calls**, choose specific models or explicitly include all current and future models, then review interfaces under **Customize permissions**.
+- Confirm the payer, workspace spending limits and duration. A task description cannot authorize spending.
+- Select each requested management permission you approve. Leaving the list empty grants none. Reconfirm after any change to the scope.
 
 ### Step 3 — Poll for the token (`POST {ORIGIN}/api/v1/auth/agents/token`)
 
@@ -139,7 +140,7 @@ For airgapped or checksum-pinned installation from GitHub Releases:
 npm install --global https://github.com/niu-io/niu/releases/download/v0.4.15/niu-io-mcp-0.4.15.tgz
 ```
 
-For hosted Niu (`https://niu.io/v1`): configure command `niu-mcp` with `args: ["--hosted"]`. For any self-hosted or local deployment: omit `--hosted` and pass `NIU_BASE_URL="{ORIGIN}/v1"`. By default `niu-mcp` exposes the lean 14-tool `core` Tier 1 toolset (onboarding, profiles, key/credit inspection, model discovery, chat inference/comparison, diagnostics, core routing); opt into additional toolsets (`pools` (alias: `routing`), `native_protocols`, `evaluations`, `events`, `video`, `media`, or `all`) with `NIU_MCP_TOOLSETS` or `--toolsets`. Prefer `NIU_CREDENTIAL_FILE` or `~/.config/niu/credential.json` from `/connect`, or pass a workspace key via `NIU_API_KEY` env without hardcoding secrets in tracked files. See [MCP guide](/docs/guides/mcp/).
+For hosted Niu (`https://niu.io/v1`): configure command `niu-mcp` with `args: ["--hosted"]`. For any self-hosted or local deployment: omit `--hosted` and pass `NIU_BASE_URL="{ORIGIN}/v1"`. By default `niu-mcp` exposes the lean 16-tool `core` Tier 1 toolset (onboarding, profiles, key/credit inspection, model discovery, Chat, comparison, Gemini and image generation, diagnostics, core routing); opt into additional toolsets (`pools` (alias: `routing`), `native_protocols`, `evaluations`, `events`, `video`, `media`, or `all`) with `NIU_MCP_TOOLSETS` or `--toolsets`. Prefer `NIU_CREDENTIAL_FILE` or `~/.config/niu/credential.json` from `/connect`, or pass a workspace key via `NIU_API_KEY` env without hardcoding secrets in tracked files. See [MCP guide](/docs/guides/mcp/).
 
 ---
 
