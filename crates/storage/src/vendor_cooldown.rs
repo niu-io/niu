@@ -729,6 +729,7 @@ impl Store {
               AND p.vendor_revision = v.revision
               AND p.model_alias = vm.alias
               AND p.probe_state = 'confirmed_verified'
+              AND p.actual_cost_nanos <= p.reserved_cost_nanos
               AND p.upstream_model = vm.upstream_model
              WHERE v.id = $1
                AND v.revision = $3
@@ -969,6 +970,15 @@ impl Store {
                     mh.auto_recheck_blocked_reason
              FROM vendor_model_health mh
              WHERE mh.vendor_id = $1
+               -- Keep historical isolation visible. A positive check belongs
+               -- only to the same key and contiguous serving revisions.
+               AND (mh.status <> 'healthy' OR EXISTS (
+                   SELECT 1 FROM vendors v JOIN vendor_models vm ON vm.alias=mh.model_alias
+                   WHERE v.id=mh.vendor_id AND v.revision=mh.vendor_revision
+                     AND vm.upstream_model=mh.upstream_model
+                     AND mh.model_revision BETWEEN COALESCE(vm.evidence_from_revision,vm.revision) AND vm.revision
+                     AND niu_vendor_serves_model(v.id,vm.alias)
+               ))
              ORDER BY active_unhealthy DESC, mh.model_alias ASC",
         )
         .bind(vendor_id)

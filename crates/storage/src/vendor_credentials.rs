@@ -1593,9 +1593,21 @@ impl Store {
             });
         }
 
+        // A template or price overrun invalidates the remaining paid dispatch
+        // assumptions for this authorization. The lease row is locked, and
+        // already recorded attempts above remain replayable without new spend.
         if !authorized
             || (input.reserved_bound_nanos > 0 && denomination != input.currency)
-            || spent_nanos.saturating_add(input.reserved_bound_nanos) > cap_nanos
+            || input.reserved_bound_nanos > cap_nanos - spent_nanos
+            || (input.reserved_bound_nanos > 0
+                && spent_nanos > 0
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM vendor_onboarding_job_probes
+                 WHERE job_id=$1 AND actual_cost_nanos > reserved_cost_nanos)",
+                )
+                .bind(input.job_id)
+                .fetch_one(&mut *tx)
+                .await?)
         {
             crate::commit_tx(tx).await?;
             return Ok(ProbeDispatchDecision::BudgetExhausted);
@@ -1722,6 +1734,12 @@ impl Store {
             }
         };
 
+        let recorded_state =
+            if input.new_state == "confirmed_verified" && final_budget_cost > reserved_cost {
+                "confirmed_unverified"
+            } else {
+                input.new_state
+            };
         sqlx::query(
             "UPDATE vendor_onboarding_job_probes
              SET probe_state = $3,
@@ -1735,7 +1753,7 @@ impl Store {
         )
         .bind(input.job_id)
         .bind(input.model_alias)
-        .bind(input.new_state)
+        .bind(recorded_state)
         .bind(input.http_status)
         .bind(input.response_model)
         .bind(input.usage_json)
@@ -1767,6 +1785,21 @@ impl Store {
         .bind(expense_status)
         .execute(&mut *tx)
         .await?;
+
+        if final_budget_cost > reserved_cost {
+            // Stop unattended retries under exactly the grant that funded this
+            // dispatch. Do not revoke a newer decision or hide the actual bill.
+            sqlx::query(
+                "UPDATE provider_rate_recovery r SET expires_at=clock_timestamp()
+                 FROM vendor_onboarding_jobs j
+                 WHERE j.id=$1 AND j.job_kind='auto_recovery' AND j.vendor_id=r.vendor_id
+                   AND r.version=(j.retail_publication_policy->>'recovery_version')::bigint
+                   AND r.expires_at > clock_timestamp()",
+            )
+            .bind(input.job_id)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         // Reconcile reserved budget delta cleanly (refunding reserved bound on non-execution
         // or settling exact delta between reserved bound and actual usage cost).
