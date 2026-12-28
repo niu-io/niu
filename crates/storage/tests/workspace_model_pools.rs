@@ -23,20 +23,21 @@ async fn workspace_pools_require_delegation_preserve_revisions_and_isolate_tenan
         )
         .await
         .unwrap();
+    let approved = ["pools:read".into(), "pools:write".into()];
     let grant = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &["pools:read".into(), "pools:write".into()],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &grant.user_code,
             scope,
             actor.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();

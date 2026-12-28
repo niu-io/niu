@@ -82,7 +82,7 @@ async fn agent_connection_requires_scoped_explicit_browser_approval(pool: PgPool
         "/api/v1/auth/agents",
         None,
         None,
-        json!({"client_name":"DeepSeek Harness"}),
+        json!({"client_name":"DeepSeek Harness", "capabilities":["activity:read"]}),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -146,6 +146,20 @@ async fn agent_connection_requires_scoped_explicit_browser_approval(pool: PgPool
         .0,
         StatusCode::ACCEPTED
     );
+    let mut unrequested = decision.clone();
+    unrequested["capabilities"] = json!(["pools:write"]);
+    assert_eq!(
+        request(
+            &app,
+            &path,
+            Some(&owner.token),
+            Some("https://niu.example.test"),
+            unrequested
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         request(
             &app,
@@ -173,6 +187,13 @@ async fn agent_connection_requires_scoped_explicit_browser_approval(pool: PgPool
         .authenticate(result["token"].as_str().unwrap())
         .await
         .unwrap();
+    assert!(
+        store
+            .agent_key_capabilities(scope, principal.key_id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(principal.scope().project_id, scope.project_id);
     assert_eq!(
         request(&app, "/api/v1/auth/agents/token", None, None, exchange)
@@ -531,6 +552,7 @@ async fn management_connection_denies_all_inference_protocols_before_execution(p
     let (status, _, _) = request(&app, &format!("/api/v1/auth/agents/{code}"), Some(&owner.token),
         Some("https://niu.example.test"), json!({"approve":true,"organization_id":scope.organization_id,
             "workspace_id":scope.project_id,"allowed_models":["*"],"ttl_seconds":3600,"invocation_allowed":false,
+            "capabilities":["pools:read","pools:write","evaluations:read","events:read"],
             "invocation_protocols":["chat","responses","messages","content","decisions","embeddings","video"]})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _, exchanged) = request(

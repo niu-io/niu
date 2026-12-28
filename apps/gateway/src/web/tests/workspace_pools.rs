@@ -22,7 +22,16 @@ async fn grant_capabilities(
         .await
         .unwrap();
     store
-        .approve_agent_authorization(&request.user_code, scope, actor, &["fast".into()], 3600)
+        .approve_agent_authorization_with_capabilities_and_scope(
+            &request.user_code,
+            scope,
+            actor,
+            &["fast".into()],
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(capabilities),
+        )
         .await
         .unwrap();
     store
@@ -82,21 +91,21 @@ async fn unfunded_management_connection_can_save_routing_without_expanding_scope
         )
         .await
         .unwrap();
+    let approved = ["pools:read".into(), "pools:write".into()];
     let authorization = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &["pools:read".into(), "pools:write".into()],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization_with_invocation(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &authorization.user_code,
             scope,
             owner.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
             false,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();
@@ -1034,15 +1043,22 @@ async fn grant_models(
     actor: Uuid,
     models: &[String],
 ) -> IssuedKey {
+    let approved = ["pools:read".into(), "pools:write".into()];
     let request = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &["pools:read".into(), "pools:write".into()],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(&request.user_code, scope, actor, models, 3600)
+        .approve_agent_authorization_with_capabilities_and_scope(
+            &request.user_code,
+            scope,
+            actor,
+            models,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
+        )
         .await
         .unwrap();
     store

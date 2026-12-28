@@ -35,7 +35,7 @@ These principles operate strictly inside the Product Design Charter defined in [
 
 The public narrative is **Agent-friendly · Cost-efficient · High-performance**.
 
-- **Agent-friendly**: Connect once via `/connect` (defaulting to `invocation_allowed = true`, `allowed_models = ["*"]`, 30-day TTL with explicit Never/7d/90d/365d options), discover models and limits directly via `/llms.txt`, `/catalog/v1/models`, `/v1/models/{id}`, `/v1/credits`, `/v1/auth/key`, and lean MCP tools, and recover cleanly from errors without human relaying.
+- **Agent-friendly**: Connect once via `/connect` (30 days of discovery access by default, separate explicit approval for billable calls and management rights), discover models and limits directly via `/llms.txt`, `/catalog/v1/models`, `/v1/models/{id}`, `/v1/credits`, `/v1/auth/key`, and lean MCP tools, and recover cleanly from errors without human relaying.
 - **Cost-efficient**: Agents inspect published customer prices, balance/credits, and settled request evidence to pick models and configure routing within user constraints—without platform guarantees of optimal value or silent model substitution.
 - **High-performance**: Faithful pass-through execution with inspectable latency, reliability, usage, and streaming reasoning/usage telemetry (`stream_options.include_usage`).
 
