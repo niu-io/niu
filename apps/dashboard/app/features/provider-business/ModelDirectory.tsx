@@ -15,7 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale } from '@/shell/ui-locale';
 import type { ProviderOffer, RetailPriceRecord } from '@niu-io/sdk/admin';
-import { fetchAllStandardTextPrices, type RetailLookup } from '@/features/retail-pricing/api';
+import { fetchAllStandardTextPrices, sellingAlias, type RetailLookup } from '@/features/retail-pricing/api';
 import { decimal, fields, meterLabel, RateDifference, type Rates } from './RateDifference';
 import { ChannelQuote } from './AddChannelModels';
 import type { ProviderCatalogModel, ProviderModel } from '@/features/providers/api';
@@ -105,7 +105,7 @@ export default function ModelDirectory() {
         if (!controller.signal.aborted) setPublicIds(null);
       });
     return () => controller.abort();
-  }, [discover, refresh]);
+  }, [refresh]);
   const cacheKey = `/api/v1/admin/routing#inventory:${discover ? 'upstream' : 'configured'}`;
   const [filter, setFilter] = useState<'all' | 'ready' | 'review' | 'paused'>('all');
   const [limit, setLimit] = useState(40);
@@ -505,7 +505,7 @@ export default function ModelDirectory() {
               </div>
               {model && compare && (
                 <div className="min-w-0 flex-1 basis-64">
-                  <ConfiguredPrice offer={item.offers?.get(model.alias)} sale={retail?.get(model.alias)}
+                  <ConfiguredPrice offer={item.offers?.get(model.alias)} sale={retail?.get(sellingAlias(model, publishedModelId(model, publicIds)))}
                     loading={loading && item.offers === undefined} failed={item.offers === null} />
                 </div>
               )}

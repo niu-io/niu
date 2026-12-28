@@ -174,7 +174,7 @@ Do not partition navigation, settings, billing, or Provider setup into `"Interna
 
 Non-spending workspace configuration and inspection (creating/editing API keys, configuring guardrails/limits/routing/evaluations/events, reading billing/rates/history) MUST remain usable even when online checkout is unconfigured; gate only actual model invocation and paid dispatch on payment readiness, surface localized funding alerts on customer workspaces (`WorkspaceFundingBanner`), and surface unmistakable blocked-account banners, per-row badges, filters, and 1-click funding actions in Admin Customers (`/admin/customers` and `/admin/customers/:id`) and post-approval registration review.
 
-Never silently disable a confirmation checkbox or primary submit button without an adjacent blocker explanation and clickable recovery actions. On `/connect`, use one unified centered panel (`max-w-[600px]`) inside the `.dashboard-login` shell, preflight workspace model availability upfront, default to `Allow model calls` across all workspace models (`["*"]`) with a 30-day lifetime (supporting up to 365 days or non-expiring until revoked), and whenever 0 models are available or permissions block approval, offer direct clickable exits (configure models/Providers in a new tab, re-check available models, continue without model calls, and switch account preserving `?code=`).
+Never silently disable a confirmation checkbox or primary submit button without an adjacent blocker explanation and clickable recovery actions. On `/connect`, use one unified centered panel (`max-w-[600px]`) inside the `.dashboard-login` shell, preflight workspace model availability upfront, default to discovery only with a 30-day lifetime (supporting up to 365 days or non-expiring until revoked), and whenever 0 models are available or permissions block approval, offer direct clickable exits (configure models/Providers in a new tab, re-check available models, continue without model calls, and switch account preserving `?code=`).
 
 Multi-mode creation and configuration dialogs MUST follow top-down causal order: place the primary mode/type selector (such as `Account type`: `Personal account` / `New organization` / `Join organization` in `CreateCompany`, `Credit mode` in `CreditEditor`, or `Pricing input mode` in `CustomerCustomPriceDialog`) at the top of the form using explicit `aria-pressed` `<Button variant="outline">` choices before any mode-dependent fields — never below dependent inputs or under a bottom divider. Keep separate state variables and distinct form inputs for distinct semantic entities (`organizationName` vs. `personName`), preserve user-entered personal and organization details across mode switches without clearing or aliasing them, and pass `personName` (defaulting to the email prefix, never `organizationName`) when creating an organization owner or member identity.
 
@@ -478,3 +478,38 @@ Model editing must preserve the selected key and model through save and review. 
 - Price-source sync polling MUST recover from transient fetch failures via bounded automatic retries plus an explicit manual check/resume action so the UI never freezes in `Syncing…`, and fixed-amount editors MUST show the source currency without trailing empty separators.
 - Use one Provider settings dialog with a DropdownMenu for API or Document and a public HTTPS URL. Warn before a source change clears estimates and overrides. Never reuse fixed amounts across currencies.
 - Batch cost reviews start with no selection. Show current and proposed amounts in the same currency and unit, preserve paused offers, and distinguish saved rows from unconfirmed rows if the batch stops.
+
+### Commercial discovery, approval and receipts
+
+- Derive interface filters, badges and examples from the same explicit API
+  capabilities. Treat text output as a modality. A callable model, key scope
+  and protocol grant must agree before showing an invocation example. Use
+  environment variables for credentials in every copied snippet.
+  The Codex CLI example selects the Responses endpoint and disables hosted
+  web search for that invocation. Keep user profile settings unchanged.
+  Use the effective gateway output limit on the model card, in its details
+  and in copied examples. Fall back to catalog metadata when needed. Bound
+  each Claude Code example using `CLAUDE_CODE_MAX_OUTPUT_TOKENS`.
+  Match the heading to the active client or API. Wrap long example lines
+  on narrow screens without inserting breaks into the copied text.
+- Show the amount and provenance of inherited cache and reasoning rates
+  within the applicable tier. Reserve “Free” for a complete zero tariff.
+  Keep long names, exact rates, currency and units readable together at
+  320, 375 and 390 pixels, including after reloading a filtered catalog.
+- Start agent authorization with billable calls and delegated management
+  unchecked. Let people review the payer, shared limits, models, interfaces
+  and duration before signing. Changing any boundary clears confirmation.
+  A client-provided task description conveys no authority.
+- Link to both operator documents from sign-in, registration, authorization,
+  model discovery and funding. Label samples, missing support details and
+  external replacements. Preview each language with the same operator
+  fields used for publication. Keep drafts private and separate deployment
+  settings from the versioned text.
+- For unresolved charges, distinguish settlement from an active hold.
+  Include a copyable public request reference and an available support
+  channel. Render missing values as unknown. Keep internal identifiers and
+  procurement amounts out of the customer view.
+- Keep the workspace creation action keyboard accessible in both locales,
+  including on small screens. Restore focus on dismissal. Limit installation
+  controls to authorized sessions and make permission and loading errors
+  recoverable without displaying invented configuration.

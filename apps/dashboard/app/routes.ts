@@ -35,6 +35,8 @@ function redirectRoute(id: string, path: string) {
 
 export default [
   index('shell/legacy-redirect-route.tsx', { id: 'root-index' }),
+  route('privacy', 'features/policies/page.tsx', { id: 'public-privacy' }),
+  route('terms', 'features/policies/page.tsx', { id: 'public-terms' }),
   layout('shell/AppLayout.tsx', { id: 'app-shell' }, [
     layout('shell/content-error-layout.tsx', { id: 'app-content' }, [
       route('connect', 'features/connect/page.tsx', { id: 'connect' }),

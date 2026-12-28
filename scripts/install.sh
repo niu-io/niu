@@ -17,7 +17,7 @@ Usage:
 
 Commands:
   install     Initialize configuration, secrets, and start Niu
-  upgrade     Back up PostgreSQL, verify encryption, and upgrade Niu to a target version (with auto-rollback)
+  upgrade     Back up PostgreSQL, verify encryption, and upgrade Niu to a target version (with schema-checked rollback)
   rollback    Switch to a previous or explicitly selected Niu image after a read-only schema check
   status      Show installed version, container state, and gateway readiness
 
@@ -25,6 +25,7 @@ Options:
   --version <vX.Y.Z>   Target release for install/upgrade (default: ${DEFAULT_VERSION}) or verified rollback image
   --dir <path>         Installation directory (default: /opt/niu, or current directory if compose.yaml with .env or VERSION exists)
   --port <port>        Host port to bind (default: 2555)
+  --require-rollback   Upgrade only if the installed image also verifies the migrated backup
   --keep-data          Retained for compatibility. Rollback always preserves the database.
   --help               Show this help message
 EOF
@@ -179,6 +180,47 @@ get_env_var() {
     grep "^${key}=" "$file" | tail -n 1 | cut -d'=' -f2- || true
   fi
 }
+
+# Older installations retain their original Compose file across upgrades.
+# Only add the missing forwarding line to byte-identical public templates.
+ensure_capture_policy() (
+  cd "$1"
+  local tmp requested effective
+  if [[ ! -L compose.yaml ]]; then
+    case "$(sha256_file compose.yaml)" in
+      fa982b19ece1bbc794469f4944ddb678c73d47d7cc7bdb8668289d72b3049078|\
+      7443b53aa976e90526ad965b169ec31f10d5bc5f0178d64837e2e25aec7e42ac|\
+      ad0b1dd7db78ddfdf3844c4a295d8577606e05c578b227367ad17c1c956d7a1d)
+        tmp="$(mktemp ./compose.yaml.XXXXXXXX)"
+        trap 'rm -f "$tmp"' EXIT
+        cp -p compose.yaml "$tmp"
+        awk '{print} /^      NIU_CONFIG_FILE:/ {
+          print "      NIU_REQUEST_PAYLOAD_CAPTURE: ${NIU_REQUEST_PAYLOAD_CAPTURE:-default}"
+        }' compose.yaml >"$tmp"
+        mv "$tmp" compose.yaml
+        echo "Updated the stock Compose template to forward the payload capture setting."
+        ;;
+    esac
+  fi
+  # Check the resolved service, including overrides. Never print the rendered
+  # config or the interpolation environment. Both can contain credentials.
+  requested="$(docker compose --env-file .env config --environment |
+    awk '/^NIU_REQUEST_PAYLOAD_CAPTURE=/ {sub(/^[^=]*=/, ""); print}')"
+  effective="$(docker compose --env-file .env config niu | awk '
+    /^  [^ ]/ {niu = ($0 == "  niu:")}
+    niu && /^    [^ ]/ {env = ($0 == "    environment:")}
+    niu && env && /^      NIU_REQUEST_PAYLOAD_CAPTURE:/ {
+      sub(/^      NIU_REQUEST_PAYLOAD_CAPTURE: */, "")
+      gsub(/^"|"$/, "")
+      print
+    }')"
+  if [[ -n "$requested" && "$effective" != "$requested" ]]; then
+    echo 'error: the niu service does not forward NIU_REQUEST_PAYLOAD_CAPTURE. Check your Compose environment and overrides before starting.' >&2
+    exit 1
+  elif [[ -z "$effective" ]]; then
+    echo 'warning: this Compose service omits NIU_REQUEST_PAYLOAD_CAPTURE. Eligible bodies can be retained by default.' >&2
+  fi
+)
 
 wait_for_ready() {
   local port="$1"
@@ -349,6 +391,7 @@ cmd_install() {
   set_env_var "$env_file" NIU_VERSION "$tag"
   set_env_var "$env_file" NIU_IMAGE "$target_image"
 
+  ensure_capture_policy "$dir"
   echo "Installing Niu ${tag} in ${dir} ..."
   prepare_image "$dir" "$tag" "$target_image"
   (
@@ -367,6 +410,10 @@ cmd_install() {
   echo "  Setup Console:  http://127.0.0.1:${port}/setup"
   echo "  Model Catalog:  http://127.0.0.1:${port}/models/"
   echo "  Documentation:  http://127.0.0.1:${port}/docs/"
+  if [[ -z "$(get_env_var "$env_file" NIU_AUTH_PUBLIC_ORIGIN)" && -z "${NIU_AUTH_PUBLIC_ORIGIN:-}" ]]; then
+    echo "  For local token setup, use one NIU_ADMIN_TOKENS value at /setup."
+    echo "  For password accounts, set NIU_AUTH_PUBLIC_ORIGIN to the trusted HTTPS origin and recreate the gateway."
+  fi
 }
 
 check_rollback_schema() {
@@ -392,6 +439,7 @@ check_rollback_schema() {
 cmd_upgrade() {
   local dir="$1"
   local target_tag="$2"
+  local require_rollback="$3"
 
   require_cmd docker
   require_docker_compose
@@ -437,7 +485,7 @@ cmd_upgrade() {
   echo "2/4 Preparing target image ${target_image} ..."
   prepare_image "$dir" "$target_tag" "$target_image"
 
-  echo "3/4 Running pre-upgrade encryption verification ..."
+  echo "3/4 Verifying encryption and rollback on a restored copy ..."
   (
     cd "$dir"
     local inspection_db="niu_upgrade_check_${timestamp}_$$"
@@ -451,8 +499,20 @@ cmd_upgrade() {
     export NIU_DATABASE_URL="postgres://niu:${password}@postgres:5432/${inspection_db}"
     docker compose --env-file "$env_file" run --rm --no-deps -e NIU_DATABASE_URL niu --migrate-only
     docker compose --env-file "$env_file" run --rm --no-deps -e NIU_DATABASE_URL niu --check-encryption
+    # Use the same isolated connection even for the old binary. Do not change
+    # the live image selection or relax migration checksum validation.
+    if [[ -n "$current_image" ]] && NIU_IMAGE="$current_image" docker compose --env-file "$env_file" \
+      run --rm --no-deps -e NIU_DATABASE_URL niu --check-schema; then
+      echo "The installed image verified the upgraded copy. Rollback will recheck the live schema."
+    elif [[ "$require_rollback" == 1 ]]; then
+      echo "error: the installed image could not verify the upgraded copy. Stopped before cutover." >&2
+      exit 1
+    else
+      echo "warning: rollback to the installed image is unverified. Prepare a compatible forward fix." >&2
+    fi
   )
 
+  ensure_capture_policy "$dir"
   (
     local next_env
     next_env="$(mktemp "${env_file}.upgrade.XXXXXXXX")"
@@ -533,6 +593,7 @@ cmd_rollback() {
     exit 1
   fi
 
+  ensure_capture_policy "$dir"
   echo "Rolling back Niu to ${rollback_image} ..."
   set_env_var "$env_file" NIU_IMAGE "$rollback_image"
   set_env_var "$env_file" NIU_VERSION "$rollback_tag"
@@ -604,6 +665,7 @@ main() {
   local requested_dir=""
   local port="$DEFAULT_PORT"
   local rollback_tag=""
+  local require_rollback=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -637,6 +699,14 @@ main() {
         port="$2"
         shift 2
         ;;
+      --require-rollback)
+        if [[ "$subcommand" != upgrade ]]; then
+          echo "error: --require-rollback is valid only for upgrade." >&2
+          exit 1
+        fi
+        require_rollback=1
+        shift
+        ;;
       --keep-data)
         shift
         ;;
@@ -661,7 +731,7 @@ main() {
       cmd_install "$dir" "$version" "$port"
       ;;
     upgrade)
-      cmd_upgrade "$dir" "$version"
+      cmd_upgrade "$dir" "$version" "$require_rollback"
       ;;
     rollback)
       cmd_rollback "$dir" "$rollback_tag"

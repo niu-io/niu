@@ -131,7 +131,7 @@ export function ShellNavigation({
     </Button>
   );
   if (adminScope) {
-    const adminGroups = getAdminNavGroups(context.session?.operating_mode);
+    const adminGroups = getAdminNavGroups(context.session?.operating_mode, context.session);
     const brandTitle = settings.display_name?.trim() || 'Niu';
     return <>
       <SidebarHeader className="sidebar-header-row flex-row items-center justify-between gap-1 px-3 py-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">

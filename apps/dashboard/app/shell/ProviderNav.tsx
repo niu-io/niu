@@ -103,7 +103,7 @@ export function ProviderNav({ context }: { context: DashboardContext }) {
         { to: `/providers/${provider}/settlements`, label: 'Settlements', labelZh: '结算账单', end: false },
       ]
     : [];
-  const adminGroups = !provider ? getAdminNavGroups() : [];
+  const adminGroups = !provider ? getAdminNavGroups(context.session?.operating_mode, context.session) : [];
 
   return (
     <>

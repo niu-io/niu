@@ -272,6 +272,13 @@ createSystemOne(request: SystemOneRequest, options?: RequestOptions): Promise<Sy
 getPublicBranding(options?: RequestOptions): Promise<import('./admin.js').BrandingConfiguration>;
 ```
 
+### getPublicPolicies
+
+```typescript
+/** Public operator, links and payload retention mode. Revision 0 is an example. */
+getPublicPolicies(options?: RequestOptions): Promise<import('./admin.js').ServicePolicyConfiguration>;
+```
+
 ### getKey
 
 ```typescript

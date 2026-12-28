@@ -10,7 +10,7 @@ const { signOut, mockContext } = vi.hoisted(() => {
   const mockContext: {
     token: string;
     signOut: typeof signOut;
-    workspaces: Array<{ id: string; organization_id: string; name: string; organization_name?: string }>;
+    workspaces: Array<{ id: string; organization_id: string; name: string; organization_name?: string; slug?: string; active_key_count?: number }>;
     session: {
       kind: 'operator' | 'installation';
       permissions: { write: boolean; platform_admin?: boolean };
@@ -21,8 +21,8 @@ const { signOut, mockContext } = vi.hoisted(() => {
     token: 'test',
     signOut,
     workspaces: [
-      { id: 'workspace-one', organization_id: 'organization-one', name: 'Team workspace', organization_name: 'Tiwater' },
-      { id: 'workspace-two', organization_id: 'organization-two', name: 'Other workspace', organization_name: 'Acme' },
+      { id: 'workspace-one', organization_id: 'organization-one', name: 'Team workspace', slug: 'team-workspace', organization_name: 'Tiwater' },
+      { id: 'workspace-two', organization_id: 'organization-two', name: 'Other workspace', slug: 'other-workspace', organization_name: 'Acme' },
     ],
     session: {
       kind: 'operator',
@@ -33,6 +33,11 @@ const { signOut, mockContext } = vi.hoisted(() => {
   return { signOut, mockContext };
 });
 
+vi.mock('@/shell/platform-currency', async importOriginal => ({
+  ...await importOriginal<typeof import('@/shell/platform-currency')>(),
+  usePlatformCurrency: () => ({ currency: 'USD', billingMode: 'currency', ready: true, failed: false }),
+}));
+
 vi.mock('@/shell/dashboard-context', () => ({
   useDashboardContext: () => mockContext,
   canManagePlatform: (session?: { kind?: string; permissions?: { platform_admin?: boolean } }) =>
@@ -42,20 +47,21 @@ vi.mock('@/shell/dashboard-context', () => ({
 beforeEach(() => {
   signOut.mockClear();
   mockContext.workspaces = [
-    { id: 'workspace-one', organization_id: 'organization-one', name: 'Team workspace', organization_name: 'Tiwater' },
-    { id: 'workspace-two', organization_id: 'organization-two', name: 'Other workspace', organization_name: 'Acme' },
+    { id: 'workspace-one', organization_id: 'organization-one', name: 'Team workspace', slug: 'team-workspace', organization_name: 'Tiwater' },
+    { id: 'workspace-two', organization_id: 'organization-two', name: 'Other workspace', slug: 'other-workspace', organization_name: 'Acme' },
   ];
   mockContext.session = {
     kind: 'operator',
-    permissions: { write: true, platform: false },
+    permissions: { write: true, platform_admin: false },
     profile: { name: 'Hugh', email: 'hugh@tiwater.com' },
   };
 });
 
 it('offers signed-in users both sign-out and switch-account preserving ?code=', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
-    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast' }] });
+    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast', callable: true }] });
     return Response.json({ data: { client_name: 'Test agent', state: 'pending', capabilities: [] } });
   }));
   render(
@@ -75,15 +81,16 @@ it('offers signed-in users both sign-out and switch-account preserving ?code=', 
   expect(await screen.findByTestId('login-landed')).toBeTruthy();
 });
 
-it('defaults to 30-day lifetime, invocation allowed, and all workspace models without forcing manual selection', async () => {
+it('defaults to 30-day discovery without model calls or delegated management', async () => {
   let decision: Record<string, unknown> | undefined;
   vi.stubGlobal('fetch', vi.fn(async (path: string, options?: RequestInit) => {
     if (options?.method === 'POST') {
       decision = JSON.parse(String(options.body));
       return new Response(null, { status: 204 });
     }
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
-    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast' }, { id: 'careful' }] });
+    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast', callable: true }, { id: 'careful', callable: true }] });
     return Response.json({ data: { client_name: 'Antigravity', state: 'pending', capabilities: ['pools:read'] } });
   }));
   render(<MemoryRouter initialEntries={['/connect?code=ABCDEF123456']}><ConnectAgent /></MemoryRouter>);
@@ -98,20 +105,20 @@ it('defaults to 30-day lifetime, invocation allowed, and all workspace models wi
   await user.click(screen.getByRole('button', { name: 'Choose a workspace' }));
   await user.click(screen.getByRole('menuitemradio', { name: /Team workspace/ }));
 
-  // Default: Allow model calls is ON, All workspace models is active, 30 days default.
-  expect(screen.getByRole('checkbox', { name: 'Allow model calls' }).getAttribute('data-state')).toBe('checked');
-  expect(screen.getByRole('button', { name: 'All workspace models (recommended)' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('checkbox', { name: 'Allow billable model calls' }).getAttribute('data-state')).toBe('unchecked');
+  expect(screen.queryByRole('button', { name: 'All current and future models' })).toBeNull();
 
   // Upfront model availability badge is visible immediately.
   expect(await screen.findByText('2 available models')).toBeTruthy();
   expect(screen.queryByTestId('connect-submit-blockers')).toBeNull();
 
-  await user.click(screen.getByRole('checkbox', { name: 'I recognize this request and approve this access.' }));
-  await user.click(screen.getByRole('button', { name: 'Authorize agent' }));
+  await user.click(screen.getByRole('checkbox', { name: 'I approve this access without model calls.' }));
+  await user.click(screen.getByRole('button', { name: 'Authorize without calls' }));
   await screen.findByText('Authorization approved');
 
   expect(decision).toMatchObject({
-    invocation_allowed: true,
+    invocation_allowed: false,
+    capabilities: [],
     workspace_id: 'workspace-one',
     allowed_models: ['*'],
     ttl_seconds: 2_592_000,
@@ -126,6 +133,7 @@ it('explains 0 available models right next to submit and offers configure, re-ch
       decision = JSON.parse(String(options.body));
       return new Response(null, { status: 204 });
     }
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
     if (path.startsWith('/api/v1/models?')) {
       modelCallCount += 1;
@@ -137,7 +145,7 @@ it('explains 0 available models right next to submit and offers configure, re-ch
   render(<MemoryRouter initialEntries={['/connect?code=ABCDEF123456&workspace=team-workspace']}><ConnectAgent /></MemoryRouter>);
   await screen.findByText('Cursor');
 
-  // Upfront preflight immediately reveals 0 models + recovery alert + submit-adjacent blocker.
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Allow billable model calls' }));
   const noModelsAlert = await screen.findByTestId('connect-no-models-alert');
   expect(within(noModelsAlert).getByRole('link', { name: 'Open workspace models' })).toBeTruthy();
   expect(within(noModelsAlert).getByRole('button', { name: 'Re-check available models' })).toBeTruthy();
@@ -146,7 +154,7 @@ it('explains 0 available models right next to submit and offers configure, re-ch
 
   const submitBlockers = screen.getByTestId('connect-submit-blockers');
   expect(within(submitBlockers).getByText(/0 available models/i)).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Authorize agent' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Authorize paid calls' }) as HTMLButtonElement).disabled).toBe(true);
 
   const user = userEvent.setup();
   const beforeRecheck = modelCallCount;
@@ -156,14 +164,15 @@ it('explains 0 available models right next to submit and offers configure, re-ch
   // 1-click downgrade to discovery & management only clears the blocker and allows approval.
   await user.click(within(submitBlockers).getByRole('button', { name: 'Continue without model calls' }));
   expect(screen.queryByTestId('connect-submit-blockers')).toBeNull();
-  await user.click(screen.getByRole('checkbox', { name: 'I recognize this request and approve this access.' }));
-  await user.click(screen.getByRole('button', { name: 'Authorize agent' }));
+  await user.click(screen.getByRole('checkbox', { name: 'I approve this access without model calls.' }));
+  await user.click(screen.getByRole('button', { name: 'Authorize without calls' }));
   await screen.findByText('Authorization approved');
   expect(decision).toMatchObject({ invocation_allowed: false, allowed_models: ['*'] });
 });
 
 it('surfaces explicit blocker and recovery actions when model loading fails', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
     if (path.startsWith('/api/v1/models?')) return new Response('', { status: 503 });
     return Response.json({ data: { client_name: 'Test agent', state: 'pending', capabilities: [] } });
@@ -172,7 +181,9 @@ it('surfaces explicit blocker and recovery actions when model loading fails', as
   render(<MemoryRouter initialEntries={['/connect?code=ABCDEF123456&workspace=team-workspace']}><ConnectAgent /></MemoryRouter>);
   await screen.findByText('Test agent');
 
-  const submitBlockers = await screen.findByTestId('connect-submit-blockers');
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Allow billable model calls' }));
+  await screen.findByText(/Could not load available models/i);
+  const submitBlockers = screen.getByTestId('connect-submit-blockers');
   expect(within(submitBlockers).getByText(/Could not load available models/i)).toBeTruthy();
   expect(within(submitBlockers).getByRole('button', { name: 'Re-check models' })).toBeTruthy();
   expect(within(submitBlockers).getByRole('button', { name: 'Continue without model calls' })).toBeTruthy();
@@ -186,8 +197,9 @@ it('supports narrowing to specific models and choosing non-expiring (ttl_seconds
       decision = JSON.parse(String(options.body));
       return new Response(null, { status: 204 });
     }
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
-    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast' }, { id: 'careful' }] });
+    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast', callable: true }, { id: 'careful', callable: true }] });
     return Response.json({
       data: {
         client_name: 'Claude Code',
@@ -203,12 +215,14 @@ it('supports narrowing to specific models and choosing non-expiring (ttl_seconds
   expect(await screen.findByText('2 available models')).toBeTruthy();
 
   const user = userEvent.setup();
+  await user.click(screen.getByRole('checkbox', { name: 'I approve this access without model calls.' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Allow billable model calls' }));
+  expect((screen.getByRole('button', { name: 'Authorize paid calls' }) as HTMLButtonElement).disabled).toBe(true);
   // Select "No expiration (until revoked)"
   await user.click(screen.getByRole('button', { name: 'Session duration' }));
   await user.click(screen.getByRole('menuitemradio', { name: 'No expiration (until revoked)' }));
 
-  // Switch to Specific models only -> starts empty (least privilege), explicitly select 'fast'
-  await user.click(screen.getByRole('button', { name: 'Specific models only' }));
+  expect(screen.getByRole('button', { name: 'Specific models only' }).getAttribute('aria-pressed')).toBe('true');
   await user.click(await screen.findByRole('button', { name: 'Allowed models' }));
   await user.click(screen.getByRole('menuitemcheckbox', { name: 'fast' }));
   await user.keyboard('{Escape}');
@@ -216,11 +230,11 @@ it('supports narrowing to specific models and choosing non-expiring (ttl_seconds
   // Narrow capabilities & interfaces inside Customize permissions
   await user.click(screen.getByRole('button', { name: 'Customize permissions' }));
   expect(await screen.findByText('Review the current routing policy')).toBeTruthy();
-  await user.click(screen.getByRole('checkbox', { name: 'Create and change workspace model routing' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Read workspace model routing' }));
   await user.click(screen.getByRole('checkbox', { name: 'Embeddings' }));
-
-  await user.click(screen.getByRole('checkbox', { name: 'I recognize this request and approve this access.' }));
-  await user.click(screen.getByRole('button', { name: 'Authorize agent' }));
+  await screen.findByRole('region', { name: 'Spending authorization' });
+  await user.click(screen.getByRole('checkbox', { name: 'I recognize this request and approve the access and charges described above.' }));
+  await user.click(screen.getByRole('button', { name: 'Authorize paid calls' }));
   await screen.findByText('Authorization approved');
 
   expect(decision).toMatchObject({
@@ -229,14 +243,15 @@ it('supports narrowing to specific models and choosing non-expiring (ttl_seconds
     invocation_allowed: true,
     allowed_models: ['fast'],
     capabilities: ['pools:read'],
-    invocation_protocols: ['chat', 'responses', 'messages', 'content', 'decisions', 'video'],
+    invocation_protocols: ['chat', 'responses', 'messages', 'content'],
   });
 });
 
 it('shows a calm verification form on direct /connect entry without an error alert', async () => {
   const fetchMock = vi.fn(async (path: string) => {
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
-    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast' }] });
+    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast', callable: true }] });
     return Response.json({ data: { client_name: 'Cursor', state: 'pending', capabilities: [] } });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -251,8 +266,9 @@ it('shows a calm verification form on direct /connect entry without an error ale
 
 it('lets a user correct an unavailable request code without authorizing it', async () => {
   const fetchMock = vi.fn(async (path: string) => {
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) return Response.json({ data: { ready: true, reason: null } });
-    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast' }] });
+    if (path.startsWith('/api/v1/models?')) return Response.json({ data: [{ id: 'fast', callable: true }] });
     return path.endsWith('ABCDEF123456')
       ? Response.json({ data: { client_name: 'Test agent', state: 'pending', capabilities: [] } })
       : new Response(null, { status: 404 });
@@ -285,6 +301,7 @@ it('shows workspace balance status in the /connect picker and links unfunded war
   ];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) {
       return Response.json({
         data: path.includes('org-empty')
@@ -321,6 +338,7 @@ it('recognizes and approves activity:read capability requests without blocking a
       approvedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
       return new Response(null, { status: 204 });
     }
+    if (path.includes('/spending-limit/')) return Response.json({ data: null });
     if (path.startsWith('/api/v1/payments/readiness')) {
       return Response.json({ data: { ready: true, reason: null } });
     }
@@ -338,8 +356,9 @@ it('recognizes and approves activity:read capability requests without blocking a
   await screen.findByText('Supen');
   expect(screen.getByText('Read workspace request activity and charges')).toBeTruthy();
   expect(screen.queryByText(/unsupported/i)).toBeNull();
-  await user.click(screen.getByRole('checkbox', { name: 'I recognize this request and approve this access.' }));
-  const authorize = screen.getByRole('button', { name: 'Authorize agent' }) as HTMLButtonElement;
+  await user.click(screen.getByRole('checkbox', { name: 'Read workspace request activity and charges' }));
+  await user.click(screen.getByRole('checkbox', { name: 'I approve this access without model calls.' }));
+  const authorize = screen.getByRole('button', { name: 'Authorize without calls' }) as HTMLButtonElement;
   expect(authorize.disabled).toBe(false);
   await user.click(authorize);
   await screen.findByText('Authorization approved');

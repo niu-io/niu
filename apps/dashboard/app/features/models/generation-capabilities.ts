@@ -1,10 +1,19 @@
 import type { Model } from '@/shell/dashboard-context';
 
+// The gateway exposes the effective route limit at the top level. Some
+// workspace listings carry only the provider's catalog metadata.
+export function modelOutputLimit(model: Model): number | undefined {
+  const value = model.max_output_tokens ?? model.catalog?.max_completion_tokens;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export type ModelProtocolSupport = {
   chat: boolean;
   responses: boolean;
   messages: boolean;
   generateContent: boolean;
+  images: boolean;
+  embeddings: boolean;
   video: boolean;
   explicit: boolean;
 };
@@ -14,6 +23,9 @@ function hasExplicitProtocolCapabilities(model: Model): boolean {
   if (!caps) return false;
   return (
     typeof caps.chat_completions === 'boolean' ||
+    typeof caps.image_generation === 'boolean' ||
+    typeof caps.embeddings === 'boolean' ||
+    typeof caps.supports_embeddings === 'boolean' ||
     typeof caps.responses === 'boolean' ||
     typeof caps.supports_responses === 'boolean' ||
     typeof caps.messages === 'boolean' ||
@@ -24,45 +36,27 @@ function hasExplicitProtocolCapabilities(model: Model): boolean {
   );
 }
 
-// Current gateway configuration overrides descriptive catalog metadata. Older
-// servers can still declare a modality; missing evidence never proves support.
+// Text output is shared by Chat, Responses, Messages and Gemini. A modality
+// or an ID alone cannot establish support for a particular wire protocol.
 export function generationCapability(model: Model, kind: 'chat' | 'video'): boolean | null {
-  if (model.generation_capabilities !== undefined) {
-    const value = model.generation_capabilities?.[kind];
-    return typeof value === 'boolean' ? value : null;
-  }
-  if (kind === 'chat' && typeof model.capabilities?.chat_completions === 'boolean') {
-    return model.capabilities.chat_completions;
-  }
-  if (kind === 'video' && typeof model.capabilities?.video === 'boolean') {
-    return model.capabilities.video;
-  }
-  const outputs = model.catalog?.output_modalities;
-  return outputs?.length ? outputs.includes(kind === 'chat' ? 'text' : 'video') : null;
+  const current = kind === 'chat' ? model.capabilities?.chat_completions : model.capabilities?.video;
+  if (typeof current === 'boolean') return current;
+  const declared = model.generation_capabilities?.[kind];
+  if (typeof declared === 'boolean') return declared;
+  return hasExplicitProtocolCapabilities(model) ? false : null;
 }
 
 export function modelProtocolSupport(model: Model): ModelProtocolSupport {
   const explicit = hasExplicitProtocolCapabilities(model);
   const caps = model.capabilities;
-  if (explicit && caps) {
-    return {
-      chat:
-        typeof caps.chat_completions === 'boolean'
-          ? caps.chat_completions
-          : generationCapability(model, 'chat') === true,
-      responses: caps.responses === true || caps.supports_responses === true,
-      messages: caps.messages === true || caps.supports_messages === true,
-      generateContent: caps.generate_content === true || caps.supports_generate_content === true,
-      video: caps.video === true || generationCapability(model, 'video') === true,
-      explicit: true,
-    };
-  }
   return {
     chat: generationCapability(model, 'chat') === true,
-    responses: false,
-    messages: false,
-    generateContent: false,
+    responses: (caps?.responses ?? caps?.supports_responses) === true,
+    messages: (caps?.messages ?? caps?.supports_messages) === true,
+    generateContent: (caps?.generate_content ?? caps?.supports_generate_content) === true,
+    images: (caps?.image_generation ?? model.generation_capabilities?.image) === true,
+    embeddings: (caps?.embeddings ?? caps?.supports_embeddings) === true,
     video: generationCapability(model, 'video') === true,
-    explicit: false,
+    explicit,
   };
 }

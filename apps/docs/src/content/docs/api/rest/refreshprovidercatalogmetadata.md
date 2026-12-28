@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/connections/{id}/catalog"
 
 `POST /api/v1/admin/providers/connections/{id}/catalog`
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Omitted limits, modalities and supported parameters keep their existing values per alias. Display-only edits retain serving evidence. Changes to protocol capabilities or modality declarations require fresh evidence. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 Operation: `refreshProviderCatalogMetadata`.
 
@@ -94,6 +94,6 @@ Provider catalog unavailable or invalid.
 
 ## Behavior and supported scope
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Omitted limits, modalities and supported parameters keep their existing values per alias. Display-only edits retain serving evidence. Changes to protocol capabilities or modality declarations require fresh evidence. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 **Supported scope:** implemented

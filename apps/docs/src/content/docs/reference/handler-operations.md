@@ -626,7 +626,7 @@ HTTP 404: Request unavailable or expired
 
 `POST /api/v1/auth/agents/{code}`
 
-Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
+Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. Management permissions require explicit selection from the original request. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
 
 Implementation: `implemented`. Operation: `decideAgentAuthorization`.
 
@@ -772,7 +772,7 @@ Content type: `application/json`.
           "activity:read"
         ]
       },
-      "description": "Optional narrowed management capabilities approved by the human reviewer. When omitted, requested capabilities are preserved."
+      "description": "Only capabilities explicitly approved by the reviewer are granted. They must be a subset of the requested permissions. Omission or an empty list grants none."
     }
   }
 }
@@ -28911,6 +28911,157 @@ HTTP 502: Integration unavailable or processing deadline exceeded; retry deliver
 
 HTTP 503: Durable storage unavailable; retry notification
 
+## Read the published operator and service policies
+
+`GET /api/v1/public/policies`
+
+Anonymous. When no current edition is published, revision 0 contains example names with empty contact and links. Drafts and audit identities are private. Empty privacy and terms URLs use /privacy and /terms. Empty support URL means no dedicated refund link.
+
+Implementation: `implemented`. Operation: `getPublicPolicies`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Responses
+
+HTTP 200: Policy snapshot with the current payload capture mode.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ServicePolicyConfiguration"
+}
+```
+
+HTTP 503: Storage unavailable.
+
+## Read operator settings and publication state
+
+`GET /api/v1/admin/policies`
+
+Platform administrator or installation credential only. The latest private draft can differ from published_revision. A null published_revision means the built-in example is visible.
+
+Implementation: `implemented`. Operation: `getServicePolicies`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Policy snapshot with the current payload capture mode.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ServicePolicyConfiguration"
+}
+```
+
+HTTP 503: Storage unavailable.
+
+HTTP 401: Authentication required.
+
+HTTP 403: Platform access required.
+
+## Save, publish or withdraw service policies
+
+`PUT /api/v1/admin/policies`
+
+Platform administrator or installation credential only. Draft saves private settings. Publish confirms both operator names, address, contact and applicable documents for this edition. External replacements and support links must use HTTPS without credentials. Withdraw reverts public pages to the built-in example. Each change appends an audited revision.
+
+Implementation: `implemented`. Operation: `saveServicePolicies`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "expected_revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "edition": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "publish",
+        "withdraw"
+      ]
+    },
+    "settings": {
+      "$ref": "#/components/schemas/ServicePolicySettings"
+    }
+  },
+  "required": [
+    "expected_revision",
+    "edition",
+    "action",
+    "settings"
+  ],
+  "additionalProperties": false
+}
+```
+
+### Responses
+
+HTTP 200: Policy snapshot with the current payload capture mode.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ServicePolicyConfiguration"
+}
+```
+
+HTTP 503: Storage unavailable.
+
+HTTP 401: Authentication required.
+
+HTTP 403: Platform access required.
+
+HTTP 400: Invalid settings or revision.
+
+HTTP 409: Reload the latest revision and edition before retrying.
+
+HTTP 413: Request exceeds 48 KiB.
+
+HTTP 415: JSON is required.
+
+HTTP 422: Invalid request shape.
+
 ## Read provider integration identity
 
 `GET /api/v1/admin/providers/{provider}/integration`
@@ -34498,7 +34649,7 @@ HTTP 401: Invalid or expired administrative credential.
 
 `POST /api/v1/admin/providers/connections/{id}/catalog`
 
-Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
+Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Omitted limits, modalities and supported parameters keep their existing values per alias. Display-only edits retain serving evidence. Changes to protocol capabilities or modality declarations require fresh evidence. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.
 
 Implementation: `implemented`. Operation: `refreshProviderCatalogMetadata`.
 
@@ -42402,7 +42553,7 @@ HTTP 503: Durable storage or configured route unavailable.
 
 **Route and version**
 
-Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
+Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). A single dated `anthropic-version` is forwarded unchanged. Omission defaults to `2023-06-01`. The Provider determines which versions it supports.
 
 **Example anthropic-beta tokens**
 
@@ -42455,8 +42606,11 @@ Each array entry is an alternative; schemes within one entry are required togeth
 ```json
 {
   "type": "string",
-  "enum": [
-    "2023-06-01"
+  "format": "date",
+  "default": "2023-06-01",
+  "examples": [
+    "2023-06-01",
+    "2026-10-21"
   ]
 }
 ```
@@ -43444,6 +43598,20 @@ Each array entry is an alternative; schemes within one entry are required togeth
     "niuApiKeyAuth": []
   }
 ]
+```
+
+### Parameters
+
+`anthropic-version` (header, optional)
+
+One API version date, forwarded for native token counts.
+
+```json
+{
+  "type": "string",
+  "format": "date",
+  "default": "2023-06-01"
+}
 ```
 
 ### Request body
@@ -51169,6 +51337,10 @@ Content type: `application/json`.
           "type": "string",
           "format": "uuid"
         },
+        "reference": {
+          "type": "string",
+          "description": "Readable request reference for support."
+        },
         "operation_id": {
           "type": "string",
           "format": "uuid"
@@ -51275,6 +51447,15 @@ Content type: `application/json`.
             "amount_nanos"
           ],
           "properties": {
+            "hold_status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "closed",
+                "none"
+              ],
+              "description": "Current reservation, independent of charge status."
+            },
             "status": {
               "type": "string"
             },
@@ -58372,6 +58553,15 @@ Local `#/components/schemas/…` references resolve to these definitions.
         }
       }
     },
+    "customer_hold_status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "closed",
+        "none"
+      ],
+      "description": "Customer funds or credit units reserved as of this read. A closed hold was settled, released or expired. None means no hold was recorded. A closed or absent hold does not resolve a pending charge."
+    },
     "customer_charge_status": {
       "type": "string",
       "enum": [
@@ -58581,6 +58771,15 @@ Local `#/components/schemas/…` references resolve to these definitions.
     },
     "usage_confidence": {
       "type": "string"
+    },
+    "customer_hold_status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "closed",
+        "none"
+      ],
+      "description": "Customer funds or credit units reserved as of this read. A closed hold was settled, released or expired. None means no hold was recorded. A closed or absent hold does not resolve a pending charge."
     },
     "customer_charge_status": {
       "type": "string"
@@ -63779,6 +63978,120 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "request_fee_nanos",
     "context_tiers"
   ]
+}
+```
+
+### ServicePolicyConfiguration
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "data": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "published_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "edition": {
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/components/schemas/ServicePolicySettings"
+        },
+        "payload_capture": {
+          "type": "string",
+          "enum": [
+            "default",
+            "opt-in",
+            "disabled"
+          ]
+        }
+      },
+      "required": [
+        "revision",
+        "published_revision",
+        "updated_at",
+        "edition",
+        "settings",
+        "payload_capture"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "data"
+  ],
+  "additionalProperties": false
+}
+```
+
+### ServicePolicySettings
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "company_name_zh": {
+      "type": "string",
+      "maxLength": 160,
+      "minLength": 1
+    },
+    "company_name_en": {
+      "type": "string",
+      "maxLength": 160,
+      "minLength": 1
+    },
+    "address": {
+      "type": "string",
+      "maxLength": 320,
+      "minLength": 0
+    },
+    "email": {
+      "type": "string",
+      "maxLength": 254,
+      "minLength": 0
+    },
+    "privacy_url": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 0
+    },
+    "terms_url": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 0
+    },
+    "support_url": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 0
+    }
+  },
+  "required": [
+    "company_name_zh",
+    "company_name_en",
+    "address",
+    "email",
+    "privacy_url",
+    "terms_url",
+    "support_url"
+  ],
+  "additionalProperties": false
 }
 ```
 

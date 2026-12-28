@@ -1,3 +1,4 @@
+import { PolicyLinks } from '@/features/policies/policies';
 import ThemeMenu from '@/shell/ThemeMenu';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
@@ -70,6 +71,14 @@ export default function LoginRoute() {
   const [signInNotConfigured, setSignInNotConfigured] = useState(() => initialUsableConfig?.password_login === false);
   const [configurationAttempt, setConfigurationAttempt] = useState(0);
   const [hasPublicModels, setHasPublicModels] = useState(false);
+
+  // Installation credentials live in memory. Carry only the intended
+  // dashboard destination through a full reload, never the credential.
+  useEffect(() => {
+    if (!context.token && signInNotConfigured && explicitReturn && /^\/admin(?:\/|$)/.test(explicitReturn)) {
+      navigate('/setup', { replace: true, state: { from: explicitReturn } });
+    }
+  }, [context.token, signInNotConfigured, explicitReturn, navigate]);
 
   const applyAuthConfig = useCallback((value: AuthConfig): boolean => {
     const passwordEnabled = value.password_login === true;
@@ -422,6 +431,7 @@ export default function LoginRoute() {
               </Button>
             </div>
           )}
+          <PolicyLinks />
           {!signInNotConfigured && <Button
             type="submit"
             className="dashboard-login-submit"

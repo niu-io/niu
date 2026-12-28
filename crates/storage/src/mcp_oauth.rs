@@ -429,7 +429,7 @@ impl Store {
             "SELECT a.id, a.client_name, m.client_id, m.redirect_uri, m.code_challenge, \
                     a.organization_id, a.project_id, a.approved_models, a.credential_ttl_seconds, \
                     a.invocation_allowed, a.invocation_protocols, \
-                    COALESCE(a.approved_capabilities, a.requested_capabilities) \
+                    COALESCE(a.approved_capabilities, ARRAY[]::text[]) \
              FROM mcp_oauth_authorizations m \
              JOIN agent_authorizations a ON a.id = m.authorization_id \
              WHERE m.auth_code_hash = $1 \
@@ -515,7 +515,7 @@ impl Store {
         .await?;
         sqlx::query(
             "INSERT INTO agent_key_capabilities(key_id, capability, authorization_id) \
-             SELECT $2, unnest(COALESCE(approved_capabilities, requested_capabilities)), id \
+             SELECT $2, unnest(approved_capabilities), id \
              FROM agent_authorizations WHERE id = $1",
         )
         .bind(auth_id)

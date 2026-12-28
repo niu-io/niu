@@ -741,6 +741,8 @@ pub(super) fn make_model(
             || caps.catalog.output_modalities.iter().any(|m| m == "text"));
     let default_openrouter_chat = adapter == "openrouter" && default_openai_chat;
     let default_anthropic_messages = adapter == "anthropic"
+        && (caps.catalog.output_modalities.is_empty()
+            || caps.catalog.output_modalities.iter().any(|m| m == "text"))
         && caps.video_schema.is_none()
         && !caps.supports_embeddings
         && !niu_media::has_non_chat_modality_token(upstream_model);
@@ -753,18 +755,17 @@ pub(super) fn make_model(
             || caps.catalog.output_modalities.iter().any(|m| m == "text"));
     let default_gemini_streaming_tools =
         default_gemini_generate_content && caps.supports_generate_content_streaming;
-    let supports_tool_calls = caps.supports_tool_calls.unwrap_or(
-        default_openai_chat || default_anthropic_messages || default_gemini_generate_content,
-    );
-    let supports_streaming_tool_calls = caps.supports_streaming_tool_calls.unwrap_or(
-        supports_tool_calls
-            && (default_openai_chat
-                || default_anthropic_messages
-                || default_gemini_streaming_tools),
-    );
-    let supports_structured_output = caps.supports_structured_output.unwrap_or(
-        default_openai_chat || default_anthropic_messages || default_gemini_generate_content,
-    );
+    // Native Messages has its own tool flags. Assigning Chat flags here
+    // would make even the connection's initial validation model invalid.
+    let supports_tool_calls = caps
+        .supports_tool_calls
+        .unwrap_or(default_openai_chat || default_gemini_generate_content);
+    let supports_streaming_tool_calls = caps
+        .supports_streaming_tool_calls
+        .unwrap_or(supports_tool_calls && (default_openai_chat || default_gemini_streaming_tools));
+    let supports_structured_output = caps
+        .supports_structured_output
+        .unwrap_or(default_openai_chat || default_gemini_generate_content);
     let supports_responses = caps.supports_responses.unwrap_or(default_openrouter_chat);
     let supports_messages = caps
         .supports_messages
@@ -777,7 +778,7 @@ pub(super) fn make_model(
         .unwrap_or(supports_messages);
     let supports_messages_tools = caps
         .supports_messages_tools
-        .unwrap_or(supports_messages && supports_tool_calls);
+        .unwrap_or(supports_messages && (default_anthropic_messages || supports_tool_calls));
     let supports_messages_streaming_tools = caps
         .supports_messages_streaming_tools
         .unwrap_or(supports_messages_streaming && supports_messages_tools);
@@ -1799,6 +1800,37 @@ fn reject_video_text_route(route: &niu_storage::VendorRoute) -> Result<(), ApiEr
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod native_connection_capabilities {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn messages_defaults_validate_without_enabling_chat_capabilities() {
+        for caps in [
+            json!({}),
+            super::super::api::imported_model_capabilities("anthropic", "model", &json!({})),
+            json!({"supports_messages_tools": false}),
+        ] {
+            let tools = caps["supports_messages_tools"].as_bool().unwrap_or(true);
+            let model = make_model(
+                "anthropic",
+                "https://models.example/v1",
+                "model",
+                caps,
+                None,
+            )
+            .unwrap();
+            assert!(model.supports_messages && model.supports_messages_streaming);
+            assert_eq!(model.supports_messages_tools, tools);
+            assert_eq!(model.supports_messages_streaming_tools, tools);
+            assert!(!model.supports_tool_calls && !model.supports_streaming_tool_calls);
+            assert!(!model.supports_responses && !model.supports_structured_output);
+            validate_model("native", model).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]

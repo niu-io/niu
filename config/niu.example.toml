@@ -8,10 +8,10 @@ request_body_timeout_seconds = 30
 # Requires the root HTTPS origin, port 443; no path, credentials or query.
 # image_source_origin = "https://niu.example"
 
-# Default Internal use starts with no models. Connect a Provider in Admin to import them.
+# A new installation has no models. Connect a Provider in Admin to import them.
 [models]
 
-# Advanced static-route compatibility requires NIU_OPERATING_MODE=resale.
+# Optional static route. Configure customer pricing and verify readiness before use.
 # [models.fast]
 # provider = "openrouter"
 # upstream_model = "openai/gpt-4.1-mini"

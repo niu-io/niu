@@ -51,7 +51,7 @@ pub struct Decision {
     invocation_allowed: Option<bool>,
     /// Exact approved model interfaces. Required when invocation is allowed.
     invocation_protocols: Option<Vec<String>>,
-    /// Optional approved management capabilities. When omitted, requested capabilities are kept.
+    /// Only the approved subset of requested capabilities. Omission grants none.
     capabilities: Option<Vec<String>>,
 }
 
@@ -340,7 +340,7 @@ pub async fn view(
 ///   "operation": {
 ///     "operationId": "decideAgentAuthorization",
 ///     "summary": "Approve or decline an agent connection",
-///     "description": "Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.",
+///     "description": "Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. Management permissions require explicit selection from the original request. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -486,7 +486,7 @@ pub async fn view(
 ///                     "activity:read"
 ///                   ]
 ///                 },
-///                 "description": "Optional narrowed management capabilities approved by the human reviewer. When omitted, requested capabilities are preserved."
+///                 "description": "Only capabilities explicitly approved by the reviewer are granted. They must be a subset of the requested permissions. Omission or an empty list grants none."
 ///               }
 ///             }
 ///           }

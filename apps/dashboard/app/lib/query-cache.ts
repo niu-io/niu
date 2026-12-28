@@ -675,6 +675,7 @@ export function invalidateForMutation(token: string, path: string, method: strin
   if (cleanPath.includes('/pricing') || cleanPath.includes('/tariffs') || cleanPath.includes('/promotions')) {
     substrings.add('/pricing');
     substrings.add('/tariffs');
+    substrings.add('#model-costs');
     substrings.add('/billing');
     substrings.add('/models');
   }

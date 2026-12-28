@@ -37,6 +37,7 @@ import { useDashboardContext, type Model } from '@/shell/dashboard-context';
 import { amountToNanos, formatUnitAtoms, money } from '@/lib/money';
 import { cachedKeyGet, formatMaskedKey, keyRequest, keyStatus, keyLastUsed, peekCachedKeyGet, workspaceKeyPagePath, workspaceKeyPath, workspacePath, type KeyStatusFilter, type ProjectKey, type IssuedProjectKey } from '../api';
 import ConnectQuickStart from './ConnectQuickStart';
+import { quickStartForKey } from '../quick-start';
 
 type KeyDialog = { kind: 'create' } | { kind: 'secret'; key?: ProjectKey } | { kind: 'rotate'; key: ProjectKey } | { kind: 'revoke'; key: ProjectKey } | null;
 // A request whose outcome is unknown stays visible as a non-blocking notice.
@@ -135,7 +136,6 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   const [tokensPerMinute, setTokensPerMinute] = useState('');
   const [allowedCidrsText, setAllowedCidrsText] = useState('');
   const [issued, setIssued] = useState<IssuedProjectKey | null>(null);
-  const [secretModel, setSecretModel] = useState('');
   const [copied, setCopied] = useState('');
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
   const [visibleSecretIds, setVisibleSecretIds] = useState<Record<string, boolean>>({});
@@ -157,10 +157,10 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
 
   const showActions = canWrite && visibleKeys.some(key => !key.revoked && !key.expired);
   const modelIds = models.map(model => typeof model === 'string' ? model : model.id);
-  const exampleModel = secretModel || modelIds[0] || '';
-  const exampleMetadata = models.find(model => (typeof model === 'string' ? model : model.id) === exampleModel);
-  // Catalog text output is descriptive, not a Chat protocol capability.
-  const videoExample = typeof exampleMetadata === 'object' && exampleMetadata?.catalog?.output_modalities?.includes('video') === true;
+
+  const example = quickStartForKey(models, issued?.key);
+  const videoExample = example?.kind === 'video';
+  const hasPlayground = videoExample || example?.curlProtocol === 'chat';
 
   const dialogReturnFocus = useRef<HTMLButtonElement | null>(null);
   const actionButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -294,7 +294,6 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
         setRevealedSecrets(current => ({ ...current, [result.issued.id]: result.issued.token }));
         const effectiveModels = result.issued.allowed_models ?? result.issued.key?.allowed_models
           ?? (pending.action === 'create' ? (pending.body?.allowed_models as string[] | undefined) ?? ['*'] : keys.find(key => key.id === pending.keyId)?.allowed_models ?? ['*']);
-        setSecretModel(effectiveModels.includes('*') ? modelIds[0] ?? '' : effectiveModels[0] ?? '');
         if (initialScope && result.issued.key?.invocation_allowed === true) rememberChatKey({...result.issued,name:pending.label,allowedModels:effectiveModels,...initialScope});
         if (pending.action === 'rotate' && pending.keyId) forgetChatKey(pending.keyId);
         setDialog({kind:'secret'});
@@ -345,7 +344,6 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
     setTokensPerMinute('');
     setAllowedCidrsText('');
     setIssued(null);
-    setSecretModel('');
     setDialogError('');
     setCopied('');
     setDialog({ kind: 'create' });
@@ -493,7 +491,6 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   const emptyResult = Boolean(workspace && !workspaceLoading && !isPending && !error && !visibleKeys.length);
   const emptyCollection = emptyResult && keyStatusFilter === "all";
   const showCreateInEmptyState = emptyResult && keyStatusFilter !== "inactive";
-  const firstCallableModel = issued?.key?.allowed_models?.find(item => item !== '*') ?? models[0]?.id ?? '';
   const invocationAllowed = issued?.key?.invocation_allowed !== false;
 
   return <div className="keys-page">
@@ -675,15 +672,10 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
         <div className="key-copy-row"><Label htmlFor="issued-api-key">{uiT("API key")}</Label><div><Input id="issued-api-key" value={issued.token} readOnly type="text" /><Button type="button" variant="outline" onClick={() => void copy('key', issued.token)}><Clipboard size={15} />{copied === 'key' ? uiT("Copied") : uiT("Copy key")}</Button></div></div>
         <div className="key-copy-row"><Label htmlFor="issued-base-url">{uiT("Base URL")}</Label><div><Input id="issued-base-url" value={baseUrl()} readOnly /><Button type="button" variant="outline" onClick={() => void copy('url', baseUrl())}><Clipboard size={15} />{copied === 'url' ? uiT("Copied") : uiT("Copy URL")}</Button></div></div>
         {invocationAllowed ? (
-          <ConnectQuickStart
-            apiKey={issued.token}
-            baseUrl={baseUrl()}
-            model={firstCallableModel}
-            kind={videoExample ? 'video' : 'chat'}
-          />
+          <ConnectQuickStart baseUrl={baseUrl()} example={example} />
         ) : <p role="status">{uiT("This key is for management only and cannot invoke models.")}</p>}
         {dialogError && <p role="alert" className="error-text">{uiT(dialogError)}</p>}
-        <footer className="niu-modal-actions">{invocationAllowed && <Button asChild><Link to={(() => {if (!generationReturn.current) return `/generations?${new URLSearchParams({new: videoExample?'video':'1', workspace: decodeURIComponent(root.split('/').pop() ?? 'default'), key: issued.key?.slug || issued.id})}`; const target = new URL(generationReturn.current, window.location.origin); target.searchParams.set('key', issued.key?.slug || issued.id); return target.pathname + target.search + target.hash;})()} onClick={() => setDialog(null)}>{generationReturn.current ? uiT("Return to chat") : videoExample?uiT("Use in Video"):uiT("Open Generations", "试用")}</Link></Button>}<Button variant={invocationAllowed ? "outline" : "default"} onClick={() => setDialog(null)}>{uiT("Done")}</Button></footer>
+        <footer className="niu-modal-actions">{invocationAllowed && hasPlayground && <Button asChild><Link to={(() => {if (!generationReturn.current) return `/generations?${new URLSearchParams({new: videoExample?'video':'1', workspace: decodeURIComponent(root.split('/').pop() ?? 'default'), key: issued.key?.slug || issued.id})}`; const target = new URL(generationReturn.current, window.location.origin); target.searchParams.set('key', issued.key?.slug || issued.id); return target.pathname + target.search + target.hash;})()} onClick={() => setDialog(null)}>{generationReturn.current ? uiT("Return to chat") : videoExample?uiT("Use in Video"):uiT("Open Generations", "试用")}</Link></Button>}<Button variant={invocationAllowed && hasPlayground ? "outline" : "default"} onClick={() => setDialog(null)}>{uiT("Done")}</Button></footer>
       </div>}
       {dialog?.kind === 'rotate' && <div className="niu-modal-form">
         {activePending?.action === 'rotate' && <Alert><AlertDescription><p>{uiT("A previous key rotation may still complete. Check it before rotating this key again.")}</p><Button type="button" variant="outline" size="sm" onClick={() => { setDialog(null); void checkRequest(activePending); }}>{uiT("Check previous request")}</Button></AlertDescription></Alert>}

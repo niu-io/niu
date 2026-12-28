@@ -929,6 +929,29 @@ export type KeyRequestRateLimit = { requests_per_minute: number | null; revision
 export type KeyRequestRateLimitRevision = KeyRequestRateLimit & { revision: string; recorded_at: string; actor_kind: 'installation' | 'member'; actor_name: string };
 import { NiuAPIError, type RequestOptions, type VideoModelList, type VideoResultAvailability, type VideoCreateRequest, type VideoCreateOptions, type VideoEstimate, type VideoJobHistory, type VideoJobHistoryQuery, type VideoJobState, type VideoJobBilling, type VideoTransportTimings } from './index.js';
 
+/** Operator identity and optional HTTPS policy and support links. */
+export type ServicePolicySettings = {
+  company_name_en: string;
+  company_name_zh: string;
+  address: string;
+  email: string;
+  privacy_url: string;
+  terms_url: string;
+  support_url: string;
+};
+
+export type ServicePolicyAction = 'draft' | 'publish' | 'withdraw';
+export type ServicePolicyConfiguration = {
+  data: {
+    revision: string;
+    published_revision: string | null;
+    updated_at: string | null;
+    edition: string;
+    settings: ServicePolicySettings;
+    payload_capture: 'default' | 'opt-in' | 'disabled';
+  };
+};
+
 /** Deployment display settings only; no credentials or procurement configuration. */
 export type BrandingSettings = {
   display_name: string; default_appearance: 'system' | 'light' | 'dark';
@@ -1865,6 +1888,8 @@ export type GatewayActivityEntry = {
   finish_reasons: Array<{ index: number; reason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | 'function_call' }> | null;
   customer_charge_currency: string | null;
   customer_charge_nanos: string | null;
+  /** Current reservation, independent of settlement. Absent on earlier servers. */
+  customer_hold_status?: 'active' | 'closed' | 'none';
   customer_charge_status: 'charged' | 'owner_funded' | 'pending' | 'unpriced' | 'not_charged';
   /** Absent on older servers; null means no recorded classification. */
   failure?: RequestFailure | null;
@@ -3124,6 +3149,20 @@ export class NiuAdminClient {
         content: (task: string, kind: GenerationArtifactKind, options?: RequestOptions) => inventory.artifacts.content(workspaceId(scope), task, kind, options),
       },
     };
+  }
+
+  /** Platform only. A private draft may be newer than the published revision. */
+  getServicePolicies(options?: RequestOptions): Promise<ServicePolicyConfiguration> {
+    return this.request('/admin/policies', undefined, options);
+  }
+
+  /** Publishing confirms this edition and the operator details for public display. */
+  saveServicePolicies(current: Pick<ServicePolicyConfiguration['data'], 'revision' | 'edition'>,
+    settings: ServicePolicySettings, action: ServicePolicyAction, options?: RequestOptions,
+  ): Promise<ServicePolicyConfiguration> {
+    return this.request('/admin/policies', {
+      expected_revision: current.revision, edition: current.edition, action, settings,
+    }, options, 'PUT');
   }
 
   getBranding(options?: RequestOptions): Promise<BrandingConfiguration> {

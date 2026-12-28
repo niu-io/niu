@@ -93,6 +93,10 @@ Content type: `application/json`.
           "type": "string",
           "format": "uuid"
         },
+        "reference": {
+          "type": "string",
+          "description": "Readable request reference for support."
+        },
         "operation_id": {
           "type": "string",
           "format": "uuid"
@@ -199,6 +203,15 @@ Content type: `application/json`.
             "amount_nanos"
           ],
           "properties": {
+            "hold_status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "closed",
+                "none"
+              ],
+              "description": "Current reservation, independent of charge status."
+            },
             "status": {
               "type": "string"
             },

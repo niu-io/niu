@@ -24,6 +24,8 @@ export type RequestOptions = {
     onResponse?: (metadata: ResponseMetadata) => void;
     /** Override payload retention for this request. Metadata collection is unaffected. */
     logPayloads?: boolean;
+    /** Dated anthropic-version header for native Messages requests. Defaults to 2023-06-01 when omitted. */
+    anthropicVersion?: string;
     /** Optional safe capability beta flag(s) forwarded via anthropic-beta on /v1/messages. */
     anthropicBeta?: string | string[];
     /** Optional native TypeSafe opt-in forwarded via TypeSafe-Danger-Zone-Images on /v1/systemone. */

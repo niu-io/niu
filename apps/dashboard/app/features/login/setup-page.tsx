@@ -1,6 +1,7 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { safeLoginReturn } from '@/shell/login-return';
 import { IconChevronDown, IconLanguage } from '@tabler/icons-react';
 import { invalidateAuthConfigCache, loadAuthConfig } from '@/lib/auth-config';
 import { sanitizeUserFacingErrorText } from '@/lib/user-facing-error';
@@ -35,6 +36,9 @@ export default function SetupRoute() {
   const context = useDashboardContext();
   const { settings: branding, logo } = useBranding();
   const navigate = useNavigate();
+  const location = useLocation();
+  const requested = safeLoginReturn((location.state as { from?: unknown } | null)?.from);
+  const adminReturn = requested && /^\/admin(?:\/|$)/.test(requested) ? requested : null;
   const [hasPublicModels, setHasPublicModels] = useState(false);
   const [mode, setMode] = useState<SetupMode>('loading');
   const [setupToken, setSetupToken] = useState('');
@@ -105,9 +109,9 @@ export default function SetupRoute() {
 
   useEffect(() => {
     if (context.token && context.session?.kind === 'installation') {
-      navigate('/admin/providers', { replace: true });
+      navigate(adminReturn ?? '/admin/providers', { replace: true });
     }
-  }, [context.token, context.session?.kind, navigate]);
+  }, [context.token, context.session?.kind, adminReturn, navigate]);
 
   useEffect(() => () => requestRef.current?.abort(), []);
 
@@ -357,7 +361,9 @@ export default function SetupRoute() {
         <section className="dashboard-login-card" aria-label={uiT("Installation administration")}>
           <div className="dashboard-login-header">
             <h1>{t('Installation administration', '实例管理')}</h1>
-            <p className="dashboard-login-intro">{t('Use the administrator credential configured for this installation.', '请使用为此实例配置的管理员凭证。')}</p>
+            <p className="dashboard-login-intro">{adminReturn
+              ? t('Enter the installation token again to return to your page. It is kept in memory until you reload or sign out.', '请重新输入实例令牌以返回原页面。令牌仅保存在内存中，刷新或退出后会清除。')
+              : t('Use the administrator credential configured for this installation.', '请使用为此实例配置的管理员凭证。')}</p>
           </div>
           <form className="dashboard-login-form" onSubmit={context.connect}>
             <div className="dashboard-login-field">

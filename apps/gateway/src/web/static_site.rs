@@ -157,6 +157,9 @@ fn from_directories_with_public_overrides<S: Clone + Send + Sync + 'static>(
         .route("/zh/docs/{*article}", get(redirect_zh_docs));
     for path in [
         "/login",
+        "/privacy",
+        "/terms",
+        "/admin/filters",
         "/register",
         "/reset-password",
         "/connect",

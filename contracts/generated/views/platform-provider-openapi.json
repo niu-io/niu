@@ -5890,6 +5890,148 @@
         }
       }
     },
+    "/api/v1/admin/policies": {
+      "get": {
+        "operationId": "getServicePolicies",
+        "summary": "Read operator settings and publication state",
+        "description": "Platform administrator or installation credential only. The latest private draft can differ from published_revision. A null published_revision means the built-in example is visible.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "responses": {
+          "200": {
+            "description": "Policy snapshot with the current payload capture mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePolicyConfiguration"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Platform access required."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        },
+        "tags": [
+          "Branding and settings"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      },
+      "put": {
+        "operationId": "saveServicePolicies",
+        "summary": "Save, publish or withdraw service policies",
+        "description": "Platform administrator or installation credential only. Draft saves private settings. Publish confirms both operator names, address, contact and applicable documents for this edition. External replacements and support links must use HTTPS without credentials. Withdraw reverts public pages to the built-in example. Each change appends an audited revision.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "responses": {
+          "200": {
+            "description": "Policy snapshot with the current payload capture mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePolicyConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings or revision."
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Platform access required."
+          },
+          "409": {
+            "description": "Reload the latest revision and edition before retrying."
+          },
+          "413": {
+            "description": "Request exceeds 48 KiB."
+          },
+          "415": {
+            "description": "JSON is required."
+          },
+          "422": {
+            "description": "Invalid request shape."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expected_revision": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "edition": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "publish",
+                      "withdraw"
+                    ]
+                  },
+                  "settings": {
+                    "$ref": "#/components/schemas/ServicePolicySettings"
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "edition",
+                  "action",
+                  "settings"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "tags": [
+          "Branding and settings"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
     "/api/v1/admin/routing/{reference}": {
       "get": {
         "operationId": "getPool",
@@ -28520,7 +28662,7 @@
       "post": {
         "operationId": "refreshProviderCatalogMetadata",
         "summary": "Refresh descriptive metadata for existing vendor model mappings",
-        "description": "Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.",
+        "description": "Fetches the bounded provider catalog and updates matching upstream IDs only. Preserves administrator-edited display names, aliases, routing, capability declarations and billing prices. Increments revisions when metadata changes. Omitted limits, modalities and supported parameters keep their existing values per alias. Display-only edits retain serving evidence. Changes to protocol capabilities or modality declarations require fresh evidence. Missing provider models are retained. Requires installation administration or an explicitly granted platform administrator.",
         "security": [
           {
             "bearerAuth": []
@@ -32345,6 +32487,110 @@
             "format": "date-time"
           }
         }
+      },
+      "ServicePolicyConfiguration": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "published_revision": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "edition": {
+                "type": "string"
+              },
+              "settings": {
+                "$ref": "#/components/schemas/ServicePolicySettings"
+              },
+              "payload_capture": {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "opt-in",
+                  "disabled"
+                ]
+              }
+            },
+            "required": [
+              "revision",
+              "published_revision",
+              "updated_at",
+              "edition",
+              "settings",
+              "payload_capture"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "ServicePolicySettings": {
+        "type": "object",
+        "properties": {
+          "company_name_zh": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1
+          },
+          "company_name_en": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1
+          },
+          "address": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 0
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 0
+          },
+          "privacy_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 0
+          },
+          "terms_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 0
+          },
+          "support_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 0
+          }
+        },
+        "required": [
+          "company_name_zh",
+          "company_name_en",
+          "address",
+          "email",
+          "privacy_url",
+          "terms_url",
+          "support_url"
+        ],
+        "additionalProperties": false
       },
       "ModelRoutePool": {
         "type": "object",

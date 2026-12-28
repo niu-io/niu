@@ -52,6 +52,8 @@ export type GatewayActivityEntry = {
     }> | null;
     customer_charge_currency: string | null;
     customer_charge_nanos: string | null;
+    /** Current reservation, independent of settlement. Absent on earlier servers. */
+    customer_hold_status?: 'active' | 'closed' | 'none';
     customer_charge_status: 'charged' | 'owner_funded' | 'pending' | 'unpriced' | 'not_charged';
     /** Absent on older servers; null means no recorded classification. */
     failure?: RequestFailure | null;

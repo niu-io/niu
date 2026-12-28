@@ -1575,6 +1575,34 @@ async fn refresh_vendor_catalog_preserves_active_commercial_offers(pool: PgPool)
         json!("Updated Qwen3 Coder")
     );
 
+    // A sparse follow-up must preserve this alias's known limit and
+    // leave its serving evidence intact across a display-only change.
+    store
+        .refresh_vendor_catalog(
+            vendor.id,
+            vendor.revision,
+            vec![(
+                "qwen/qwen3-coder".into(),
+                json!({"name": "Updated label", "context_length": null}),
+            )],
+        )
+        .await
+        .unwrap();
+    let refreshed_models = store.vendor_models(vendor.id).await.unwrap();
+    assert_eq!(
+        refreshed_models[0].capabilities["catalog"]["context_length"],
+        131072
+    );
+    let floor = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT evidence_from_revision FROM vendor_models WHERE vendor_id=$1 AND alias=$2",
+    )
+    .bind(vendor.id)
+    .bind(&refreshed_models[0].alias)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(floor, Some(refreshed_models[0].revision - 1));
+
     let rename = |model: &niu_storage::VendorModelView, name: Option<&str>| {
         let mut capabilities = model.capabilities.clone();
         capabilities["catalog"]["name"] = json!(name);

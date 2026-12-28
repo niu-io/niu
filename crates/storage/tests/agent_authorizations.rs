@@ -48,12 +48,15 @@ async fn browser_grant_is_scoped_single_use_and_concurrency_safe(pool: PgPool) {
     ));
     sqlx::query("UPDATE agent_authorizations SET next_poll_at=clock_timestamp()-interval '1 second' WHERE user_code=$1").bind(&request.user_code).execute(&pool).await.unwrap();
     store
-        .approve_agent_authorization(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &request.user_code,
             scope,
             actor.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&["pools:read".into(), "pools:write".into()]),
         )
         .await
         .unwrap();
@@ -211,25 +214,25 @@ async fn management_grant_retains_discovery_but_refuses_dispatch_and_rotation_ex
         )
         .await
         .unwrap();
+    let approved = [
+        "pools:read".into(),
+        "pools:write".into(),
+        "events:write".into(),
+    ];
     let request = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &[
-                "pools:read".into(),
-                "pools:write".into(),
-                "events:write".into(),
-            ],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization_with_invocation(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &request.user_code,
             scope,
             actor.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
             false,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();
@@ -531,26 +534,26 @@ async fn management_rotation_keeps_exact_authority_across_races_retries_and_appr
         )
         .await
         .unwrap();
+    let approved = [
+        "pools:read".into(),
+        "pools:write".into(),
+        "events:read".into(),
+        "events:write".into(),
+    ];
     let request = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &[
-                "pools:read".into(),
-                "pools:write".into(),
-                "events:read".into(),
-                "events:write".into(),
-            ],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization_with_invocation(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &request.user_code,
             scope,
             owner.operator_id,
             &["fast".into(), "steady".into()],
-            7200,
+            Some(7200),
             false,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();
@@ -747,21 +750,21 @@ async fn management_rotation_keeps_exact_authority_across_races_retries_and_appr
     // Rotation racing revocation: whichever transaction wins, the predecessor
     // stops authenticating and at most one live replacement exists. The losing
     // rotation reports a conflict instead of minting an unverified credential.
+    let approved = ["pools:read".into(), "pools:write".into()];
     let revocable_request = store
-        .create_agent_authorization_with_capabilities(
-            "Claude Code",
-            &["pools:read".into(), "pools:write".into()],
-        )
+        .create_agent_authorization_with_capabilities("Claude Code", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization_with_invocation(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &revocable_request.user_code,
             scope,
             owner.operator_id,
             &["steady".into()],
-            7200,
+            Some(7200),
             true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();

@@ -11,7 +11,7 @@ Niu provides model information, request evidence and authorized management capab
 
 Start with [Build with Niu](https://niu.io/docs/guides/personal-assistant/). See the [product principles](docs/product/agent-oriented-principles.md) for the agreed direction and authorization boundaries; [native integration contracts](integrations/coding-agents/README.md) describe the qualified host versions and current limits for shipped coding-agent bundles, and [resource events](https://niu.io/docs/events.md) documents workspace event streams and signed webhook subscriptions.
 
-For **Niu v0.3.2**, give your coding agent this instruction:
+To connect a coding agent to an existing installation, give it this instruction.
 
 ```text
 Install and configure Niu by following https://niu.io/docs/install.md.
@@ -50,69 +50,46 @@ Release acceptance is maintained in the [release checklist](docs/release-checkli
 
 ### 1. Self-Hosted Installation (Docker Compose)
 
-The installer generates `.env` secrets (`NIU_ADMIN_TOKENS`, `NIU_VENDOR_ENCRYPTION_KEY`, and PostgreSQL credentials), pulls the checksum-verified versioned image (`ghcr.io/niu-io/niu:v0.4.15`), starts PostgreSQL and the gateway, and verifies `/readyz`:
+Check the [published releases](https://github.com/niu-io/niu/releases) before installing. The commands below target `ghcr.io/niu-io/niu:v0.4.15` and require the matching release assets and installer. It generates installation and encryption secrets, verifies the deployment templates against the release checksums, pulls the pinned image, starts PostgreSQL, and checks `/readyz`. Keep the generated `.env` private and back up the encryption key separately.
 
 ```sh
 ./scripts/install.sh install --version v0.4.15 --dir /opt/niu
 ```
 
-For the 0.3 source line, deployment policy is selected with `NIU_OPERATING_MODE`: omitted or `internal` starts Internal use; only explicit `resale` enables commercial operation. There is no dashboard switch. New Internal use installations start with an empty model list: sign in as installation administrator, choose a preset Provider and enter its key to import models. No customer pricing, currency setup or simulated recharge is required. End-user BYOK is a separate future capability. Hosted Niu Cloud explicitly uses `resale`.
+For an unreleased checkout, follow the [Compose source build](apps/docs/src/content/docs/deployment/single-container.mdx) instead. Keep port 2555 on a trusted network. Set `NIU_AUTH_PUBLIC_ORIGIN` to your exact HTTPS origin and recreate the gateway before enabling password accounts.
 
-Once running on port `2555`:
+1. Open `/setup` with **one** token from `NIU_ADMIN_TOKENS`. With password sign-in enabled, create the first administrator and select the platform currency. An installation without password sign-in accepts a token at `/setup`. Set the currency under **Settings → General** before publishing prices. The example below uses USD.
+2. Connect a **Provider**, add a public Chat model, confirm its purchase offer, publish its customer price under **Standard pricing** and enable the route. Authorize a bounded live probe. This step can incur a Provider charge. Confirm that the model is callable on `/models` and review its price at `/pricing`.
+3. Review **Settings → General → Operator and policies** before inviting customers. `/privacy` and `/terms` start as bilingual samples. Confirm the legal names, address and contact for this installation. Publish the reviewed documents or link to your own HTTPS versions. Configure a support page for refund requests.
 
-- **Default Entry (`/`)**: Redirects to `/workspaces/default/` (or `/installation` before first-time setup and `/login` when unauthenticated, with direct links to `/models/` and `/docs/`).
-- **Installation Setup (`/installation`)**: Authenticate with your `NIU_ADMIN_TOKENS` secret to connect upstream Providers and import models. Resale deployments additionally configure customer pricing, platform currency and payment/funding arrangements.
-- **Public Model Catalog (`/models/`)**: Browse routes enabled for `public_catalog`.
-- **Developer Documentation (`/docs/`)**: Read setup, routing, and API guides.
+### 2. Fund a customer and make one request
 
-### 2. Optional Resale Funding & Inference
+Every installation uses the same pricing, workspace and ledger workflow. First administrator setup grants the initial organization unlimited credit for self-use. New external customer accounts start prepaid with zero credit limit.
 
-In `NIU_OPERATING_MODE=resale`, customer workspaces require a configured platform currency and either a verified payment gateway or an explicit company funding arrangement (credit grant, settled funding, or credit limit). For self-hosted evaluation without an external payment merchant, configure the platform currency and grant credits to the company that owns the evaluation workspace using one installation token from `NIU_ADMIN_TOKENS`, then issue a workspace API key and call `/v1/chat/completions`. `NIU_ADMIN_TOKENS` accepts a comma-separated list; select one value for the commands below:
+Run the [first-request example](scripts/first-request.py) from the matching source checkout with Python 3. The first command only lists callable public Chat models. Review the price, then supply one exact ID to authorize a paid call. The script prompts privately for one installation token or reads `NIU_INSTALLATION_TOKEN`. The default origin is `http://127.0.0.1:2555`. For a different deployment, pass `--origin` with its trusted HTTPS origin to both commands.
 
 ```sh
-# 0. Choose one installation token from the generated NIU_ADMIN_TOKENS value
-export NIU_INSTALLATION_TOKEN='<one token from NIU_ADMIN_TOKENS>'
-
-# 1. Set the installation platform currency (one-time)
-curl -X PUT http://localhost:2555/api/v1/platform/currency \
-  -H "Authorization: Bearer $NIU_INSTALLATION_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"currency": "USD"}'
-
-# 2. On a new installation, create the evaluation company once and keep its ID.
-# For an existing workspace, set ORG_ID to its organization_id and skip creation.
-ORG_ID=$(curl -fsS -X POST http://localhost:2555/api/v1/organizations \
-  -H "Authorization: Bearer $NIU_INSTALLATION_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Evaluation company","currency":"USD"}' | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
-
-# Grant $10 of evaluation credit to this company. Reuse the key when retrying this grant.
-curl -fsS -X POST "http://localhost:2555/api/v1/organizations/${ORG_ID:?Choose the evaluation company}/billing/accounts/USD/grants" \
-  -H "Authorization: Bearer $NIU_INSTALLATION_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"amount_nanos": "10000000000", "reason": "Self-hosted evaluation", "idempotency_key": "00000000-0000-4000-8000-000000000001"}'
-
-# 3. Issue a workspace API key and call /v1/chat/completions
-curl http://localhost:2555/v1/chat/completions \
-  -H "Authorization: Bearer $NIU_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-5.4-mini",
-    "messages": [
-      {"role": "user", "content": "Explain pre-dispatch budget reservation in one sentence."}
-    ]
-  }'
+python3 scripts/first-request.py
+printf 'Exact Chat model ID to call once: '
+read -r NIU_MODEL
+python3 scripts/first-request.py --model "${NIU_MODEL:?Choose a callable Chat model}"
 ```
+
+The example creates a **First request** customer, default workspace and $1 noncash grant in one transaction. It issues a model-scoped ten-minute key with a $1 admission limit, checks `/v1/models`, calls `/v1/chat/completions` with at most 32 output tokens requested and revokes the key in cleanup. No payment processor is involved. Admission limits apply to the hold. Actual usage determines the final charge and can exceed the estimate.
+
+Use the same inputs and installation identity for retries. The script reuses the customer and key creation identifiers. If the key has already been issued it stops before inference, even if the original reply was lost. Check **Activity** and the customer's **Ledger** for the final outcome. Missing usage can leave a charge unresolved. For further requests create your own scoped key or authorize an agent at `/connect`.
 
 ### 3. Upgrade & Rollback
 
-[`scripts/install.sh`](scripts/install.sh) backs up PostgreSQL and checks the target image on a restored copy before switching. Automatic and manual rollback both require the previous image to pass a read-only schema check. Neither restores an old dump over the live database. If the check fails, keep the database and select a compatible image with `rollback --version`. The legacy `--keep-data` flag is accepted.
+[`scripts/install.sh`](scripts/install.sh) backs up PostgreSQL and migrates a restored copy. It checks encryption with the target image and checks the upgraded copy with the installed image. Add `--require-rollback` to stop before cutover if the installed image cannot verify that copy. Without that flag a failed rollback preflight issues a warning and the upgrade proceeds. Plan a maintenance window and prepare a compatible forward fix for schema changes. Automatic and manual rollback both require the previous image to pass a read-only schema check. Neither restores an old dump over the live database. If the check fails, keep the database and select a compatible image with `rollback --version`. The legacy `--keep-data` flag is accepted.
+
+Choose a payload policy in `.env` before upgrading. Set `NIU_REQUEST_PAYLOAD_CAPTURE=disabled` to prevent request and response body capture or `opt-in` to require explicit opt-in. The default can retain sanitized bodies. The installer adds the missing setting to recognized stock 0.4.13–0.4.15 Compose templates. For a custom file, add `NIU_REQUEST_PAYLOAD_CAPTURE: ${NIU_REQUEST_PAYLOAD_CAPTURE:-default}` under `services.niu.environment`. Check `data.payload_capture` at `/api/v1/public/policies` after recreating the gateway. This setting does not delete existing records.
 
 ```sh
 # Upgrade an existing installation to a pinned release
 ./scripts/install.sh upgrade --version v0.4.15 --dir /opt/niu
 
-# Roll back to the previous image version or inspect deployment health
+# Choose one rollback target after checking compatibility, then inspect deployment health
 ./scripts/install.sh rollback --dir /opt/niu
 ./scripts/install.sh rollback --version v0.4.15 --dir /opt/niu
 ./scripts/install.sh status --dir /opt/niu

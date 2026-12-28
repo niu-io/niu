@@ -58,11 +58,13 @@ claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: 
 }
 ```
 
-By default, `tools/list` exposes the lean `core` toolset (`connect_guide`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `get_generation`, `list_recent_requests`, `create_chat_completion`, `compare_models`). Append `?toolsets=all` (or pass header `X-Niu-Mcp-Toolsets: all`) to expose Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). To inspect public metadata (`initialize`, `tools/list`, `connect_guide`, `list_catalog_models`) without credentials, opt in explicitly with `?discovery=public` (or header `X-Niu-Mcp-Public-Discovery: 1`); protected workspace tools and resources still return HTTP `401` with the OAuth 2.1 `WWW-Authenticate` challenge.
+Use `list_models` with `callable_only: true` and `protocol` before spending. Match `chat_completions` to `create_chat_completion` or `compare_models`, `generate_content` to `generate_content` and `image_generation` to `create_image`. For Messages or Responses, select `core,native_protocols`. If the list is empty, request access or choose another supported protocol with the user. Tool visibility never grants spending rights.
+
+By default, `tools/list` exposes the lean `core` toolset (`connect_guide`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `get_generation`, `list_recent_requests`, `create_chat_completion`, `compare_models`, `generate_content`, `create_image`, `list_pools`, `get_pool`, `set_pool`). Append `?toolsets=all` (or pass header `X-Niu-Mcp-Toolsets: all`) to expose Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). To inspect public metadata (`initialize`, `tools/list`, `connect_guide`, `list_catalog_models`) without credentials, opt in explicitly with `?discovery=public` (or header `X-Niu-Mcp-Public-Discovery: 1`); protected workspace tools and resources still return HTTP `401` with the OAuth 2.1 `WWW-Authenticate` challenge.
 
 ## Install `@niu-io/mcp`
 
-For any coding agent (including Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, or Zed), start with the [machine-readable installation contract](/docs/install.md), which covers universal `/connect` browser device-auth and native host bundles (where model invocation defaults to enabled across workspace models with explicit narrowing or discovery-only opt-out, and management scopes are selected explicitly).
+For any coding agent (including Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, or Zed), start with the [machine-readable installation contract](/docs/install.md), which covers universal `/connect` browser device-auth and native host bundles. The approval screen starts with discovery access. The reviewer selects each management permission separately. To approve billable calls, review the payer, limits, interfaces and covered models.
 
 Install `@niu-io/mcp` (and optionally `@niu-io/agent-connect` for `niu-login` / `niu-profile`) directly from npm:
 
@@ -164,10 +166,10 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 - `NIU_BASE_URL` (required without `--hosted` and without a saved credential file): Gateway `/v1` base URL. When a credential file is loaded, `NIU_BASE_URL` may be omitted or must match `{origin}{base_path}/v1`.
 - `NIU_KEY_ID` (optional): Canonical workspace key UUID sent as `X-Niu-Key-Id`.
 - `NIU_CREDENTIAL_HEADER` (optional): `authorization` (default) or `x-niu-api-key`.
-- `NIU_LOG_PAYLOADS` (optional): `false` to opt out of 24-hour request/response payload capture by default (`x-niu-log-payloads: false`), or `true`. Individual tool calls can also pass `log_payloads`.
+- `NIU_LOG_PAYLOADS` (optional): `false` to opt out of 24-hour request/response payload capture by default (`x-niu-log-payloads: false`), or `true`. An explicit opt-out on the transport or in the tool always wins.
 - `NIU_TASK_ID` (optional): Default `X-Niu-Task-ID` correlation tag (1–200 printable ASCII characters) to group agent requests in workspace activity.
 - `NIU_EVENT_SECRET_DIR` (optional): Private owner-only (`0700`) directory where `set_event_subscription` persists one-time webhook signing secrets (`niu_whsec_...`) on creation or rotation (default `~/.config/niu/events`). Must be outside the repository.
-- `NIU_MCP_TOOLSETS` (optional, or `--toolsets=<groups|all>`): Comma-separated MCP toolset groups exposed in `tools/list`. Defaults to `core` (14 essential Tier 1 tools) to keep agent tool context compact. Opt into additional groups from `core`, `pools` (alias: `routing`), `native_protocols`, `video`, `media`, `evaluations`, `events`, or `all`.
+- `NIU_MCP_TOOLSETS` (optional, or `--toolsets=<groups|all>`): Comma-separated MCP toolset groups exposed in `tools/list`. Defaults to `core` (16 essential Tier 1 tools) to keep agent tool context compact. Opt into additional groups from `core`, `pools` (alias: `routing`), `native_protocols`, `video`, `media`, `evaluations`, `events`, or `all`.
 - `NIU_MCP_OUTPUT_DIR` (optional): Allowed root directory for binary media files saved by `download_video_result` (default: current working directory). Paths escaping this directory or using disallowed extensions are rejected.
 
 ## Tools
@@ -287,11 +289,11 @@ claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: 
 }
 ```
 
-`tools/list` 默认返回精简的 `core` 核心工具集（`connect_guide`、`inspect_key`、`get_credits`、`list_models`、`list_catalog_models`、`get_generation`、`list_recent_requests`、`create_chat_completion`、`compare_models`）。追加 `?toolsets=all`（或请求头 `X-Niu-Mcp-Toolsets: all`）即可启用完整二层工具集（`native_protocols`、`video`、`pools`、`evaluations`、`events`）。如需在无凭证状态下探测公开元数据（`initialize`、`tools/list`、`connect_guide`、`list_catalog_models`），可显式追加 `?discovery=public`（或请求头 `X-Niu-Mcp-Public-Discovery: 1`）；受保护的工作空间工具与资源调用仍会返回 HTTP `401` 与 OAuth 2.1 `WWW-Authenticate` 质询。
+`tools/list` 默认返回精简的 `core` 核心工具集（`connect_guide`、`inspect_key`、`get_credits`、`list_models`、`list_catalog_models`、`get_generation`、`list_recent_requests`、`create_chat_completion`、`compare_models`、`generate_content`、`create_image`、`list_pools`、`get_pool`、`set_pool`）。追加 `?toolsets=all`（或请求头 `X-Niu-Mcp-Toolsets: all`）即可启用完整二层工具集（`native_protocols`、`video`、`pools`、`evaluations`、`events`）。如需在无凭证状态下探测公开元数据（`initialize`、`tools/list`、`connect_guide`、`list_catalog_models`），可显式追加 `?discovery=public`（或请求头 `X-Niu-Mcp-Public-Discovery: 1`）；受保护的工作空间工具与资源调用仍会返回 HTTP `401` 与 OAuth 2.1 `WWW-Authenticate` 质询。
 
 ## 安装 `@niu-io/mcp`
 
-对于任意编程智能体（包括 Claude Code、Codex、DeepSeek Harness、Cursor、Windsurf 或 Zed），建议优先遵循[机器可读安装规范](/docs/install.md)，通过通用 `/connect` 浏览器设备授权或原生宿主扩展包完成接入（默认开启工作空间全模型调用权限，审阅时可按需缩小范围或切为只读/仅管理，管理权限范围亦可按需勾选）。
+对于任意编程智能体（包括 Claude Code、Codex、DeepSeek Harness、Cursor、Windsurf 或 Zed），建议优先遵循[机器可读安装规范](/docs/install.md)，通过通用 `/connect` 浏览器设备授权或原生宿主扩展包完成接入。默认仅允许发现模型。若需付费调用，须主动开启并核对付款方、工作空间限额、模型范围、接口和期限。各项管理权限须分别勾选。
 
 直接从 npm 安装 `@niu-io/mcp`（以及可选的 `@niu-io/agent-connect` 用于 `niu-login` / `niu-profile`）：
 
@@ -396,7 +398,7 @@ pnpm --dir sdks/mcp build
 - `NIU_LOG_PAYLOADS`（可选）：设为 `false` 可默认退出 24 小时请求/响应载荷采集（即发送 `x-niu-log-payloads: false`），或设为 `true`。单次工具调用也可以单独传入 `log_payloads`。
 - `NIU_TASK_ID`（可选）：默认的 `X-Niu-Task-ID` 关联标签（1–200 个可打印 ASCII 字符），用于在工作空间活动记录中对智能体请求进行分组。
 - `NIU_EVENT_SECRET_DIR`（可选）：仅当前用户私有（`0700`）的目录，供 `set_event_subscription` 在创建或轮换订阅时保存一次性 Webhook 签名密钥（`niu_whsec_...`，默认 `~/.config/niu/events`），且必须位于代码仓库外部。
-- `NIU_MCP_TOOLSETS`（可选，或命令行 `--toolsets=<groups|all>`）：以逗号分隔的 `tools/list` 暴露工具集列表。默认为精简的 `core`（14 个核心 Tier 1 工具），避免膨胀智能体上下文；可按需启用 `pools`（别名 `routing`）、`native_protocols`、`video`、`media`、`evaluations`、`events` 或 `all`。
+- `NIU_MCP_TOOLSETS`（可选，或命令行 `--toolsets=<groups|all>`）：以逗号分隔的 `tools/list` 暴露工具集列表。默认为精简的 `core`（16 个核心 Tier 1 工具），避免膨胀智能体上下文；可按需启用 `pools`（别名 `routing`）、`native_protocols`、`video`、`media`、`evaluations`、`events` 或 `all`。
 - `NIU_MCP_OUTPUT_DIR`（可选）：允许 `download_video_result` 保存二进制媒体文件的根目录（默认当前工作目录）。超出该目录范围或扩展名不受支持的路径将被拒绝。
 
 ## 工具列表（Tools）

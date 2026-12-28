@@ -637,6 +637,13 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
         "/api/v1/admin/currency",
         get(crate::currency::read).put(crate::currency::save),
     )
+    .route("/api/v1/public/policies", get(crate::policies::public))
+    .route(
+        "/api/v1/admin/policies",
+        get(crate::policies::read)
+            .put(crate::policies::save)
+            .layer(DefaultBodyLimit::max(48 * 1024)),
+    )
     .route("/api/v1/public/branding", get(crate::branding::public))
     .route(
         "/api/v1/admin/branding",
@@ -4450,6 +4457,7 @@ fn generation_entry_json(entry: &niu_storage::GatewayActivityEntry) -> Result<Va
     let status_label = customer_charge_status_label(&entry.customer_charge_status);
     Ok(json!({
         "id": entry.attempt_id,
+        "reference": entry.reference,
         "completion_id": entry.completion_id,
         "operation_id": entry.operation_id,
         "task_id": entry.task_id,
@@ -4472,6 +4480,7 @@ fn generation_entry_json(entry: &niu_storage::GatewayActivityEntry) -> Result<Va
         "total_cost": cost,
         "customer_charge": {
             "status": raw.get("customer_charge_status").cloned().unwrap_or(Value::Null),
+            "hold_status": entry.customer_hold_status,
             "status_label": status_label,
             "currency": raw.get("customer_charge_currency").cloned().unwrap_or(Value::Null),
             "amount_nanos": raw.get("customer_charge_nanos").cloned().unwrap_or(Value::Null),
@@ -4617,6 +4626,7 @@ async fn list_generations(
 ///                   ],
 ///                   "properties": {
 ///                     "id": { "type": "string", "format": "uuid" },
+///                     "reference": { "type": "string", "description": "Readable request reference for support." },
 ///                     "operation_id": { "type": "string", "format": "uuid" },
 ///                     "task_id": { "type": ["string", "null"] },
 ///                     "model": { "type": "string" },
@@ -4649,6 +4659,7 @@ async fn list_generations(
 ///                       "type": "object",
 ///                       "required": ["status", "currency", "amount_nanos"],
 ///                       "properties": {
+///                         "hold_status": { "type": "string", "enum": ["active", "closed", "none"], "description": "Current reservation, independent of charge status." },
 ///                         "status": { "type": "string" },
 ///                         "currency": { "type": ["string", "null"] },
 ///                         "amount_nanos": { "type": ["string", "null"] },

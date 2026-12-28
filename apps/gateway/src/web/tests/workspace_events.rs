@@ -4,18 +4,25 @@ use niu_storage::{IssuedKey, OperatorAuditActor, OperatorRole, OperatorScope, St
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn grant(store: &Store, scope: TenantScope, owner: Uuid, capabilities: &[&str]) -> IssuedKey {
+    let approved = capabilities
+        .iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>();
     let request = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &capabilities
-                .iter()
-                .map(|value| value.to_string())
-                .collect::<Vec<_>>(),
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(&request.user_code, scope, owner, &["fast".into()], 3600)
+        .approve_agent_authorization_with_capabilities_and_scope(
+            &request.user_code,
+            scope,
+            owner,
+            &["fast".into()],
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
+        )
         .await
         .unwrap();
     store

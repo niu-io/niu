@@ -4934,6 +4934,8 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Original standard": "原标准价格",
   "Times use this browser's local timezone.": "时间按当前浏览器本地时区显示。",
   "Chat Completions": "聊天补全",
+  "Image generation": "图像生成",
+  "Supported APIs": "支持的接口",
   "Matched": "已匹配",
   "Mismatched": "不匹配",
   "Rejected": "未通过",

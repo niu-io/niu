@@ -2188,7 +2188,7 @@ fn decimal_amount_to_nanos_per_1m(amount: &str, per_units: u64) -> Option<i64> {
     i64::try_from(numerator / denominator).ok()
 }
 
-fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
+pub(crate) fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
     let date_part = iso.trim().get(..10)?;
     let mut parts = date_part.split('-');
     let year: i64 = parts.next()?.parse().ok()?;

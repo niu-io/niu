@@ -48,12 +48,12 @@ node /absolute/path/to/niu/sdks/mcp/bin/niu-mcp.mjs
 
 | Variable | Description |
 | --- | --- |
-| `NIU_MCP_TOOLSETS` | Comma-separated toolset groups exposed in `tools/list` (`core` by default — 14 tools; or `all`, or groups from `core,pools,native_protocols,video,media,evaluations,events`). Also configurable via `--toolsets=<groups\|all>` |
+| `NIU_MCP_TOOLSETS` | Comma-separated toolset groups exposed in `tools/list` (`core` by default — 16 tools; or `all`, or groups from `core,pools,native_protocols,video,media,evaluations,events`). Also configurable via `--toolsets=<groups\|all>` |
 | `NIU_CREDENTIAL_FILE` | Private (`0600`) credential path (default `~/.config/niu/credential.json`); named profiles are stored alongside it under `profiles/<name>.json` |
 | `NIU_PROFILE` | Pin a specific saved profile name (e.g. `production` or `staging`) for this MCP server instance without putting any API key in config |
 | `NIU_KEY_ID` | Canonical workspace key UUID (`X-Niu-Key-Id`) when `NIU_API_KEY` is a scoped console session token |
 | `NIU_CREDENTIAL_HEADER` | `authorization` (default `Bearer`) or `x-niu-api-key` |
-| `NIU_LOG_PAYLOADS` | `true` or `false` default for `x-niu-log-payloads` (set `false` to opt out of 24h request/response payload retention) |
+| `NIU_LOG_PAYLOADS` | `true` or `false` default for `x-niu-log-payloads` (`false` prevents payload capture even when a tool asks to enable it) |
 | `NIU_TASK_ID` | Default `X-Niu-Task-ID` correlation tag (1–200 printable ASCII characters) to group agent requests in workspace activity |
 
 `NIU_EVENT_SECRET_DIR` optionally selects the private signing-credential directory (default `~/.config/niu/events`). It must be outside the repository, owned by the current user, private to that user and have safe parent directories. The bundled adapter enforces POSIX ownership/modes; Windows requires an ACL-capable host adapter before secret-issuing tools can run.
@@ -61,13 +61,13 @@ node /absolute/path/to/niu/sdks/mcp/bin/niu-mcp.mjs
 ## Exposed MCP capabilities
 
 Hosted and stdio discovery and invocation share the versioned
-[`toolsets.json`](src/toolsets.json) manifest. Hosted core exposes twelve
+[`toolsets.json`](src/toolsets.json) manifest. Hosted core exposes fourteen
 tools. Local core adds `list_profiles` and `switch_profile`. Selecting a group
 does not grant permissions. Listing, reading and previewing routing policies
 require `pools:read`. Saving through `set_pool` requires `pools:write` and an
 expected revision. Both servers accept `configuration` and optional `context`
-for `preview_pool`. Enable `native_protocols` for Gemini `generate_content`,
-Messages, Responses, embeddings and image generation. Calls to disabled groups
+for `preview_pool`. Core supports Chat, Gemini `generate_content` and `create_image`. Enable
+`core,native_protocols` for Messages, Responses and embeddings. Calls to disabled groups
 are rejected before dispatch.
 
 Use up to 32 MiB of serialized JSON for multimodal requests, including Base64
@@ -76,7 +76,7 @@ The same JSON budget accommodates a 20 MiB binary image encoded as Base64.
 Model and provider limits still apply. Dedicated image endpoints forward native
 extensions. A bridge rejects options it cannot translate before dispatch.
 
-By default, `tools/list` exposes the lean **core** toolset (14 tools) to power the full connect-once → inspect credits/models → invoke/compare → configure routing → spot-check usage loop without bloating agent context (`connect_guide`, `list_profiles`, `switch_profile`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `create_chat_completion`, `compare_models`, `list_recent_requests`, `get_generation`, `list_pools`, `get_pool`, `set_pool`). Set `NIU_MCP_TOOLSETS=all` (or `--toolsets=all`, or specific groups such as `--toolsets=core,video,media`) to expose Tier-2 toolsets in `tools/list`.
+By default, `tools/list` exposes the lean **core** toolset (16 tools) to power the full connect-once → inspect credits/models → invoke/compare → configure routing → spot-check usage loop without bloating agent context (`connect_guide`, `list_profiles`, `switch_profile`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `create_chat_completion`, `compare_models`, `generate_content`, `create_image`, `list_recent_requests`, `get_generation`, `list_pools`, `get_pool`, `set_pool`). Set `NIU_MCP_TOOLSETS=all` (or `--toolsets=all`, or specific groups such as `--toolsets=core,video,media`) to expose Tier-2 toolsets in `tools/list`.
 
 ### 1. Onboarding, profiles, credits, key introspection, model discovery & generation telemetry
 - `connect_guide`: Works even when unauthenticated. Reports active auth/profile state and source (`env_api_key`, `env_profile`, `project_local`, `global_active`, `legacy`, `unauthenticated`), exact runnable login / `--local` commands, and `/connect` URL guidance.

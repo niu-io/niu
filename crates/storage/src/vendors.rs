@@ -3074,14 +3074,21 @@ impl Store {
         &self,
         vendor_id: Uuid,
         expected_revision: i64,
-        entries: Vec<(String, Value)>,
+        mut entries: Vec<(String, Value)>,
     ) -> Result<u64, StoreError> {
         let mut seen = std::collections::HashSet::with_capacity(entries.len());
         let mut has_duplicates = false;
-        for (upstream, metadata) in &entries {
-            if !metadata.is_object() || json_size(metadata) > MAX_JSON_BYTES {
+        for (upstream, metadata) in &mut entries {
+            if json_size(metadata) > MAX_JSON_BYTES {
                 return Err(StoreError::InvalidVendor);
             }
+            let fields = metadata.as_object_mut().ok_or(StoreError::InvalidVendor)?;
+            // Missing limits are serialized as null even for catalogs
+            // containing only model IDs. They cannot clear a configured cap.
+            fields.retain(|key, value| {
+                !value.is_null()
+                    || !matches!(key.as_str(), "context_length" | "max_completion_tokens")
+            });
             if !seen.insert(upstream.as_str()) {
                 has_duplicates = true;
             }
@@ -3125,7 +3132,13 @@ impl Store {
                 batch.iter().map(|(id, data)| (id, data)).unzip();
             updated += sqlx::query(
                 "WITH incoming AS (
-                    SELECT vm.alias, CASE WHEN vm.capabilities->'catalog'->'name_pinned' = 'true'::jsonb
+                    SELECT vm.alias,
+                      (CASE WHEN jsonb_typeof(vm.capabilities->'catalog') = 'object'
+                        THEN (vm.capabilities->'catalog') - ARRAY[
+                            'name','name_pinned','description','created','input_price','output_price'
+                        ]
+                        ELSE '{}'::jsonb END)
+                      || CASE WHEN vm.capabilities->'catalog'->'name_pinned' = 'true'::jsonb
                         THEN u.metadata || jsonb_build_object('name',vm.capabilities->'catalog'->'name','name_pinned',true)
                         ELSE u.metadata - 'name_pinned' END AS metadata
                     FROM vendor_models vm
@@ -3135,7 +3148,7 @@ impl Store {
                 )
                 UPDATE vendor_models m
                 SET capabilities=jsonb_set(m.capabilities, '{catalog}', i.metadata),
-                    revision=m.revision+1
+                    revision=m.revision+1, updated_at=clock_timestamp()
                 FROM incoming i
                 WHERE m.vendor_id=$1 AND m.alias=i.alias
                   AND m.capabilities->'catalog' IS DISTINCT FROM i.metadata",

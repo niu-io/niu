@@ -13,6 +13,12 @@ import {
   type TablerIcon,
 } from '@tabler/icons-react';
 
+import type { AdminSession } from './dashboard-context';
+
+export function canManageInstallationFilters(session?: AdminSession | null) {
+  return session?.kind === 'installation' && session.permissions.manage_operators === true;
+}
+
 export type AdminNavItem = {
   to: string;
   labelEn: string;
@@ -20,6 +26,7 @@ export type AdminNavItem = {
   icon: TablerIcon;
   end?: boolean;
   resaleOnly?: boolean;
+  installationOnly?: boolean;
   badgeKey?: 'pendingRegistrations';
 };
 
@@ -61,14 +68,18 @@ const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
   {
     id: 'platform',
     items: [
-      { to: '/admin/filters', labelEn: 'Filters', labelZh: '过滤器', icon: IconShieldCheck },
+      { to: '/admin/filters', labelEn: 'Filters', labelZh: '过滤器', icon: IconShieldCheck, installationOnly: true },
       { to: '/admin/settings', labelEn: 'Settings', labelZh: '设置', icon: IconSettings },
     ],
   },
 ];
 
-export function getAdminNavGroups(_operatingMode?: string): AdminNavGroup[] {
-  return ADMIN_NAV_GROUPS;
+export function getAdminNavGroups(_operatingMode?: string, session?: AdminSession | null): AdminNavGroup[] {
+  if (canManageInstallationFilters(session)) return ADMIN_NAV_GROUPS;
+  return ADMIN_NAV_GROUPS.map(group => ({
+    ...group,
+    items: group.items.filter(item => !item.installationOnly),
+  }));
 }
 
 export function isAdminNavItemActive(item: AdminNavItem, pathname: string): boolean {

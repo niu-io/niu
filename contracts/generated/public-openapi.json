@@ -3806,7 +3806,7 @@
       "post": {
         "operationId": "decideAgentAuthorization",
         "summary": "Approve or decline an agent connection",
-        "description": "Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.",
+        "description": "Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. Management permissions require explicit selection from the original request. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.",
         "security": [
           {
             "bearerAuth": []
@@ -3980,7 +3980,7 @@
                         "activity:read"
                       ]
                     },
-                    "description": "Optional narrowed management capabilities approved by the human reviewer. When omitted, requested capabilities are preserved."
+                    "description": "Only capabilities explicitly approved by the reviewer are granted. They must be a subset of the requested permissions. Omission or an empty list grants none."
                   }
                 }
               }
@@ -4369,6 +4369,41 @@
         "responses": {
           "200": {
             "description": "data.currency is an ISO currency code, or null before setup."
+          }
+        },
+        "tags": [
+          "Branding and settings"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/api/v1/public/policies": {
+      "get": {
+        "operationId": "getPublicPolicies",
+        "summary": "Read the published operator and service policies",
+        "description": "Anonymous. When no current edition is published, revision 0 contains example names with empty contact and links. Drafts and audit identities are private. Empty privacy and terms URLs use /privacy and /terms. Empty support URL means no dedicated refund link.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "responses": {
+          "200": {
+            "description": "Policy snapshot with the current payload capture mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePolicyConfiguration"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable."
           }
         },
         "tags": [
@@ -30518,7 +30553,7 @@
         "x-niu-implementation": "implemented",
         "x-niu-status": "Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, image/PDF blocks, and anthropic-beta forwarding.",
         "summary": "Create a native Message, optionally streamed",
-        "description": "**Route and version**\n\nRequires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.\n\n**Example anthropic-beta tokens**\n\n- `prompt-caching-2024-07-31`\n- `token-efficient-tools-2025-02-19`\n- `interleaved-thinking-2025-05-14`\n- `fine-grained-tool-streaming-2025-05-14`\n- `output-128k-2025-02-19`\n- `pdfs-2024-09-25`\n- `extended-cache-ttl-2025-04-11`\n\nThe gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.\n\n**Request content**\n\n- Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.\n- Sampling and metadata support `top_k` and `metadata.user_id`.\n- Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.\n- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.\n\n**Streaming**\n\nEach event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.",
+        "description": "**Route and version**\n\nRequires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). A single dated `anthropic-version` is forwarded unchanged. Omission defaults to `2023-06-01`. The Provider determines which versions it supports.\n\n**Example anthropic-beta tokens**\n\n- `prompt-caching-2024-07-31`\n- `token-efficient-tools-2025-02-19`\n- `interleaved-thinking-2025-05-14`\n- `fine-grained-tool-streaming-2025-05-14`\n- `output-128k-2025-02-19`\n- `pdfs-2024-09-25`\n- `extended-cache-ttl-2025-04-11`\n\nThe gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.\n\n**Request content**\n\n- Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.\n- Sampling and metadata support `top_k` and `metadata.user_id`.\n- Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.\n- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.\n\n**Streaming**\n\nEach event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.",
         "security": [
           {
             "bearerAuth": []
@@ -30533,8 +30568,11 @@
             "in": "header",
             "schema": {
               "type": "string",
-              "enum": [
-                "2023-06-01"
+              "format": "date",
+              "default": "2023-06-01",
+              "examples": [
+                "2023-06-01",
+                "2026-10-21"
               ]
             }
           },
@@ -31423,6 +31461,18 @@
           },
           {
             "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "anthropic-version",
+            "in": "header",
+            "description": "One API version date, forwarded for native token counts.",
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "default": "2023-06-01"
+            }
           }
         ],
         "requestBody": {
@@ -36698,6 +36748,10 @@
                           "type": "string",
                           "format": "uuid"
                         },
+                        "reference": {
+                          "type": "string",
+                          "description": "Readable request reference for support."
+                        },
                         "operation_id": {
                           "type": "string",
                           "format": "uuid"
@@ -36804,6 +36858,15 @@
                             "amount_nanos"
                           ],
                           "properties": {
+                            "hold_status": {
+                              "type": "string",
+                              "enum": [
+                                "active",
+                                "closed",
+                                "none"
+                              ],
+                              "description": "Current reservation, independent of charge status."
+                            },
                             "status": {
                               "type": "string"
                             },
@@ -39652,6 +39715,15 @@
               }
             }
           },
+          "customer_hold_status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "closed",
+              "none"
+            ],
+            "description": "Customer funds or credit units reserved as of this read. A closed hold was settled, released or expired. None means no hold was recorded. A closed or absent hold does not resolve a pending charge."
+          },
           "customer_charge_status": {
             "type": "string",
             "enum": [
@@ -41242,6 +41314,110 @@
           "evaluation_revision",
           "evaluator",
           "results"
+        ],
+        "additionalProperties": false
+      },
+      "ServicePolicyConfiguration": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "published_revision": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "edition": {
+                "type": "string"
+              },
+              "settings": {
+                "$ref": "#/components/schemas/ServicePolicySettings"
+              },
+              "payload_capture": {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "opt-in",
+                  "disabled"
+                ]
+              }
+            },
+            "required": [
+              "revision",
+              "published_revision",
+              "updated_at",
+              "edition",
+              "settings",
+              "payload_capture"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "ServicePolicySettings": {
+        "type": "object",
+        "properties": {
+          "company_name_zh": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1
+          },
+          "company_name_en": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1
+          },
+          "address": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 0
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 0
+          },
+          "privacy_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 0
+          },
+          "terms_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 0
+          },
+          "support_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 0
+          }
+        },
+        "required": [
+          "company_name_zh",
+          "company_name_en",
+          "address",
+          "email",
+          "privacy_url",
+          "terms_url",
+          "support_url"
         ],
         "additionalProperties": false
       },
@@ -43123,6 +43299,15 @@
           },
           "usage_confidence": {
             "type": "string"
+          },
+          "customer_hold_status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "closed",
+              "none"
+            ],
+            "description": "Customer funds or credit units reserved as of this read. A closed hold was settled, released or expired. None means no hold was recorded. A closed or absent hold does not resolve a pending charge."
           },
           "customer_charge_status": {
             "type": "string"

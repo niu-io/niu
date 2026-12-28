@@ -56,6 +56,8 @@ pub struct GatewayActivityEntry {
     pub admission_denial: Option<sqlx::types::Json<crate::GatewayAdmissionDenial>>,
     pub customer_charge_currency: Option<String>,
     pub customer_charge_nanos: Option<String>,
+    /// Effective reservation at read time. This is independent of final billing.
+    pub customer_hold_status: String,
     pub customer_unit_charge: Option<serde_json::Value>,
     pub customer_charge_status: String,
 }
@@ -646,6 +648,19 @@ impl Store {
                'restored_atoms', uc.restored_atoms::text, \
                'net_atoms', uc.net_atoms::text \
              ) END AS customer_unit_charge, \
+             COALESCE( \
+               (SELECT CASE WHEN r.released_at IS NOT NULL \
+                       OR niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, statement_timestamp()) \
+                       THEN 'closed' ELSE 'active' END \
+                FROM customer_balance_reservations r \
+                WHERE r.attempt_id=a.id AND r.organization_id=a.organization_id), \
+               (SELECT CASE WHEN EXISTS (SELECT 1 FROM customer_unit_resolutions s WHERE s.attempt_id=r.attempt_id) \
+                       THEN 'closed' ELSE 'active' END \
+                FROM customer_unit_reservations r \
+                WHERE r.attempt_id=a.id AND r.organization_id=a.organization_id AND r.project_id=a.project_id \
+                  AND EXISTS (SELECT 1 FROM customer_unit_reserved_ranges h WHERE h.attempt_id=r.attempt_id)), \
+               'none' \
+             ) AS customer_hold_status, \
              CASE WHEN customer_charge.attempt_id IS NOT NULL OR uc.attempt_id IS NOT NULL THEN 'charged' \
                WHEN a.dispatched_at IS NULL OR a.execution='confirmed_not_executed' OR niu_attempt_failed_zero_cost(a.id) THEN 'not_charged' \
                WHEN EXISTS (SELECT 1 FROM personal_attempt_routes personal WHERE personal.attempt_id=a.id) THEN 'owner_funded' \

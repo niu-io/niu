@@ -46,18 +46,25 @@ async fn grant_key_with_capabilities(
     models: &[String],
     capabilities: &[&str],
 ) -> niu_storage::IssuedKey {
+    let approved = capabilities
+        .iter()
+        .map(|c| (*c).to_owned())
+        .collect::<Vec<_>>();
     let req = store
-        .create_agent_authorization_with_capabilities(
-            "TestAgent",
-            &capabilities
-                .iter()
-                .map(|c| (*c).to_owned())
-                .collect::<Vec<_>>(),
-        )
+        .create_agent_authorization_with_capabilities("TestAgent", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(&req.user_code, scope, owner, models, 3600)
+        .approve_agent_authorization_with_capabilities_and_scope(
+            &req.user_code,
+            scope,
+            owner,
+            models,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
+        )
         .await
         .unwrap();
     store
