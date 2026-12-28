@@ -97,6 +97,23 @@ export default function WorkspaceSwitcher({ context, onCreateWorkspace, creation
   </div>;
 }
 
+// Header actions can be remounted into the compact page header while a
+// dialog is open. The localized accessible name is not a stable focus target.
+function restoreCreationFocus(event: Event, opener: HTMLElement | null, kind: 'organization' | 'workspace') {
+  const visible = (element: HTMLElement) =>
+    element !== document.body && element.isConnected && element.getClientRects().length > 0 &&
+    !element.closest('[role="dialog"]') && !element.matches(':disabled');
+  const fallback = kind === 'workspace' ? '.workspace-switcher-trigger' : '[data-account-menu-trigger]';
+  const target = opener && visible(opener) ? opener :
+    [`[data-create="${kind}"]`, fallback, '.sidebar-toggle']
+      .flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector)))
+      .find(visible);
+  if (target) {
+    event.preventDefault();
+    target.focus({ preventScroll: true });
+  }
+}
+
 export function WorkspaceCreateDialog({ context, open, onOpenChange, withinSettings = false }: {
   context: DashboardContext;
   open: boolean;
@@ -209,10 +226,7 @@ export function WorkspaceCreateDialog({ context, open, onOpenChange, withinSetti
 
   return <Dialog open={open} onOpenChange={nextOpen => { if (!saving) onOpenChange(nextOpen); }}>
     <DialogContent onOpenAutoFocus={() => { openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }} onCloseAutoFocus={event => {
-      const opener = openerRef.current;
-      const closingDialog = event.target instanceof HTMLElement ? event.target : null;
-      const target = opener?.isConnected && opener.getClientRects().length && !closingDialog?.contains(opener) ? opener : ['[aria-label="Create workspace"]', '.workspace-switcher-trigger', '.sidebar-toggle'].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))).find(element => element.isConnected && element.getClientRects().length && !element.closest('[role="dialog"]'));
-      if (target) { event.preventDefault(); target.focus(); }
+      restoreCreationFocus(event, openerRef.current, 'workspace');
     }} className="niu-modal workspace-create-dialog" overlayClassName="workspace-create-overlay" showCloseButton={false}>
       <DialogHeader className="niu-modal-heading flex-row text-left">
         <div><DialogTitle>{t('Create workspace', '创建工作空间')}</DialogTitle><DialogDescription>{description}</DialogDescription></div>
@@ -333,14 +347,7 @@ export function OrganizationCreateDialog({ context, open, onOpenChange, withinSe
 
   return <Dialog open={open} onOpenChange={nextOpen => { if (!saving) onOpenChange(nextOpen); }}>
     <DialogContent onOpenAutoFocus={() => { openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }} onCloseAutoFocus={event => {
-      const opener = openerRef.current;
-      const closingDialog = event.target instanceof HTMLElement ? event.target : null;
-      const target = opener?.isConnected && opener.getClientRects().length && !closingDialog?.contains(opener)
-        ? opener
-        : ['[aria-label="Account menu"]', '[aria-label="Open navigation menu"]', '.sidebar-toggle']
-            .flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector)))
-            .find(element => element.isConnected && element.getClientRects().length && !element.closest('[role="dialog"]'));
-      if (target) { event.preventDefault(); target.focus(); }
+      restoreCreationFocus(event, openerRef.current, 'organization');
     }} aria-describedby={undefined} className="niu-modal workspace-create-dialog" overlayClassName="workspace-create-overlay" showCloseButton={false}>
       <DialogHeader className="niu-modal-heading flex-row text-left">
         <DialogTitle>{t('Create organization', '创建组织')}</DialogTitle>

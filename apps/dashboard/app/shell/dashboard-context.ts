@@ -8,6 +8,9 @@ export type CustomerTokenRates = {
   cached_prompt_rate?: string | null;
   cache_write_prompt_rate?: string | null;
   reasoning_completion_rate?: string | null;
+  cached_prompt_rate_source?: 'explicit' | 'inherits_prompt';
+  cache_write_prompt_rate_source?: 'explicit' | 'inherits_prompt';
+  reasoning_completion_rate_source?: 'explicit' | 'inherits_completion';
 };
 type CustomerTariff = CustomerTokenRates & { context_tiers?: (CustomerTokenRates & { minimum_input_tokens: string })[] };
 export type CustomerPricing = CustomerTariff & {currency:string; unit:'nanounits_per_million_tokens'; request_fee_nanos?:string; minimum_charge_nanos?:string};

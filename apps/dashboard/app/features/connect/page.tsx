@@ -1,3 +1,5 @@
+import { SpendingReview, useSpendingReview } from './spending';
+import { PolicyLinks } from '@/features/policies/policies';
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -50,9 +52,11 @@ import { cachedGet, request } from '@/lib/api-client';
 type Grant = { client_name: string; state: string; capabilities?: string[]; task?: string | null };
 type ModelScopeMode = 'all' | 'specific';
 const ALL_PROTOCOLS = ['chat', 'responses', 'messages', 'content', 'decisions', 'embeddings', 'video'];
+const DEFAULT_PROTOCOLS = ['chat', 'responses', 'messages', 'content', 'embeddings'];
 class RequestLoadError extends Error {}
 
 type ApprovedSummary = {
+  payer: string;
   clientName: string;
   workspaceName: string;
   ttlLabel: string;
@@ -75,7 +79,7 @@ const TTL_OPTIONS: readonly TtlOption[] = [
   { value: '3600', seconds: 3600, en: '1 hour', zh: '1 小时' },
   { value: '86400', seconds: 86400, en: '24 hours', zh: '24 小时' },
   { value: '604800', seconds: 604800, en: '7 days', zh: '7 天' },
-  { value: '2592000', seconds: 2_592_000, en: '30 days (Recommended)', zh: '30 天（推荐）' },
+  { value: '2592000', seconds: 2_592_000, en: '30 days', zh: '30 天' },
   { value: '7776000', seconds: 7_776_000, en: '90 days', zh: '90 天' },
   { value: '31536000', seconds: 31_536_000, en: '365 days', zh: '365 天' },
   { value: 'never', seconds: null, en: 'No expiration (until revoked)', zh: '永不过期（直至手动撤销）' },
@@ -131,10 +135,10 @@ export default function ConnectAgent() {
   const [grant, setGrant] = useState<Grant | null>(null);
   const [oauthRedirectTo, setOauthRedirectTo] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState('');
-  const [consent, setConsent] = useState(false);
-  const [invocationAllowed, setInvocationAllowed] = useState(true);
-  const [modelScopeMode, setModelScopeMode] = useState<ModelScopeMode>('all');
-  const [invocationProtocols, setInvocationProtocols] = useState<string[]>(ALL_PROTOCOLS);
+  const [confirmedReview, setConfirmedReview] = useState('');
+  const [invocationAllowed, setInvocationAllowed] = useState(false);
+  const [modelScopeMode, setModelScopeMode] = useState<ModelScopeMode>('specific');
+  const [invocationProtocols, setInvocationProtocols] = useState<string[]>(DEFAULT_PROTOCOLS);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
   const [ttlSeconds, setTtlSeconds] = useState<number | null>(DEFAULT_TTL_SECONDS);
@@ -168,7 +172,7 @@ export default function ConnectAgent() {
   };
   const unsupported = Boolean(grant?.capabilities?.some(capability => !capabilityLabels[capability]));
   const protocolLabels: Record<string, string> = {
-    chat: t('Chat completions', 'Chat 补全'),
+    chat: t('Chat and images', '对话和生图'),
     responses: t('Responses', 'Responses'),
     messages: t('Messages', 'Messages'),
     content: t('GenerateContent', 'GenerateContent'),
@@ -180,8 +184,22 @@ export default function ConnectAgent() {
   const workspace = context.workspaces.find(item => item.id === workspaceId);
   const isPlatformAdmin = canManagePlatform(context.session);
   const modelScope = workspace?.id
-    ? `${context.token}:${code}:${workspace.organization_id}:${workspace.id}`
+    ? JSON.stringify([context.token, code, workspace.organization_id, workspace.id, modelRetry])
     : '';
+  const spending = useSpendingReview(
+    context.token, modelScope, grant?.state === 'pending' && invocationAllowed ? workspace?.id : undefined, modelRetry,
+  );
+  const payer = organizationDisplayName(workspace?.organization_name);
+  const review = JSON.stringify([
+    code, workspace?.id, workspace?.organization_id, payer, ttlSeconds,
+    invocationAllowed, modelScopeMode, selectedModels, invocationProtocols, approvedCapabilities,
+    invocationAllowed ? spending : null,
+  ]);
+  const consent = confirmedReview === review;
+  useEffect(() => {
+    if (confirmedReview && confirmedReview !== review) setConfirmedReview('');
+  }, [confirmedReview, review]);
+
   const catalogLoadedForScope = Boolean(modelScope) && catalog.scope === modelScope;
   const catalogReady = catalogLoadedForScope && catalog.status === 'ready';
   const catalogLoading = Boolean(workspace?.id) && (!catalogLoadedForScope || catalog.status === 'loading');
@@ -195,7 +213,7 @@ export default function ConnectAgent() {
     (selectedModels.length === 0 || !selectedModels.every(model => catalog.models.includes(model)));
   const invocationReady =
     !invocationAllowed ||
-    (invocationProtocols.length > 0 &&
+    (Boolean(spending && payer) && invocationProtocols.length > 0 &&
       catalogReady &&
       catalog.models.length > 0 &&
       (modelScopeMode === 'all' ||
@@ -218,11 +236,12 @@ export default function ConnectAgent() {
     setGrant(null);
     setError('');
     setLoading(true);
-    setConsent(false);
-    setInvocationAllowed(true);
-    setModelScopeMode('all');
+    setConfirmedReview('');
+    setWorkspaceId('');
+    setInvocationAllowed(false);
+    setModelScopeMode('specific');
     setSelectedModels([]);
-    setInvocationProtocols(ALL_PROTOCOLS);
+    setInvocationProtocols(DEFAULT_PROTOCOLS);
     setAdvancedOpen(false);
     setTtlSeconds(DEFAULT_TTL_SECONDS);
     setApprovedCapabilities([]);
@@ -255,7 +274,7 @@ export default function ConnectAgent() {
       .then(result => {
         if (!controller.signal.aborted) {
           setGrant(result.data);
-          setApprovedCapabilities(result.data.capabilities ?? []);
+          setApprovedCapabilities([]);
         }
       })
       .catch(cause => {
@@ -266,7 +285,7 @@ export default function ConnectAgent() {
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
-  }, [code, validCode, context.token]);
+  }, [code, validCode, context.token, workspaceHint]);
 
   useEffect(() => {
     loadGrant();
@@ -288,7 +307,7 @@ export default function ConnectAgent() {
       organization_id: workspace.organization_id,
       project_id: workspace.id,
     });
-    void request<{ data: { id: string }[] }>(context.token, `/api/v1/models?${params}`, 'GET', undefined, controller.signal)
+    void request<{ data: { id: string; callable?: boolean }[] }>(context.token, `/api/v1/models?${params}`, 'GET', undefined, controller.signal)
       .then(result => {
         if (
           !Array.isArray(result?.data) ||
@@ -296,7 +315,7 @@ export default function ConnectAgent() {
         ) {
           throw new Error('Invalid model catalog');
         }
-        const unique = [...new Set(result.data.map(model => model.id))].sort();
+        const unique = [...new Set(result.data.filter(model => model.callable === true).map(model => model.id))].sort();
         if (!controller.signal.aborted) {
           setCatalog({ scope: modelScope, status: 'ready', models: unique });
           setWorkspaceModelCounts(prev => ({ ...prev, [workspace.id]: { status: 'ready', count: unique.length } }));
@@ -309,7 +328,7 @@ export default function ConnectAgent() {
         }
       });
     return () => controller.abort();
-  }, [modelScope, workspace?.id, workspace?.organization_id, context.token, modelRetry]);
+  }, [modelScope, workspace?.id, workspace?.organization_id, context.token]);
 
   // Silently preflight model counts for sibling workspaces (up to 10).
   useEffect(() => {
@@ -322,10 +341,10 @@ export default function ConnectAgent() {
         organization_id: item.organization_id,
         project_id: item.id,
       });
-      void cachedGet<{ data: { id: string }[] }>(context.token, `/api/v1/models?${params}`, { signal: controller.signal, force: modelRetry > 0 })
+      void cachedGet<{ data: { id: string; callable?: boolean }[] }>(context.token, `/api/v1/models?${params}`, { signal: controller.signal, force: modelRetry > 0 })
         .then(result => {
           if (controller.signal.aborted || !Array.isArray(result?.data)) return;
-          const validIds = result.data.filter(m => m && typeof m.id === 'string' && m.id.trim() && m.id !== '*');
+          const validIds = result.data.filter(m => m?.callable === true && typeof m.id === 'string' && m.id.trim() && m.id !== '*');
           setWorkspaceModelCounts(prev => ({
             ...prev,
             [item.id]: { status: 'ready', count: new Set(validIds.map(m => m.id)).size },
@@ -345,7 +364,9 @@ export default function ConnectAgent() {
   useEffect(() => {
     void modelRetry;
     if (grant?.state !== 'pending' || !context.token || context.workspaces.length === 0) return;
-    const distinctOrgIds = [...new Set(context.workspaces.map(item => item.organization_id).filter(Boolean))].slice(0, 10);
+    const distinctOrgIds = [...new Set([
+      workspace?.organization_id, ...context.workspaces.map(item => item.organization_id),
+    ].filter((id): id is string => Boolean(id)))].slice(0, 10);
     if (distinctOrgIds.length === 0) return;
     const controller = new AbortController();
     for (const orgId of distinctOrgIds) {
@@ -374,13 +395,11 @@ export default function ConnectAgent() {
             }));
             return;
           }
-          let available = 0n;
-          try {
-            available = BigInt(primary.available_nanos);
-          } catch {
-            available = 0n;
+          if (!/^-?\d+$/.test(primary.available_nanos)) {
+            setOrgBalances(prev => ({ ...prev, [orgId]: { status: 'unavailable' } }));
+            return;
           }
-          const funded = available > 0n;
+          const funded = BigInt(primary.available_nanos) > 0n;
           setOrgBalances(prev => ({
             ...prev,
             [orgId]: { status: 'ready', kind: 'amount', amount: primary.available_nanos, currency: primary.currency, funded },
@@ -393,7 +412,7 @@ export default function ConnectAgent() {
         });
     }
     return () => controller.abort();
-  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry]);
+  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry, workspace?.organization_id]);
 
   const formatBalanceLabel = (bal: Extract<OrgBalanceSummary, { status: 'ready' }>) => {
     if (bal.kind === 'unfunded') return t('Unfunded', '未入账');
@@ -437,7 +456,7 @@ export default function ConnectAgent() {
   }
 
   async function decide(approve: boolean) {
-    if (pending || !grant || (approve && (!workspace || !consent || unsupported || !invocationReady))) return;
+    if (pending || !grant || grant.state !== 'pending' || (approve && (approvalBlocked || !consent))) return;
     setPending(true);
     setError('');
     try {
@@ -456,8 +475,8 @@ export default function ConnectAgent() {
                 allowed_models: allowedModels,
                 ttl_seconds: ttlSeconds,
                 invocation_allowed: invocationAllowed,
-                invocation_protocols: invocationAllowed ? invocationProtocols : ALL_PROTOCOLS,
-                ...(grant.capabilities?.length ? { capabilities: approvedCapabilities } : {}),
+                ...(invocationAllowed ? { invocation_protocols: invocationProtocols } : {}),
+                capabilities: approvedCapabilities,
               }
             : { approve: false },
         ),
@@ -483,6 +502,7 @@ export default function ConnectAgent() {
       }
       if (approve && workspace) {
         setApprovedSummary({
+          payer,
           clientName: grant.client_name,
           workspaceName: workspace.name,
           ttlLabel: t(ttlOption.en, ttlOption.zh),
@@ -498,8 +518,8 @@ export default function ConnectAgent() {
         setOauthRedirectTo(redirectTo);
         window.location.assign(redirectTo);
       }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('Could not save your decision.', '无法保存决定。'));
+    } catch {
+      setError(t('The decision was not confirmed. Reload the request before trying again.', '未能确认操作结果，请重新加载请求后再试。'));
     } finally {
       setPending(false);
     }
@@ -590,6 +610,16 @@ export default function ConnectAgent() {
       });
     }
     if (workspace && invocationAllowed) {
+      if (spending === null || !payer) {
+        blockers.push({
+          id: 'spending-unavailable',
+          message: t('Could not verify the payer or workspace limits. Retry or continue without model calls.', '无法核实付款方或工作空间限额。请重试或关闭模型调用。'),
+          actions: [
+            { label: t('Retry', '重试'), onClick: () => setModelRetry(value => value + 1), variant: 'outline' },
+            { label: t('Continue without model calls', '暂不开启模型调用，继续授权'), onClick: () => setInvocationAllowed(false), variant: 'outline' },
+          ],
+        });
+      }
       if (catalogLoading) {
         blockers.push({
           id: 'loading-models',
@@ -659,15 +689,10 @@ export default function ConnectAgent() {
         blockers.push({
           id: 'specific-models',
           message: t(
-            'Select at least one allowed model, or switch to all workspace models.',
-            '请至少选择 1 个允许的模型，或改为允许当前工作空间的全部模型。',
+            'Choose at least one model for this agent.',
+            '请至少为此 Agent 选择一个模型。',
           ),
           actions: [
-            {
-              label: t('Allow all workspace models', '改为允许全部模型'),
-              onClick: () => setModelScopeMode('all'),
-              variant: 'default',
-            },
             {
               label: t('Choose models', '去选择模型'),
               onClick: () => {
@@ -688,8 +713,8 @@ export default function ConnectAgent() {
           ),
           actions: [
             {
-              label: t('Restore all interfaces', '恢复全部接口'),
-              onClick: () => setInvocationProtocols(ALL_PROTOCOLS),
+              label: t('Restore default interfaces', '恢复默认接口'),
+              onClick: () => setInvocationProtocols(DEFAULT_PROTOCOLS),
               variant: 'outline',
             },
           ],
@@ -802,7 +827,7 @@ export default function ConnectAgent() {
                     {grant && !terminal ? (
                       <>
                         <span>{t('Authorize', '授权')}</span>{' '}
-                        <span>{grant.client_name}</span>
+                        <bdi className="[overflow-wrap:anywhere]">{grant.client_name}</bdi>
                       </>
                     ) : (
                       t('Connect your agent', '连接你的 Agent')
@@ -958,7 +983,7 @@ export default function ConnectAgent() {
                 </div>
 
                 {grant.state === 'approved' && approvedSummary && (
-                  <dl className="grid grid-cols-1 gap-x-6 gap-y-4 px-6 py-5 text-sm sm:grid-cols-2">
+                  <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-4 px-6 py-5 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
                     <div>
                       <dt className="text-xs text-muted-foreground">{t('Agent client', 'Agent 客户端')}</dt>
                       <dd className="mt-1 font-medium">{approvedSummary.clientName}</dd>
@@ -978,11 +1003,23 @@ export default function ConnectAgent() {
                           ? t('Disabled (discovery & management only)', '已禁用（仅发现模型与管理）')
                           : approvedSummary.modelScopeMode === 'all'
                             ? t('All workspace models (updates automatically)', '工作空间全部模型（自动跟随更新）')
-                            : approvedSummary.models.length === 1
-                              ? t('1 specific model', '已允许 1 个指定模型')
-                              : t(`${approvedSummary.models.length} specific models`, `已允许 ${approvedSummary.models.length} 个指定模型`)}
+                            : approvedSummary.models.join(' · ')}
                       </dd>
                     </div>
+                    {approvedSummary.invocationAllowed && (
+                      <>
+                        <div>
+                          <dt className="text-xs text-muted-foreground">{t('Who pays', '付款方')}</dt>
+                          <dd className="mt-1 font-medium">{approvedSummary.payer}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-xs text-muted-foreground">{t('Interfaces', '接口')}</dt>
+                          <dd className="mt-1 font-medium">
+                            {approvedSummary.protocols.map(protocol => protocolLabels[protocol]).join(' · ')}
+                          </dd>
+                        </div>
+                      </>
+                    )}
                     {approvedSummary.capabilities.length > 0 && (
                       <div className="sm:col-span-2">
                         <dt className="text-xs text-muted-foreground">{t('Approved management access', '已批准的管理权限')}</dt>
@@ -1078,7 +1115,11 @@ export default function ConnectAgent() {
                           value={workspaceId}
                           onValueChange={value => {
                             setWorkspaceId(value);
-                            setConsent(false);
+                            setConfirmedReview('');
+                            setInvocationAllowed(false);
+                            setModelScopeMode('specific');
+                            setInvocationProtocols(DEFAULT_PROTOCOLS);
+                            setApprovedCapabilities([]);
                           }}
                         >
                           {context.workspaces.map(item => {
@@ -1212,21 +1253,25 @@ export default function ConnectAgent() {
                       className="mt-0.5"
                       checked={invocationAllowed}
                       disabled={pending || !workspace || !canApprove}
-                      onCheckedChange={value => setInvocationAllowed(value === true)}
+                      onCheckedChange={value => {
+                        setInvocationAllowed(value === true);
+                        setModelScopeMode('specific');
+                        setSelectedModels([]);
+                      }}
                     />
                     <div className="min-w-0 flex-1 space-y-1">
                       <Label htmlFor="agent-invocation" className="text-sm font-medium">
-                        {t('Allow model calls', '允许调用模型')}
+                        {t('Allow billable model calls', '允许付费调用模型')}
                       </Label>
                       <p className="text-xs leading-relaxed text-muted-foreground">
                         {invocationAllowed
                           ? t(
-                              'Your agent can call models immediately under existing workspace and key spending limits.',
-                              'Agent 可立即调用模型并验证连通性，受工作空间与密钥消费限额约束。',
+                              'The agent can make repeated calls at the applicable model prices.',
+                              'Agent 可以按适用模型价格多次发起调用。',
                             )
                           : t(
-                              'Discovery and management only — model inference requests will be denied.',
-                              '仅允许发现模型与读取/管理配置，所有模型调用请求将被拒绝。',
+                              'The agent can discover models and use only the additional permissions you select. Model calls are blocked.',
+                              '仅允许发现模型并使用你额外勾选的权限。所有模型调用均被拒绝。',
                             )}
                       </p>
                     </div>
@@ -1257,7 +1302,7 @@ export default function ConnectAgent() {
                             disabled={pending}
                             onClick={() => setModelScopeMode('all')}
                           >
-                            {t('All workspace models (recommended)', '工作空间全部模型（推荐）')}
+                            {t('All current and future models', '当前及未来全部模型')}
                           </Button>
                           <Button
                             type="button"
@@ -1390,29 +1435,42 @@ export default function ConnectAgent() {
                   <div className="space-y-2.5 px-6 py-4 text-sm">
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="text-xs font-medium text-muted-foreground">
-                        {t('Workspace management access', '工作空间管理权限')}
+                        {t('Requested permissions', '请求的权限')}
                       </h2>
                       <span className="text-xs text-muted-foreground">
                         {approvedCapabilities.length}/{grant.capabilities?.length}
                       </span>
                     </div>
-                    {approvedCapabilities.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {approvedCapabilities.map(capability => (
-                          <Badge key={capability} variant="secondary" className="font-normal">
-                            {capabilityLabels[capability] ||
-                              t('Unrecognized permission — decline this request.', '无法识别的权限，请拒绝此请求。')}
-                          </Badge>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">
-                        {t(
-                          'All management permissions unchecked (discovery only).',
-                          '已取消全部管理权限（仅保留模型发现与读取）。',
-                        )}
-                      </p>
-                    )}
+                    <div className="space-y-2">
+                      {grant.capabilities?.map(capability => {
+                        const label =
+                          capabilityLabels[capability] ||
+                          t('Unrecognized permission — decline this request.', '无法识别的权限，请拒绝此请求。');
+                        const checked = approvedCapabilities.includes(capability);
+                        const id = `agent-capability-${capability.replace(/[^a-z0-9]/gi, '-')}`;
+                        return (
+                          <div key={capability} className="flex items-start gap-2.5">
+                            <Checkbox
+                              id={id}
+                              className="mt-0.5"
+                              checked={checked}
+                              disabled={pending || !canApprove}
+                              onCheckedChange={value => {
+                                setApprovedCapabilities(current =>
+                                  value === true
+                                    ? (grant.capabilities ?? []).filter(item => item === capability || current.includes(item))
+                                    : current.filter(item => item !== capability),
+                                );
+                              }}
+                            />
+                            <Label htmlFor={id} className="font-normal">
+                              {label}
+                            </Label>
+                          </div>
+                        );
+                      })}
+                    </div>
+
                   </div>
                 )}
 
@@ -1434,45 +1492,11 @@ export default function ConnectAgent() {
                   </CollapsibleTrigger>
                   <CollapsibleContent className="space-y-5 border-t border-border/60 bg-muted/20 px-6 py-5 text-sm">
                     <div className="space-y-1">
-                      <h3 className="text-xs font-medium text-muted-foreground">{t('Requested task', '请求任务')}</h3>
-                      <p className="text-sm text-foreground">
+                      <h3 className="text-xs font-medium text-muted-foreground">{t('Task supplied by the client', '客户端提供的任务说明')}</h3>
+                      <p className="text-sm text-foreground [overflow-wrap:anywhere]">
                         {grant.task || t('No task description was supplied by the client.', '客户端未提供任务说明。')}
                       </p>
                     </div>
-                    {Boolean(grant.capabilities?.length) && (
-                      <div className="space-y-2.5">
-                        <h3 className="text-xs font-medium text-muted-foreground">{t('Additional management access', '额外管理权限')}</h3>
-                        <div className="space-y-2">
-                          {grant.capabilities?.map(capability => {
-                            const label =
-                              capabilityLabels[capability] ||
-                              t('Unrecognized permission — decline this request.', '无法识别的权限，请拒绝此请求。');
-                            const checked = approvedCapabilities.includes(capability);
-                            const id = `agent-capability-${capability.replace(/[^a-z0-9]/gi, '-')}`;
-                            return (
-                              <div key={capability} className="flex items-start gap-2.5">
-                                <Checkbox
-                                  id={id}
-                                  className="mt-0.5"
-                                  checked={checked}
-                                  disabled={pending || !canApprove}
-                                  onCheckedChange={value => {
-                                    setApprovedCapabilities(current =>
-                                      value === true
-                                        ? (grant.capabilities ?? []).filter(item => item === capability || current.includes(item))
-                                        : current.filter(item => item !== capability),
-                                    );
-                                  }}
-                                />
-                                <Label htmlFor={id} className="font-normal">
-                                  {label}
-                                </Label>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
                     {invocationAllowed && (
                       <div className="space-y-2.5">
                         <div className="space-y-1">
@@ -1587,22 +1611,37 @@ export default function ConnectAgent() {
                     <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
                     <span>
                       {t(
-                        'Scoped strictly to this workspace with no platform admin access. Model calls follow existing workspace and key spending limits.',
-                        '仅限当前工作空间，不包含平台管理或其他工作空间权限；模型调用受现有工作空间与密钥消费限额约束。',
+                        'Access applies only to this workspace. Platform administration is excluded.',
+                        '仅限当前工作空间，不包含平台管理权限。',
                       )}
                     </span>
                   </div>
 
+                  {invocationAllowed && spending === undefined && (
+                    <p role="status">{t('Checking workspace spending limits…', '正在核对工作空间限额…')}</p>
+                  )}
+                  {invocationAllowed && spending && payer && (
+                    <SpendingReview
+                      payer={payer}
+                      limits={spending}
+                      duration={t(selectedTtlOption.en, selectedTtlOption.zh)}
+                      protocols={invocationProtocols.map(protocol => protocolLabels[protocol]).join(' · ')}
+                      models={modelScopeMode === 'all' ? null : selectedModels}
+                    />
+                  )}
+                  <PolicyLinks />
                   <div className="flex items-start gap-3">
                     <Checkbox
                       id="agent-consent"
                       className="mt-0.5"
                       checked={consent}
                       disabled={pending || approvalBlocked}
-                      onCheckedChange={value => setConsent(value === true)}
+                      onCheckedChange={value => setConfirmedReview(value === true ? review : '')}
                     />
                     <Label htmlFor="agent-consent" className="text-sm leading-snug">
-                      {t('I recognize this request and approve this access.', '我确认此请求由我发起，并批准上述访问。')}
+                      {invocationAllowed
+                        ? t('I recognize this request and approve the access and charges described above.', '我确认此请求由我发起，批准以上权限并同意承担所述费用。')
+                        : t('I approve this access without model calls.', '我批准以上访问，不允许模型调用。')}
                     </Label>
                   </div>
 
@@ -1620,7 +1659,8 @@ export default function ConnectAgent() {
                       disabled={approvalBlocked || !consent || pending || Boolean(error)}
                       onClick={() => void decide(true)}
                     >
-                      {pending ? t('Saving…', '正在保存…') : t('Authorize agent', '授权 Agent')}
+                      {pending ? t('Saving…', '正在保存…') : invocationAllowed
+                        ? t('Authorize paid calls', '授权付费调用') : t('Authorize without calls', '授权但禁止调用')}
                     </Button>
                   </div>
                 </footer>

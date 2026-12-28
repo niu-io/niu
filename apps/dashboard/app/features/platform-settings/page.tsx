@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PlatformAdministratorsSection } from './administrators';
+import { ServicePolicySetting } from './service-policies';
 import { PlatformCurrencySetting } from './platform-currency';
 import { PlatformUnitsSetting } from './platform-units';
 import { RegistrationPolicySection } from './registration-review';
@@ -67,6 +68,7 @@ export default function PlatformSettingsRoute() {
         <PageHeaderTabsTargetContext.Provider value="">
         <TabsContent value="general" className="space-y-6">
           <PlatformCurrencySetting token={token} />
+          <ServicePolicySetting token={token} />
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-panel)] bg-card p-5">
             <div className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center gap-2.5">

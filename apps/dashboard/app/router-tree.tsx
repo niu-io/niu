@@ -47,6 +47,11 @@ export function buildAppRoutes(): RouteObject[] {
           loader: ({ request }) => redirect(`/workspaces/default/${requestSuffix(request)}`),
           element: <Navigate to="/workspaces/default/" replace />,
         },
+        ...['privacy', 'terms'].map(path => ({
+          id: 'public-' + path,
+          path,
+          lazy: async () => ({ Component: (await import('./features/policies/page')).default }),
+        })),
         {
           id: 'app-shell',
           element: <AppLayout />,
