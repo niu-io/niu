@@ -48,7 +48,7 @@ export type ModelCapabilities = {
   input_modalities?: string[];
   output_modalities?: string[];
 };
-export type Model = { generation_capabilities?: {chat:boolean|null;image?:boolean|null;video:boolean|null}|null; architecture?: ModelArchitecture | null; capabilities?: ModelCapabilities | null; billing_source?: 'own_api_key' | 'niu_credits' | null; callable?: boolean; readiness_issues?: string[]; customer_pricing?: CustomerPricing | null; customer_unit_pricing?: CustomerUnitPricing | null; catalog?: CatalogMetadata; id: string; provider?: string; provider_name?: string | null; upstream_model?: string; public_catalog: boolean };
+export type Model = { max_output_tokens?: number | null; generation_capabilities?: {chat:boolean|null;image?:boolean|null;video:boolean|null}|null; architecture?: ModelArchitecture | null; capabilities?: ModelCapabilities | null; billing_source?: 'own_api_key' | 'niu_credits' | null; callable?: boolean; readiness_issues?: string[]; customer_pricing?: CustomerPricing | null; customer_unit_pricing?: CustomerUnitPricing | null; catalog?: CatalogMetadata; id: string; provider?: string; provider_name?: string | null; upstream_model?: string; public_catalog: boolean };
 export type Health = { status: string; model_count?: number };
 export type GatewayStatus = 'online' | 'offline' | 'checking';
 export type Organization = { id: string; slug?: string; name: string; account_kind?: 'personal' | 'organization' };

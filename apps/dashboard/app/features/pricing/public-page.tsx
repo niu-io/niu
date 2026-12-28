@@ -803,7 +803,9 @@ export default function PublicPricingRoute() {
             )}
           </p>
         </section>
-        <PolicyLinks />
+        <footer className="mt-6 border-t border-border pt-4">
+          <PolicyLinks />
+        </footer>
       </main>
     </div>
   );

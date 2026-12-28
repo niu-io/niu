@@ -485,6 +485,13 @@ Model editing must preserve the selected key and model through save and review. 
   capabilities. Treat text output as a modality. A callable model, key scope
   and protocol grant must agree before showing an invocation example. Use
   environment variables for credentials in every copied snippet.
+  The Codex CLI example selects the Responses endpoint and disables hosted
+  web search for that invocation. Keep user profile settings unchanged.
+  Use the effective gateway output limit on the model card, in its details
+  and in copied examples. Fall back to catalog metadata when needed. Bound
+  each Claude Code example using `CLAUDE_CODE_MAX_OUTPUT_TOKENS`.
+  Match the heading to the active client or API. Wrap long example lines
+  on narrow screens without inserting breaks into the copied text.
 - Show the amount and provenance of inherited cache and reasoning rates
   within the applicable tier. Reserve “Free” for a complete zero tariff.
   Keep long names, exact rates, currency and units readable together at

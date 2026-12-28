@@ -52,9 +52,24 @@ describe('ConnectQuickStart', () => {
     for (const [name, snippet] of expected) {
       await user.click(screen.getByRole('tab', { name }));
       expect(panel()).toContain(snippet);
+      if (name === 'Codex') {
+        expect(panel()).toContain('web_search="disabled"');
+        expect(panel()).toContain('env_key="NIU_API_KEY"');
+      }
       expect(panel()).toContain('NIU_API_KEY');
       expect(panel()).toContain(model.id);
     }
+  });
+
+  it('keeps the suggested output within the effective route limit', async () => {
+    const user = userEvent.setup();
+    const route = { ...model, max_output_tokens: 32, catalog: { max_completion_tokens: 8192 } };
+    render(<ConnectQuickStart baseUrl={baseUrl} example={quickStartForModel(route)} />);
+    expect(panel()).toContain('"max_tokens":32');
+    await user.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    expect(panel()).toContain('CLAUDE_CODE_MAX_OUTPUT_TOKENS=32');
+    await user.click(screen.getByRole('tab', { name: 'Gemini' }));
+    expect(panel()).toContain('maxOutputTokens: 32');
   });
 
   it('offers discovery alone when permission or model readiness is missing', () => {

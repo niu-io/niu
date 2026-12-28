@@ -18,15 +18,6 @@ export default function ConnectQuickStart({ baseUrl, example }: {
   const { model, kind, targets, curlProtocol } = example ?? {
     model: '', kind: 'chat', targets: ['curl'] as Target[], curlProtocol: 'discovery',
   };
-  const title = !example ? t('Check available models', '查询可用模型')
-    : kind === 'video' ? t('Generate a video with this model', '使用此模型生成视频')
-    : curlProtocol === 'gemini' ? t('Generate content with this model', '使用此模型生成内容')
-    : curlProtocol === 'messages' ? t('Send a message with this model', '使用此模型发送消息')
-    : curlProtocol === 'responses' ? t('Create a response with this model', '使用此模型生成响应')
-    : curlProtocol === 'images' ? t('Generate an image', '生成图片')
-    : curlProtocol === 'embeddings' ? t('Create an embedding', '生成向量')
-    : t('Run a chat completion with this model', '使用此模型进行对话');
-
   const allStandardTabs: Array<{ id: Target; label: string }> = [
     { id: 'curl', label: 'cURL' },
     { id: 'openai', label: 'OpenAI JS' },
@@ -68,11 +59,24 @@ export default function ConnectQuickStart({ baseUrl, example }: {
 
   const snippets: Record<string, string> = kind === 'video'
     ? buildVideoQuickStartSnippets(base, model)
-    : buildQuickStartSnippets(base, model, curlProtocol);
+    : buildQuickStartSnippets(base, model, curlProtocol, example?.outputLimit);
 
   if (tabs.length === 0) return null;
 
   const activeTab = tabs.some(item => item.id === tab) && snippets[tab] ? tab : tabs[0].id;
+  const target = activeTab === 'curl' ? curlProtocol : activeTab;
+  const title = !example ? t('Check available models', '查询可用模型')
+    : kind === 'video' ? t('Generate a video with this model', '使用此模型生成视频')
+    : target === 'claude' ? t('Use this model in Claude Code', '在 Claude Code 中使用此模型')
+    : target === 'codex' ? t('Use this model in Codex', '在 Codex 中使用此模型')
+    : target === 'cursor' ? t('Connect Cursor to Niu', '将 Cursor 连接到牛元')
+    : target === 'images' ? t('Generate an image', '生成图片')
+    : target === 'gemini' ? t('Generate content with this model', '使用此模型生成内容')
+    : target === 'anthropic' || target === 'messages' ? t('Send a message with this model', '使用此模型发送消息')
+    : target === 'responses' ? t('Create a response with this model', '使用此模型生成响应')
+    : target === 'embeddings' ? t('Create an embedding', '生成向量')
+    : t('Run a chat completion with this model', '使用此模型进行对话');
+
   const activeSnippet = snippets[activeTab];
   const isCopied = copiedSnippet !== '' && copiedSnippet === activeSnippet;
 

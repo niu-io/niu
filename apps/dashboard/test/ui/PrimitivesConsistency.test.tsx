@@ -758,6 +758,7 @@ it('keeps wrapped TabsList height expandable, scopes .key-example headers off Ta
   const foundation = readFileSync(resolve('app/styles/foundation.css'), 'utf8');
   expect(foundation).toContain('.key-example > div:not([data-slot="tabs"])');
   expect(foundation).not.toContain('.key-example > div {');
+  expect(foundation).toMatch(/\.key-example pre \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
 
   const shell = readFileSync(resolve('app/styles/shell.css'), 'utf8');
   expect(shell).toContain('.dashboard-login-card > .dashboard-login-error { margin-bottom: 16px; }');

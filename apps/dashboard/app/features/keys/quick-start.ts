@@ -1,4 +1,4 @@
-import { modelProtocolSupport } from '@/features/models/generation-capabilities';
+import { modelOutputLimit, modelProtocolSupport } from '@/features/models/generation-capabilities';
 import type { Model } from '@/shell/dashboard-context';
 import type { ProjectKey } from './api';
 
@@ -9,6 +9,7 @@ export type QuickStart = {
   kind: 'video' | 'chat';
   curlProtocol: Protocol;
   targets: Target[];
+  outputLimit?: number;
 };
 
 export function quickStartForModel(model: Model, grants?: readonly string[]): QuickStart | null {
@@ -40,7 +41,7 @@ export function quickStartForModel(model: Model, grants?: readonly string[]): Qu
   if (responses) targets.push('codex');
   if (images && curlProtocol !== 'images') targets.push('images');
   if (chat) targets.push('cursor');
-  return { kind: 'chat', model: model.id, targets, curlProtocol };
+  return { kind: 'chat', model: model.id, targets, curlProtocol, outputLimit: modelOutputLimit(model) };
 }
 
 export function quickStartForKey(models: readonly Model[], key?: ProjectKey): QuickStart | null {
@@ -67,7 +68,7 @@ function curl(url: string, body?: unknown, auth = 'Authorization: Bearer', extra
   ].join(' \\\n');
 }
 
-export function curlExample(base: string, model: string, protocol: Protocol) {
+function curlExample(base: string, model: string, protocol: Protocol, tokens = 64) {
   const origin = base.replace(/\/v1(?:beta)?$/, '');
   const messages = [{ role: 'user', content: 'Hello' }];
   if (!model) return curl(`${base}/models`);
@@ -76,18 +77,18 @@ export function curlExample(base: string, model: string, protocol: Protocol) {
       return curl(`${base}/models`);
     case 'gemini':
       return curl(`${origin}/v1beta/models/${model.split('/').map(encodeURIComponent).join('/')}:generateContent`,
-        { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }], generationConfig: { maxOutputTokens: 64 } },
+        { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }], generationConfig: { maxOutputTokens: tokens } },
         'x-goog-api-key:');
     case 'messages':
-      return curl(`${base}/messages`, { model, messages, max_tokens: 64 }, 'x-api-key:', 'anthropic-version: 2023-06-01');
+      return curl(`${base}/messages`, { model, messages, max_tokens: tokens }, 'x-api-key:', 'anthropic-version: 2023-06-01');
     case 'responses':
-      return curl(`${base}/responses`, { model, input: 'Hello', max_output_tokens: 64 });
+      return curl(`${base}/responses`, { model, input: 'Hello', max_output_tokens: tokens });
     case 'images':
       return curl(`${base}/images/generations`, { model, prompt: 'A quiet lake at sunrise', n: 1 });
     case 'embeddings':
       return curl(`${base}/embeddings`, { model, input: 'Hello' });
     case 'chat':
-      return curl(`${base}/chat/completions`, { model, messages, max_tokens: 64 });
+      return curl(`${base}/chat/completions`, { model, messages, max_tokens: tokens });
   }
 }
 
@@ -126,12 +127,14 @@ export function buildVideoQuickStartSnippets(base: string, model: string) {
   };
 }
 
-export function buildQuickStartSnippets(base: string, model: string, protocol: Protocol): Record<Target, string> {
+export function buildQuickStartSnippets(base: string, model: string, protocol: Protocol, outputLimit?: number): Record<Target, string> {
   const origin = base.replace(/\/v1(?:beta)?$/, '');
   const id = JSON.stringify(model);
   const endpoint = JSON.stringify(base);
+  const tokens = Math.min(outputLimit ?? 64, 64);
+  const claudeTokens = Math.min(outputLimit ?? 1024, 4096);
   return {
-    curl: curlExample(base, model, protocol),
+    curl: curlExample(base, model, protocol, tokens),
     images: curlExample(base, model, 'images'),
     openai: [
       "import OpenAI from 'openai';",
@@ -141,7 +144,7 @@ export function buildQuickStartSnippets(base: string, model: string, protocol: P
       'const completion = await client.chat.completions.create({',
       `  model: ${id},`,
       "  messages: [{ role: 'user', content: 'Hello from Niu' }],",
-      '  max_tokens: 64,',
+      `  max_tokens: ${tokens},`,
       '});',
       'console.log(completion.choices[0].message.content);',
     ].join('\n'),
@@ -156,7 +159,7 @@ export function buildQuickStartSnippets(base: string, model: string, protocol: P
       'completion = client.chat.completions.create(',
       `    model=${id},`,
       '    messages=[{"role": "user", "content": "Hello from Niu"}],',
-      '    max_tokens=64,',
+      `    max_tokens=${tokens},`,
       ')',
       'print(completion.choices[0].message.content)',
     ].join('\n'),
@@ -167,7 +170,7 @@ export function buildQuickStartSnippets(base: string, model: string, protocol: P
       `const client = new Anthropic({ baseURL: ${JSON.stringify(origin)}, apiKey });`,
       'const message = await client.messages.create({',
       `  model: ${id},`,
-      '  max_tokens: 64,',
+      `  max_tokens: ${tokens},`,
       "  messages: [{ role: 'user', content: 'Hello from Niu' }],",
       '});',
       'console.log(message.content);',
@@ -180,11 +183,12 @@ export function buildQuickStartSnippets(base: string, model: string, protocol: P
       'const response = await ai.models.generateContent({',
       `  model: ${id},`,
       "  contents: 'Hello from Niu',",
-      '  config: { maxOutputTokens: 64 },',
+      `  config: { maxOutputTokens: ${tokens} },`,
       '});',
       'console.log(response.text);',
     ].join('\n'),
     claude: [
+      `CLAUDE_CODE_MAX_OUTPUT_TOKENS=${claudeTokens} \\`,
       `ANTHROPIC_BASE_URL=${quote(origin)} \\`,
       `ANTHROPIC_API_KEY="\${NIU_API_KEY:?Set NIU_API_KEY}" \\`,
       `claude --model ${quote(model)}`,
@@ -192,6 +196,7 @@ export function buildQuickStartSnippets(base: string, model: string, protocol: P
     codex: [
       `codex --model ${quote(model)}`,
       `  -c ${quote('model_provider="niu"')}`,
+      `  -c ${quote('web_search="disabled"')}`,
       `  -c ${quote(`model_providers.niu={name="Niu",base_url=${endpoint},env_key="NIU_API_KEY",wire_api="responses"}`)}`,
     ].join(' \\\n'),
     cursor: JSON.stringify({ mcpServers: { niu: { command: 'niu-mcp', env: { NIU_BASE_URL: base } } } }, null, 2),

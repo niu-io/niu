@@ -1,7 +1,7 @@
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { categories, tokenBand } from '@/features/retail-pricing/text-terms';
-import { generationCapability, modelProtocolSupport } from '../generation-capabilities';
+import { generationCapability, modelOutputLimit, modelProtocolSupport } from '../generation-capabilities';
 import { customerRate, isFreeTariff } from '../customer-rates';
 import '../models.css';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -428,6 +428,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
   const visible = filtered.slice(0, limit);
   const DetailHeading = publicMode ? 'h1' : 'h2';
   const selected = models.find(model => model.id === selectedId) ?? null;
+  const selectedOutputLimit = selected && modelOutputLimit(selected);
   const selectedTitle = selected ? titles.get(selected.id) ?? selected.id : '';
   const selectedPrice = selected && (showUnitPricing(selected) ? selected.customer_unit_pricing : selected.customer_pricing);
   const cacheRead = selectedPrice ? customerRate(selectedPrice, 'cached_prompt_rate') : null;
@@ -581,8 +582,9 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             const contextText = model.catalog?.context_length != null
               ? `${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(model.catalog.context_length)} ${uiT("context")}`
               : null;
-            const maxOutputText = model.catalog?.max_completion_tokens != null
-              ? `${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(model.catalog.max_completion_tokens)} ${uiT("max output", "最大输出")}`
+            const outputLimit = modelOutputLimit(model);
+            const maxOutputText = outputLimit != null
+              ? `${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(outputLimit)} ${uiT("max output", "最大输出")}`
               : null;
             const modalities = (group: 'input' | 'output') =>
               modelCapabilityTags(model, group).map(label => uiT(label)).join(isZh ? '、' : ', ');
@@ -715,7 +717,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
         {selected.billing_source !== 'own_api_key' && requestCharges(showUnitPricing(selected) ? selected.customer_unit_pricing : selected.customer_pricing).map(charge =>
           <div key={charge.label}><dt>{uiT(charge.label)}</dt><dd>{charge.amount}</dd></div>)}
         {selected.catalog?.context_length != null && <div><dt>{uiT("Context length")}</dt><dd>{selected.catalog.context_length.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
-        {selected.catalog?.max_completion_tokens != null && <div><dt>{uiT("Maximum output")}</dt><dd>{selected.catalog.max_completion_tokens.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
+        {selectedOutputLimit != null && <div><dt>{uiT("Maximum output")}</dt><dd>{selectedOutputLimit.toLocaleString(readUILocale())}{" "}{uiT("tokens")}</dd></div>}
         {!!capabilityValues(selected, 'protocol').length && <div>
           <dt>{uiT('Supported APIs', '支持的接口')}</dt>
           <dd>{modelCapabilityTags(selected, 'protocol').map(tag => uiT(tag)).join(isZh ? '、' : ', ')}</dd>

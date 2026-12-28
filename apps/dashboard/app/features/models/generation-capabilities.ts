@@ -1,5 +1,12 @@
 import type { Model } from '@/shell/dashboard-context';
 
+// The gateway exposes the effective route limit at the top level. Some
+// workspace listings carry only the provider's catalog metadata.
+export function modelOutputLimit(model: Model): number | undefined {
+  const value = model.max_output_tokens ?? model.catalog?.max_completion_tokens;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export type ModelProtocolSupport = {
   chat: boolean;
   responses: boolean;
