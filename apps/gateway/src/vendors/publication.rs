@@ -217,6 +217,65 @@ pub(crate) async fn snapshot(
     Ok(Some(published))
 }
 
+pub(crate) struct LiveSnapshot {
+    pub published: std::sync::Arc<Published>,
+    pub eligibility: niu_storage::LiveRouteEligibility,
+    pub verified: BTreeMap<String, i64>,
+}
+
+pub(crate) async fn live_snapshot(
+    state: &crate::state::AppState,
+) -> Result<Option<LiveSnapshot>, crate::error::ApiError> {
+    snapshot_with_evidence(state, false).await
+}
+
+/// Read the active generation *after* the optional delivery evidence. Otherwise
+/// a peer's display-only catalog refresh can pair an old mapping with newer
+/// evidence and temporarily hide a verified model. Re-read at most once,
+/// before choosing a route. Never retry admission or upstream I/O here.
+pub(super) async fn snapshot_with_evidence(
+    state: &crate::state::AppState,
+    require_evidence: bool,
+) -> Result<Option<LiveSnapshot>, crate::error::ApiError> {
+    use crate::error::ApiError;
+    for _ in 0..2 {
+        let Some(published) = snapshot(state).await? else {
+            return Ok(None);
+        };
+        let verified = if require_evidence {
+            let aliases: Vec<_> = published
+                .registry
+                .routes
+                .keys()
+                .map(String::as_str)
+                .collect();
+            state
+                .store
+                .verified_managed_models(&aliases, &[])
+                .await
+                .map_err(ApiError::from_store)?
+        } else {
+            BTreeMap::new()
+        };
+        let eligibility = state
+            .store
+            .route_registry_live_eligibility()
+            .await
+            .map_err(ApiError::from_store)?;
+        if eligibility.generation == Some(published.generation) {
+            return Ok(Some(LiveSnapshot {
+                published,
+                eligibility,
+                verified,
+            }));
+        }
+        invalidate_local_snapshot();
+    }
+    Err(ApiError::from_store(
+        niu_storage::StoreError::ManagedRouteChanged,
+    ))
+}
+
 pub(crate) async fn catalog_inputs(
     state: &crate::state::AppState,
 ) -> Result<
@@ -227,7 +286,12 @@ pub(crate) async fn catalog_inputs(
     crate::error::ApiError,
 > {
     use crate::error::ApiError;
-    let Some(published) = snapshot(state).await? else {
+    let Some(LiveSnapshot {
+        published,
+        eligibility,
+        ..
+    }) = live_snapshot(state).await?
+    else {
         return Ok((
             state.config.models.clone(),
             state
@@ -237,11 +301,6 @@ pub(crate) async fn catalog_inputs(
                 .map_err(ApiError::from_store)?,
         ));
     };
-    let eligibility = state
-        .store
-        .route_registry_live_eligibility()
-        .await
-        .map_err(ApiError::from_store)?;
     let text_offer_aliases = published
         .registry
         .offers

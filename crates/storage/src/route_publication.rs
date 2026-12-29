@@ -14,6 +14,8 @@ pub trait RouteRegistryCompiler: Send + Sync {
 /// Endpoint and procurement metadata must never be projected directly to clients.
 #[derive(Clone, Debug, Default)]
 pub struct LiveRouteEligibility {
+    /// Publication visible to the SQL statement that read these exclusions.
+    pub generation: Option<i64>,
     pub unavailable: std::collections::BTreeSet<String>,
     pub cooling_down: std::collections::BTreeSet<uuid::Uuid>,
     pub cooldown_retry_after: std::collections::BTreeMap<uuid::Uuid, i32>,
@@ -423,9 +425,9 @@ impl Store {
                     )) FROM vendor_cooldowns c \
                        WHERE niu_vendor_cooldown_isolated(c.vendor_id) \
                          AND GREATEST(COALESCE(c.retry_after_until, '-infinity'::timestamptz), COALESCE(c.cooldown_until, '-infinity'::timestamptz)) > statement_timestamp()), '[]'::jsonb), \
-                    {health_json_expr}"
+                    {health_json_expr}, (SELECT generation FROM routing_registry_active)"
         );
-        let row: (Vec<String>, Vec<uuid::Uuid>, Value, Value) =
+        let row: (Vec<String>, Vec<uuid::Uuid>, Value, Value, Option<i64>) =
             sqlx::query_as(&query).fetch_one(&self.pool).await?;
         let mut cooldown_retry_after = std::collections::BTreeMap::new();
         if let Some(entries) = row.2.as_array() {
@@ -511,6 +513,7 @@ impl Store {
             }
         }
         Ok(LiveRouteEligibility {
+            generation: row.4,
             unavailable: row.0.into_iter().collect(),
             cooling_down: row.1.into_iter().collect(),
             cooldown_retry_after,

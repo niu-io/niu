@@ -137,10 +137,10 @@ pub(crate) async fn resolve_scoped_model_excluding(
     requirements: Option<&crate::config::ModelRequirements>,
     excluded_vendors: &[uuid::Uuid],
 ) -> Result<ResolvedModel, ApiError> {
-    if let Some(published) = super::publication::snapshot(state).await? {
+    if let Some(live) = super::publication::live_snapshot(state).await? {
         return resolve_published(
             state,
-            &published,
+            live,
             Some(organization_id),
             alias,
             Some(&protocol),
@@ -899,12 +899,12 @@ pub(crate) async fn scoped_managed_catalog(
     organization_id: uuid::Uuid,
 ) -> Result<Vec<niu_storage::VendorCatalogRoute>, ApiError> {
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
-    if let Some(published) = super::publication::snapshot(state).await? {
-        let eligibility = state
-            .store
-            .route_registry_live_eligibility()
-            .await
-            .map_err(ApiError::from_store)?;
+    if let Some(super::publication::LiveSnapshot {
+        published,
+        eligibility,
+        ..
+    }) = super::publication::live_snapshot(state).await?
+    {
         let visible = super::catalog_compiler::compile_published_catalog(
             &published.registry,
             &eligibility.unavailable,
@@ -953,12 +953,12 @@ async fn catalog_models(
     organization_id: Option<uuid::Uuid>,
 ) -> Result<BTreeMap<String, ModelConfig>, ApiError> {
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
-    if let Some(published) = super::publication::snapshot(state).await? {
-        let eligibility = state
-            .store
-            .route_registry_live_eligibility()
-            .await
-            .map_err(ApiError::from_store)?;
+    if let Some(super::publication::LiveSnapshot {
+        published,
+        eligibility,
+        ..
+    }) = super::publication::live_snapshot(state).await?
+    {
         return super::catalog_compiler::compile_published_catalog(
             &published.registry,
             &eligibility.unavailable,
@@ -1049,25 +1049,13 @@ pub(crate) async fn generation_catalog_with_pools(
         ..Default::default()
     };
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
-    if let Some(published) = super::publication::snapshot(state).await? {
-        let eligibility = state
-            .store
-            .route_registry_live_eligibility()
-            .await
-            .map_err(ApiError::from_store)?;
-        if prices.is_some() {
-            let aliases: Vec<_> = published
-                .registry
-                .routes
-                .keys()
-                .map(String::as_str)
-                .collect();
-            projection.verified = state
-                .store
-                .verified_managed_models(&aliases, &[])
-                .await
-                .map_err(ApiError::from_store)?;
-        }
+    if let Some(super::publication::LiveSnapshot {
+        published,
+        eligibility,
+        verified,
+    }) = super::publication::snapshot_with_evidence(state, prices.is_some()).await?
+    {
+        projection.verified = verified;
         let mut models = super::catalog_compiler::compile_published_catalog(
             &published.registry,
             &eligibility.unavailable,
@@ -1245,8 +1233,8 @@ pub(crate) async fn resolve_model(
     if state.operating_mode == crate::state::OperatingMode::Internal {
         return Err(ApiError::not_found());
     }
-    if let Some(published) = super::publication::snapshot(state).await? {
-        return resolve_published(state, &published, None, alias, None, None, &[]).await;
+    if let Some(live) = super::publication::live_snapshot(state).await? {
+        return resolve_published(state, live, None, alias, None, None, &[]).await;
     }
     if let Some(selection) = state
         .store
@@ -1382,13 +1370,18 @@ pub(crate) fn supports_protocol(
 
 async fn resolve_published(
     state: &AppState,
-    published: &super::publication::Published,
+    live: super::publication::LiveSnapshot,
     organization: Option<uuid::Uuid>,
     alias: &str,
     protocol: Option<&crate::guardrails::input::Protocol>,
     requirements: Option<&crate::config::ModelRequirements>,
     excluded_vendors: &[uuid::Uuid],
 ) -> Result<ResolvedModel, ApiError> {
+    let super::publication::LiveSnapshot {
+        published,
+        eligibility,
+        ..
+    } = live;
     let registry = &published.registry;
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
     let pool = registry.pools.get(alias);
@@ -1405,11 +1398,6 @@ async fn resolve_published(
         }
         let prices = candidate_prices(state, pool, organization, requirements).await?;
         let (active_candidates, _) = select_pool_rule_candidates(pool, protocol, requirements)?;
-        let eligibility = state
-            .store
-            .route_registry_live_eligibility()
-            .await
-            .map_err(ApiError::from_store)?;
         let allow_chat_reasoning_passthrough = pool.provider_managed
             && protocol == Some(&crate::guardrails::input::Protocol::Chat)
             && requirements.is_some_and(|required| required.reasoning);
@@ -1563,11 +1551,6 @@ async fn resolve_published(
         // fallback when multiple providers offer the same canonical model ID (or when the
         // primary source is disabled/excluded/cooling-down/unhealthy/lacks required protocol capabilities).
         // Regional blocks (`region_unavailable`) NEVER route around to another provider.
-        let eligibility = state
-            .store
-            .route_registry_live_eligibility()
-            .await
-            .map_err(ApiError::from_store)?;
         let direct = registry.routes.get(alias);
         let direct_region_blocked = direct.is_some_and(|route| {
             super::catalog_compiler::route_unhealthy_exclusion(
