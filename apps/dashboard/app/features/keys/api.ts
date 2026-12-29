@@ -77,8 +77,11 @@ export function workspaceKeyPath(workspaceId: string) {
 
 export type KeyStatusFilter = "all" | "active" | "inactive";
 
-export function workspaceKeyPagePath(workspaceId: string, limit = 50, after?: string, status: KeyStatusFilter = "active") {
-  return `${workspaceKeyPath(workspaceId)}?limit=${limit}${status === "all" ? "" : `&status=${status}`}${after ? `&after=${encodeURIComponent(after)}` : ''}`;
+export function workspaceKeyPagePath(workspaceId: string, status: KeyStatusFilter = "all", after?: string) {
+  const query = new URLSearchParams({ limit: '50' });
+  if (status !== 'all') query.set('status', status);
+  if (after) query.set('after', after);
+  return `${workspaceKeyPath(workspaceId)}?${query}`;
 }
 
 import { fetchQuery, invalidateForMutation, peekQuery, type FetchQueryOptions } from '@/lib/query-cache';

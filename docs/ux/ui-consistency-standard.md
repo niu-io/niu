@@ -41,6 +41,8 @@ Empty workspace Logs and Usage link writers directly to key creation when no key
 
 Customer and API key directories keep their primary creation action visibly labeled at every width. The key directory shows one creation action even when an active filter hides historical keys.
 
+Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation.
+
 ## 2. Stable Dialog Frames & In-Control Loading
 
 - **Stable modal frame across sections**: A global Settings dialog must keep the same outer size across every section. Never measure the active section and resize the dialog (the frame will jump when users switch tabs); group sparse content with dividers and section headings inside the fixed frame, and scroll only the content region. Never render a visible global title bar or lead strip inside the modal; keep the dialog title screen-reader-only, reserve top space for the floating close control, and render section-specific actions only when present. About uses one centered identity/resource composition rather than stretching sparse content across the frame or pinning legal links to the bottom.
