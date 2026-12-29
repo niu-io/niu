@@ -1190,55 +1190,13 @@ async fn execute_count_tokens(
 }
 
 fn estimate_local_input_tokens(body: &Value) -> u64 {
-    const MEDIA_TOKEN_ESTIMATE: u64 = 1024;
-    fn walk(value: &Value, chars: &mut u64, media: &mut u64) {
-        match value {
-            Value::String(text) => {
-                if text.starts_with("data:") && text.contains(";base64,") {
-                    *media = media.saturating_add(1);
-                } else {
-                    *chars = chars.saturating_add(text.chars().count() as u64);
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    walk(item, chars, media);
-                }
-            }
-            Value::Object(map) => {
-                let kind = map.get("type").and_then(Value::as_str);
-                if matches!(kind, Some("image" | "document")) {
-                    if let Some(source) = map.get("source").and_then(Value::as_object)
-                        && source.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(text) = source.get("data").and_then(Value::as_str)
-                    {
-                        *chars = chars.saturating_add(text.chars().count() as u64);
-                    } else {
-                        *media = media.saturating_add(1);
-                    }
-                    return;
-                }
-                for (k, v) in map {
-                    if k == "cache_control" || k == "signature" {
-                        continue;
-                    }
-                    walk(v, chars, media);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut chars = 0u64;
-    let mut media = 0u64;
-    for field in ["system", "messages", "tools", "tool_choice"] {
-        if let Some(value) = body.get(field) {
-            walk(value, &mut chars, &mut media);
-        }
-    }
-    let text_tokens = chars.saturating_add(3) / 4;
-    text_tokens
-        .saturating_add(media.saturating_mul(MEDIA_TOKEN_ESTIMATE))
-        .max(1)
+    body.as_object().map_or(1, |object| {
+        crate::prompt_size::PromptSize::measure(
+            object,
+            crate::guardrails::input::Protocol::Messages,
+        )
+        .input_tokens() as u64
+    })
 }
 
 async fn execute(
@@ -1391,10 +1349,11 @@ pub(super) async fn execute_messages_attempt(
     let bound = validated.bound;
     if let Some(price) = &model.pricing
         && (bound > model.effective_max_output_tokens()
+            || price.max_input_tokens <= 0
             || validated.estimated_input_bound > price.max_input_tokens as usize)
     {
         return Err(ApiError::invalid_request(
-            "Messages request exceeds the priced route's conservative input or output bound",
+            "Messages request exceeds the route's estimated input or configured output limit",
         ));
     }
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
@@ -1541,7 +1500,6 @@ pub(super) async fn execute_messages_attempt(
 const MAX_MESSAGES_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MESSAGES_PARTS: usize = 2048;
 const MAX_MESSAGES_STOP_SEQUENCES: usize = 64;
-const BOUNDED_MEDIA_TOKEN_ESTIMATE: usize = 1024;
 
 struct ValidatedMessagesRequest {
     bound: i64,
@@ -1630,51 +1588,12 @@ fn valid_document_block(part: &Value) -> bool {
     }
 }
 
-fn estimate_messages_input_bound(body: &Value) -> usize {
-    fn walk(value: &Value) -> usize {
-        match value {
-            Value::String(s) => {
-                if s.starts_with("data:") && s.contains(";base64,") {
-                    BOUNDED_MEDIA_TOKEN_ESTIMATE
-                } else {
-                    s.len()
-                }
-            }
-            Value::Array(items) => items
-                .iter()
-                .fold(0usize, |acc, item| acc.saturating_add(walk(item))),
-            Value::Object(map) => {
-                let kind = map.get("type").and_then(Value::as_str);
-                if matches!(kind, Some("image" | "document")) {
-                    if let Some(source) = map.get("source").and_then(Value::as_object)
-                        && source.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(data) = source.get("data").and_then(Value::as_str)
-                    {
-                        return data.len();
-                    }
-                    return BOUNDED_MEDIA_TOKEN_ESTIMATE;
-                }
-                map.values()
-                    .fold(0usize, |acc, v| acc.saturating_add(walk(v)))
-            }
-            _ => 0,
-        }
-    }
-    let mut total = 0usize;
-    for key in ["system", "messages", "tools", "tool_choice"] {
-        if let Some(v) = body.get(key) {
-            total = total.saturating_add(walk(v));
-        }
-    }
-    total
-}
-
 fn validate(
     body: &Value,
     interleaved_thinking: bool,
 ) -> Result<ValidatedMessagesRequest, ApiError> {
     let invalid = || ApiError::invalid_request("Unsupported or invalid Messages request");
-    let _object = body.as_object().ok_or_else(invalid)?;
+    let object = body.as_object().ok_or_else(invalid)?;
     if body
         .get("stream")
         .is_some_and(|v| !v.is_null() && !v.is_boolean())
@@ -1760,7 +1679,6 @@ fn validate(
         .and_then(Value::as_array)
         .filter(|m| !m.is_empty() && m.len() <= 8192)
         .ok_or_else(invalid)?;
-    let mut has_media = false;
     let mut has_image = false;
     for m in messages {
         if !m.is_object() || !matches!(m["role"].as_str(), Some("user" | "assistant")) {
@@ -1788,14 +1706,12 @@ fn validate(
                     if !crate::native_messages_tools::valid_image_block(part) {
                         return Err(invalid());
                     }
-                    has_media = true;
                     has_image = true;
                 }
                 Some("document") => {
                     if !valid_document_block(part) {
                         return Err(invalid());
                     }
-                    has_media = true;
                 }
                 Some("thinking") => {
                     if !part_obj.get("thinking").is_some_and(Value::is_string) {
@@ -1816,14 +1732,10 @@ fn validate(
                                     if !crate::native_messages_tools::valid_image_block(item) {
                                         return Err(invalid());
                                     }
-                                    has_media = true;
                                     has_image = true;
                                 }
-                                Some("document") => {
-                                    if !valid_document_block(item) {
-                                        return Err(invalid());
-                                    }
-                                    has_media = true;
+                                Some("document") if !valid_document_block(item) => {
+                                    return Err(invalid());
                                 }
                                 _ => {}
                             }
@@ -1864,19 +1776,17 @@ fn validate(
     {
         return Err(invalid());
     }
-    let Ok(serialized_len) =
-        crate::inference_schema::json_serialized_len_within(body, MAX_MESSAGES_BODY_BYTES)
-    else {
+    if crate::inference_schema::json_serialized_len_within(body, MAX_MESSAGES_BODY_BYTES).is_err() {
         return Err(ApiError::request_too_large());
     };
     let Ok(tools_requested) = crate::native_messages_tools::validate_tools(body) else {
         return Err(invalid());
     };
-    let estimated_input_bound = if has_media {
-        estimate_messages_input_bound(body)
-    } else {
-        serialized_len
-    };
+    let estimated_input_bound = crate::prompt_size::PromptSize::measure(
+        object,
+        crate::guardrails::input::Protocol::Messages,
+    )
+    .input_tokens();
     Ok(ValidatedMessagesRequest {
         bound,
         estimated_input_bound,
@@ -1996,5 +1906,34 @@ mod wire_contract {
         assert_eq!(messages_usage(&receipt).0, Some((38, 0)));
         receipt["usage"]["input_tokens"] = json!(null);
         assert!(messages_usage(&receipt).0.is_none());
+    }
+
+    #[test]
+    fn admission_and_local_token_count_share_prompt_footprint() {
+        let large_b64 = "A".repeat(150_000);
+        let body = json!({
+            "model": "qwen/qwen3-0.6b",
+            "max_tokens": 128,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": large_b64}}
+                ]
+            }],
+            "tools": [{
+                "name": "edit_deck",
+                "description": "y".repeat(60_000),
+                "input_schema": {"type": "object"}
+            }]
+        });
+        let validated = super::validate(&body, false).unwrap();
+        let counted = super::estimate_local_input_tokens(&body);
+        assert_eq!(validated.estimated_input_bound as u64, counted);
+        assert!(
+            (21_000..22_000).contains(&validated.estimated_input_bound),
+            "expected ~20k schema tokens + 1024 image tokens, got {}",
+            validated.estimated_input_bound
+        );
     }
 }

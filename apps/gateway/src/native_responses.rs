@@ -14,7 +14,6 @@ const MAX_TOOL_ARG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ENCRYPTED_REASONING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_URL_BYTES: usize = 8192;
-const BOUNDED_MEDIA_TOKEN_ESTIMATE: usize = 1024;
 
 #[derive(Clone, Default)]
 pub struct ResponsesOutputValidator;
@@ -107,7 +106,7 @@ pub(crate) fn terminal_responses_response(response: &Value) -> bool {
 }
 
 pub struct ValidatedResponsesRequest {
-    pub input_bytes: usize,
+    pub estimated_input_tokens: usize,
     #[cfg(test)]
     pub max_output_tokens: Option<i64>,
     #[allow(dead_code)]
@@ -187,11 +186,12 @@ pub(crate) fn validate_with_catalog(
         ));
     }
 
-    let instructions_bytes = match object.get("instructions") {
-        None | Some(Value::Null) => 0,
-        Some(Value::String(instructions)) => instructions.len(),
-        _ => return Err(ApiError::invalid_request("instructions must be a string")),
-    };
+    if object
+        .get("instructions")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return Err(ApiError::invalid_request("instructions must be a string"));
+    }
     if object
         .get("user")
         .filter(|v| !v.is_null())
@@ -484,11 +484,8 @@ pub(crate) fn validate_with_catalog(
     let mut has_vision = false;
     let mut has_image = false;
     let mut has_tool_history = false;
-    let mut string_input_bytes = None;
     match input {
-        Value::String(text) if !text.is_empty() => {
-            string_input_bytes = Some(text.len());
-        }
+        Value::String(text) if !text.is_empty() => {}
         Value::Array(items) if !items.is_empty() && items.len() <= MAX_INPUT_ITEMS => {
             for item in items {
                 let item_obj = item.as_object().ok_or_else(|| {
@@ -638,16 +635,13 @@ pub(crate) fn validate_with_catalog(
     } else {
         MAX_TEXT_ONLY_BYTES
     };
-    let serialized_len = json_serialized_len_within(object, size_limit)
+    json_serialized_len_within(object, size_limit)
         .map_err(|()| ApiError::invalid_request("Responses request body exceeds size limit"))?;
-
-    let input_bytes = match string_input_bytes {
-        Some(text_bytes) if !has_tools && !has_structured_output && !has_reasoning => text_bytes
-            .checked_add(instructions_bytes)
-            .ok_or_else(|| ApiError::invalid_request("Responses input is too large"))?,
-        _ if has_vision => estimate_input_bound_without_raw_media(object),
-        _ => serialized_len,
-    };
+    let estimated_input_tokens = crate::prompt_size::PromptSize::measure(
+        object,
+        crate::guardrails::input::Protocol::Responses,
+    )
+    .input_tokens();
 
     #[allow(unused_assignments)]
     let mut max_output_tokens = match object.get("max_output_tokens").filter(|v| !v.is_null()) {
@@ -674,7 +668,7 @@ pub(crate) fn validate_with_catalog(
                 );
             }
         } else {
-            let estimated_input = input_bytes.div_ceil(2).min(i64::MAX as usize) as i64;
+            let estimated_input = i64::try_from(estimated_input_tokens).unwrap_or(i64::MAX);
             let remaining_context = price
                 .max_input_tokens
                 .saturating_sub(estimated_input)
@@ -690,7 +684,7 @@ pub(crate) fn validate_with_catalog(
     let _ = max_output_tokens;
 
     Ok(ValidatedResponsesRequest {
-        input_bytes,
+        estimated_input_tokens,
         #[cfg(test)]
         max_output_tokens,
         has_vision,
@@ -702,49 +696,6 @@ pub(crate) fn validate_with_catalog(
         reasoning_disabled,
         output_validator: ResponsesOutputValidator,
     })
-}
-
-/// Estimate input size for priced-route checks without counting raw base64 media
-/// bytes 1:1 as tokens. Text/JSON payloads count their UTF-8 bytes while each
-/// embedded image/PDF media payload contributes a bounded token estimate.
-fn estimate_input_bound_without_raw_media(object: &serde_json::Map<String, Value>) -> usize {
-    fn walk(value: &Value) -> usize {
-        match value {
-            Value::String(s) => {
-                if s.starts_with("data:") && s.contains(";base64,") {
-                    BOUNDED_MEDIA_TOKEN_ESTIMATE
-                } else {
-                    s.len()
-                }
-            }
-            Value::Array(items) => items
-                .iter()
-                .fold(0usize, |acc, item| acc.saturating_add(walk(item))),
-            Value::Object(map) => {
-                let kind = map.get("type").and_then(Value::as_str);
-                if matches!(kind, Some("input_image" | "input_file" | "image_url")) {
-                    return BOUNDED_MEDIA_TOKEN_ESTIMATE;
-                }
-                map.iter().fold(0usize, |acc, (k, v)| {
-                    if matches!(k.as_str(), "file_data" | "image_url")
-                        && v.as_str().is_some_and(|s| s.len() > 256)
-                    {
-                        acc.saturating_add(BOUNDED_MEDIA_TOKEN_ESTIMATE)
-                    } else {
-                        acc.saturating_add(walk(v))
-                    }
-                })
-            }
-            _ => 0,
-        }
-    }
-    let mut total = 0usize;
-    for key in ["instructions", "input", "tools", "text"] {
-        if let Some(value) = object.get(key) {
-            total = total.saturating_add(walk(value));
-        }
-    }
-    total
 }
 
 fn validate_message_part(
@@ -1149,9 +1100,30 @@ mod tests {
         assert!(priced_vision.has_vision);
         assert!(priced_vision.has_image);
         assert!(
-            priced_vision.input_bytes < price.max_input_tokens as usize,
+            priced_vision.estimated_input_tokens < price.max_input_tokens as usize,
             "base64 bytes must not be compared 1:1 against max_input_tokens: {}",
-            priced_vision.input_bytes
+            priced_vision.estimated_input_tokens
+        );
+
+        // Multimodal function_call_output excludes base64 payload from estimated tokens.
+        let mut tool_vision = json!({
+            "model": "fast",
+            "input": [{
+                "type": "function_call_output",
+                "call_id": "call_img_1",
+                "output": [
+                    {"type": "input_text", "text": "rendered"},
+                    {"type": "input_image", "image_url": format!("data:image/png;base64,{large_b64}")}
+                ]
+            }]
+        });
+        let tool_validated = validate(&mut tool_vision, Some(&price)).unwrap();
+        assert!(tool_validated.has_vision);
+        assert!(tool_validated.has_image);
+        assert!(
+            tool_validated.estimated_input_tokens < price.max_input_tokens as usize,
+            "tool output base64 bytes must not blow max_input_tokens: {}",
+            tool_validated.estimated_input_tokens
         );
     }
 }

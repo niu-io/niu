@@ -25,6 +25,7 @@ mod native_messages_tools;
 mod native_responses;
 mod payments;
 mod policies;
+mod prompt_size;
 mod provider_integrations;
 mod provider_rejections;
 mod providers;
