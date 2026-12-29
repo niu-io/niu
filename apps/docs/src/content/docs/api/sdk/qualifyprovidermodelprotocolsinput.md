@@ -9,6 +9,8 @@ description: "Generated TypeScript declaration for QualifyProviderModelProtocols
 
 ```typescript
 export type QualifyProviderModelProtocolsInput = {
+    /** Credential revision. expected_revision refers to the saved model. */
+    expected_vendor_revision?: number;
     probe_budget_currency?: 'USD' | 'CNY';
     alias: string;
     protocols?: NativeProtocolKind[];

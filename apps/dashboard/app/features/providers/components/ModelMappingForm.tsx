@@ -1,4 +1,5 @@
-import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
+import { formatUserFacingError } from '@/lib/user-facing-error';
+import { formatExactNanos, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { alternateSources, inventory } from '../model-inventory';
 import { DialogFooter } from '@/components/ui/dialog';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
@@ -73,7 +74,7 @@ export type NativeProtocolQualificationResponse = {
   capabilities: Partial<ModelCapabilities>;
 };
 
-export default function ModelMappingForm({ apiBase, callableId, renameDraft, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+export default function ModelMappingForm({ apiBase, callableId, renameDraft, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled: parentDisabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols, onReviewAccess }: {
   apiBase?: string;
   callableId?: string;
   renameDraft?: string;
@@ -93,6 +94,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   onSubViewChange?: (active: boolean) => void;
   onCancel: () => void;
   onRetryCatalog?: () => void;
+  onReviewAccess?: () => void;
   onQualifyProtocols?: (limit:ProbeLimit) => Promise<NativeProtocolQualificationResponse>;
   onSave: (input: ModelWrite, nameOnly?: boolean) => Promise<void>;
 }) {
@@ -129,8 +131,9 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
-  const { capLabel, budgetFields, probeCurrency, capNanos, reviewFirst, reviewNotice } = useProbeBudget(apiBase);
+  const { budgetFields, probeCurrency, capNanos, reviewFirst, reviewNotice } = useProbeBudget(apiBase);
   const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
+  const disabled = parentDisabled || qualifyingProtocols;
   const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
   const [protocolError, setProtocolError] = useState('');
   const visibleCatalog = catalog
@@ -151,26 +154,20 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     });
     setCatalogQuery('');
     setCatalogOpen(false);
-    setProtocolResult(null);
+    setProtocolResult(current => current?.model_revision === model?.revision ? current : null);
     setProtocolError('');
   }, [model?.alias, model?.revision, internalShared, adapter, renameDraft]);
 
   async function runProtocolQualification() {
-    if (!onQualifyProtocols || qualifyingProtocols || reviewFirst) return;
+    if (!onQualifyProtocols || disabled || !unchanged || reviewFirst) return;
+    setSaveError('');
     setQualifyingProtocols(true);
     setProtocolError('');
     try {
       const outcome = await onQualifyProtocols({probeCurrency,capNanos});
       setProtocolResult(outcome);
-      if (outcome.capabilities) {
-        setCapabilities(current => ({ ...current, ...outcome.capabilities }));
-      }
     } catch (err) {
-      setProtocolError(
-        err instanceof Error && err.message
-          ? uiT(err.message)
-          : uiT('Native protocol verification failed.', '原生协议实测失败。'),
-      );
+      setProtocolError(formatUserFacingError(err, uiT('Native protocol verification failed.', '原生协议实测失败。')));
     } finally {
       setQualifyingProtocols(false);
     }
@@ -305,7 +302,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   const outputs = capabilities.catalog?.output_modalities;
   const showVideoSettings = Boolean(capabilities.video_schema || outputs?.includes('video'));
 
-  return <><form hidden={withinModal && videoEditing} className={withinModal && videoEditing ? "hidden" : "flex min-h-0 flex-col gap-4"} onSubmit={event => void submit(event).catch(reason => setSaveError(reason instanceof Error ? reason.message : 'Unable to save this model route.'))}>
+  return <><form hidden={withinModal && videoEditing} className={withinModal && videoEditing ? "hidden" : "flex min-h-0 flex-col gap-4"} onSubmit={event => void submit(event).catch(reason => setSaveError(formatUserFacingError(reason, 'Unable to save this model route.')))}>
     <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
     {saveError && <p role="alert" className="error-text">{uiT(saveError)}</p>}
     {renameDraft !== undefined && model && (
@@ -428,61 +425,63 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
       {changingTarget && onQualifyProtocols && <p>{uiT("Save the new model before testing its protocols.", "请先保存新型号，再验证它支持的协议。")}</p>}
       {model && !changingTarget && onQualifyProtocols && (adapter === 'openai' || adapter === 'openrouter' || adapter === 'anthropic') && !capabilities.supports_embeddings && !capabilities.video_schema && (
         <div className="space-y-2 rounded-md border border-border/70 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
-              {reviewFirst ? (
-                <p className="text-xs text-muted-foreground">{reviewNotice}</p>
-              ) : (
-                <>
-                  {budgetFields(qualifyingProtocols || !!disabled,'protocol')}
-                  <p className="text-xs text-muted-foreground">{uiT(`Max ${capLabel}. Existing prices stay unchanged.`, `最多 ${capLabel}，已有报价不变。`)}</p>
-                </>
-              )}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={disabled || qualifyingProtocols || reviewFirst}
-              onClick={() => void runProtocolQualification()}
-            >
-              {qualifyingProtocols
-                ? uiT("Verifying…", "验证中…")
-                : uiT("Verify protocols", "验证协议")}
-            </Button>
-          </div>
+          <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议验证")}</p>
+          {reviewFirst ? (
+            <p className="text-xs text-muted-foreground">{reviewNotice}</p>
+          ) : !unchanged ? (
+            <p className="text-xs text-muted-foreground">{uiT('Save or undo your edits before verifying protocols.', '请先保存或撤销编辑，再验证协议。')}</p>
+          ) : !protocolResult?.applied && (
+            <>
+              <p className="text-xs leading-relaxed">
+                {uiT('Saving new protocols pauses this route until a separate paid access check succeeds. Prices stay the same.',
+                  '保存新协议后，此渠道将暂停接收请求。需另行确认费用并通过访问验证才能恢复。报价不变。')}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {budgetFields(disabled, 'protocol')}
+                <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => void runProtocolQualification()}>
+                  {qualifyingProtocols ? uiT('Verifying…', '验证中…') : uiT('Verify and save protocols', '验证并保存协议')}
+                </Button>
+              </div>
+            </>
+          )}
           {protocolError && <p role="alert" className="text-xs text-destructive">{protocolError}</p>}
           {protocolResult && (
             <div role="status" className="space-y-1 text-xs text-muted-foreground">
               {protocolResult.results.messages && (
                 <p>
-                  <strong className="text-foreground">{uiT("Messages API:", "Messages 协议：")}</strong>{' '}
+                  <strong className="text-foreground">{uiT("Messages API", "Messages 协议")}</strong> ·{' '}
                   {protocolResult.results.messages.verified
                     ? protocolResult.results.messages.streaming_verified
                       ? uiT("Verified (standard & streaming)", "已验证（支持常规与流式）")
                       : uiT("Verified (standard only)", "已验证（仅支持常规）")
-                    : (protocolResult.results.messages.detail || uiT("Not verified", "未通过验证"))}
+                    : formatUserFacingError(protocolResult.results.messages.detail, uiT("Not verified", "未通过验证"))}
                 </p>
               )}
               {protocolResult.results.responses && (
                 <p>
-                  <strong className="text-foreground">{uiT("Responses API:", "Responses 协议：")}</strong>{' '}
+                  <strong className="text-foreground">{uiT("Responses API", "Responses 协议")}</strong> ·{' '}
                   {protocolResult.results.responses.verified
                     ? uiT("Verified", "已验证")
-                    : (protocolResult.results.responses.detail || uiT("Not verified", "未通过验证"))}
+                    : formatUserFacingError(protocolResult.results.responses.detail, uiT("Not verified", "未通过验证"))}
                 </p>
               )}
               <p>
-                {protocolResult.has_uncertain_expense
-                  ? uiT("Cost couldn’t be confirmed; not retried automatically.", "本次费用未能确认，未自动重试。")
-                  : uiT(
-                      `Verification cost: ${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency} (max ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}).`,
-                      `本次验证费用：${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency}（上限 ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}）。`,
-                    )}
+                {protocolResult.has_uncertain_expense || protocolResult.actual_cost_nanos == null
+                  ? uiT('Final cost pending. Check usage before retrying.', '最终费用待核对，请先查看用量再决定是否重试。')
+                  : <span className="inline-flex flex-wrap gap-x-2 tabular-nums">
+                      <span>{uiT('Protocol check', '协议验证费用')} · {protocolResult.currency} {formatExactNanos(protocolResult.actual_cost_nanos)}</span>
+                      <span>{uiT('Limit', '上限')} · {protocolResult.currency} {formatExactNanos(protocolResult.probe_budget_cap_nanos)}</span>
+                    </span>}
               </p>
               {protocolResult.applied && (
-                <p className="text-foreground">{uiT("Saved. Existing pricing didn’t change.", "已保存，既有报价不受影响。")}</p>
+                <>
+                  <p className="text-foreground">{uiT('Protocols saved. Prices unchanged. Verify access separately to resume traffic.', '协议已保存，报价不变。重新验证访问权限后，此渠道可恢复接收请求。')}</p>
+                  {onReviewAccess && unchanged && (
+                    <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onReviewAccess}>
+                      {uiT('Review access check', '核对访问验证费用')}
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -506,8 +505,8 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     </details>
     </div>
     <DialogFooter className="shrink-0">
-        <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{uiT("Cancel")}</Button>
-        <Button type="submit" disabled={disabled || unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : nameOnly ? uiT("Save name", "保存名称") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
+        <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{protocolResult?.applied && unchanged ? uiT("Done", "完成") : uiT("Cancel")}</Button>
+        <Button type="submit" disabled={disabled || unchanged || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{parentDisabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : nameOnly ? uiT("Save name", "保存名称") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
     </DialogFooter>
   </form>
   {videoEditing && <VideoSchemaEditor inline={withinModal} modelAlias={alias.trim()} upstreamModel={upstreamModel.trim()} schema={capabilities.video_schema} onClose={() => setVideoEditing(false)} onApply={schema => { setCapabilities(current => { const next = {...current}; if (schema) next.video_schema = schema; else delete next.video_schema; return next; }); setVideoEditing(false); }} />}

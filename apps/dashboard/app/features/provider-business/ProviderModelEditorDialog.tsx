@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
+import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
 import ModelMappingForm, { type NativeProtocolQualificationResponse } from '@/features/providers/components/ModelMappingForm';
 import {
   request,
@@ -36,6 +37,7 @@ export function ProviderModelEditorDialog({
   onClose,
   onSave,
   onProtocolsQualified,
+  onAccessChanged,
 }: {
   token: string;
   canManage: boolean;
@@ -47,10 +49,13 @@ export function ProviderModelEditorDialog({
   onChangeConnection: (connectionId: string) => void;
   onClose: () => void;
   onSave: (input: ModelWrite, nameOnly?: boolean) => Promise<void>;
-  onProtocolsQualified?: () => void;
+  onProtocolsQualified: (model: ProviderModel) => void;
+  onAccessChanged: () => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
 
+  const [reviewingAccess, setReviewingAccess] = useState(false);
+  const [qualification, setQualification] = useState<{ keyRevision: number; currency: string; model: ProviderModel }>();
   const [videoSubViewOpen, setVideoSubViewOpen] = useState(false);
   const [catalog, setCatalog] = useState<ProviderCatalogModel[]>([]);
   const [catalogError, setCatalogError] = useState('');
@@ -63,6 +68,8 @@ export function ProviderModelEditorDialog({
     setCatalogError('');
     setCatalogLoading(false);
     setVideoSubViewOpen(false);
+    setReviewingAccess(false);
+    setQualification(undefined);
     return () => catalogRequest.current?.abort();
   }, [editor?.connectionId, editor?.model?.alias]);
 
@@ -98,6 +105,7 @@ function makeRandomUuid(): string {
         protocols,
         apply_verified: true,
         expected_revision: editor.model.revision,
+        expected_vendor_revision: selectedConnection.revision,
         probe_budget_authorized: true,
         probe_budget_currency: probeCurrency,
         probe_budget_cap_nanos: capNanos,
@@ -105,7 +113,13 @@ function makeRandomUuid(): string {
       },
     );
     if (result.data.applied) {
-      onProtocolsQualified?.();
+      const model = {
+        ...editor.model,
+        revision: result.data.model_revision,
+        capabilities: { ...editor.model.capabilities, ...result.data.capabilities },
+      };
+      setQualification({ keyRevision: selectedConnection.revision, currency: result.data.currency, model });
+      onProtocolsQualified(model);
     }
     return result.data;
   }
@@ -141,14 +155,37 @@ function makeRandomUuid(): string {
     [connection.identity?.short_label || connection.name || uiT('Unnamed API key'), connection.identity?.key_last4 ? `••••${connection.identity.key_last4}` : '']
       .filter(Boolean)
       .join(' ');
-  const editorTitle = editor?.model
+  const savedRoute = qualification?.model === editor?.model ? qualification : undefined;
+  const editorTitle = reviewingAccess ? uiT('Check model access', '检查模型访问权限') : editor?.model
     ? uiF('Edit {0}', [editor.model.capabilities.catalog?.name?.trim() || editor.model.upstream_model || editor.model.alias])
     : uiT('Add model');
   const editorDescription = editor?.model
     ? uiF('API key: {0}', [selectedConnection ? keyTag(selectedConnection) : uiT('Unnamed API key')])
     : uiT('Choose an API key and model.', '选择 API 密钥和模型。');
 
-  const body = editor && selectedConnection && (
+  const body = editor && selectedConnection && (reviewingAccess && savedRoute ? (
+    <div className="min-h-0 space-y-4 overflow-y-auto">
+      <div className="space-y-1 break-all">
+        <p className="text-sm font-medium">{savedRoute.model.upstream_model}</p>
+        {savedRoute.model.alias !== savedRoute.model.upstream_model && (
+          <p className="text-xs text-muted-foreground">{uiT('Model alias', '模型别名')} · {savedRoute.model.alias}</p>
+        )}
+      </div>
+      <ConnectionModelHealth
+        token={token}
+        vendorId={selectedConnection.id}
+        apiBase={selectedConnection.api_base}
+        modelAlias={savedRoute.model.alias}
+        savedRoute={savedRoute.model}
+        expectedRevision={savedRoute.keyRevision}
+        quoteCurrency={savedRoute.currency}
+        onChanged={onAccessChanged}
+      />
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" onClick={onClose}>{uiT('Done', '完成')}</Button>
+      </div>
+    </div>
+  ) : (
     <ModelMappingForm
       renameDraft={editor.renameDraft}
       callableId={editor.callableId}
@@ -193,11 +230,13 @@ function makeRandomUuid(): string {
       catalogError={catalogError}
       onRetryCatalog={() => void loadCatalog()}
       onQualifyProtocols={editor.model && canManage ? qualifyProtocols : undefined}
+      onReviewAccess={canManage && savedRoute && (savedRoute.model.configured_enabled ?? savedRoute.model.enabled)
+        ? () => setReviewingAccess(true) : undefined}
       disabled={busy}
       onCancel={() => { setVideoSubViewOpen(false); onClose(); }}
       onSave={onSave}
     />
-  );
+  ));
 
   if (inline) {
     if (!editor || !selectedConnection) return null;

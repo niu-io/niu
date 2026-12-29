@@ -80,7 +80,13 @@ Location: **path**. **Required.**
     },
     "expected_revision": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Credential revision approved for this run."
+    },
+    "expected_model_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Pin a saved model revision before a paid check. Requires exactly one explicit alias."
     },
     "probe_budget_authorized": {
       "type": "boolean"
@@ -264,7 +270,7 @@ Provider connection does not exist.
 
 ### HTTP 409
 
-Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running.
+Credential or model revision mismatch, idempotency key reused with different target or parameters, or probe job already running.
 
 ### HTTP 429
 

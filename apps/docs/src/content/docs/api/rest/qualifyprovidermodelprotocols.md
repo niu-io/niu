@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/connections/{id}/protocols"
 
 `POST /api/v1/admin/providers/connections/{id}/protocols`
 
-Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.
+Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without changing active purchase prices. Saving a new capability advances the model revision. A separate successful access check is required to restore route eligibility.
 
 Operation: `qualifyProviderModelProtocols`.
 
@@ -88,7 +88,13 @@ Location: **path**. **Required.**
     },
     "expected_revision": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Saved model revision. A stale revision blocks a new paid job before any probe."
+    },
+    "expected_vendor_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Credential revision approved for this run."
     },
     "probe_budget_authorized": {
       "type": "boolean"
@@ -1150,10 +1156,10 @@ Provider connection or model alias does not exist.
 
 ### HTTP 409
 
-Missing verified procurement pricing or concurrent model revision conflict.
+Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key.
 
 ## Behavior and supported scope
 
-Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.
+Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without changing active purchase prices. Saving a new capability advances the model revision. A separate successful access check is required to restore route eligibility.
 
 **Supported scope:** implemented

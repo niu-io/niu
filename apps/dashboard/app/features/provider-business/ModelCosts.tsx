@@ -2603,7 +2603,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           onClose={() => setEditor(null)}
           onChangeConnection={(id) => setEditor({ connectionId: id, model: null })}
           onSave={saveMapping}
-          onProtocolsQualified={reload}
+          onProtocolsQualified={(model) => {
+            setEditor(current => current === editor ? { ...editor, model, renameDraft: undefined } : current);
+            reload();
+          }}
+          onAccessChanged={reload}
         />
       )}
       {health && (

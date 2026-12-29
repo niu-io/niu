@@ -29035,7 +29035,13 @@
                   },
                   "expected_revision": {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "Credential revision approved for this run."
+                  },
+                  "expected_model_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Pin a saved model revision before a paid check. Requires exactly one explicit alias."
                   },
                   "probe_budget_authorized": {
                     "type": "boolean"
@@ -29212,7 +29218,7 @@
             "description": "Provider connection does not exist."
           },
           "409": {
-            "description": "Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running."
+            "description": "Credential or model revision mismatch, idempotency key reused with different target or parameters, or probe job already running."
           },
           "429": {
             "description": "An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses."
@@ -29453,7 +29459,7 @@
       "post": {
         "operationId": "qualifyProviderModelProtocols",
         "summary": "Live-verify native Messages and Responses support on a Provider model under bounded probe authorization",
-        "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.",
+        "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records the reservation before dispatch. Verification requires a matching model, visible output, a complete native response and settled usage within the reservation. Actual costs above the reservation are recorded and stop further paid dispatches in the job. Replays with the same idempotency_key return durable results without resending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without changing active purchase prices. Saving a new capability advances the model revision. A separate successful access check is required to restore route eligibility.",
         "security": [
           {
             "bearerAuth": []
@@ -29506,7 +29512,13 @@
                   },
                   "expected_revision": {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "Saved model revision. A stale revision blocks a new paid job before any probe."
+                  },
+                  "expected_vendor_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Credential revision approved for this run."
                   },
                   "probe_budget_authorized": {
                     "type": "boolean"
@@ -29565,7 +29577,7 @@
             "description": "Provider connection or model alias does not exist."
           },
           "409": {
-            "description": "Missing verified procurement pricing or concurrent model revision conflict."
+            "description": "Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key."
           }
         },
         "x-niu-implementation": "implemented",

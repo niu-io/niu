@@ -833,6 +833,8 @@ export type VendorModelHealthEntry = {
   auto_recheck_blocked_reason?: string | null;
 };
 export type ProbeVendorModelHealthInput = {
+  /** Revision of the one explicitly named model. expected_revision refers to the credential. */
+  expected_model_revision?: number;
   aliases?: string[];
   limit?: number;
   expected_revision?: number;
@@ -973,6 +975,8 @@ export type EPayConfigurationInput = {
 };
 export type NativeProtocolKind = 'messages' | 'responses';
 export type QualifyProviderModelProtocolsInput = {
+  /** Credential revision. expected_revision refers to the saved model. */
+  expected_vendor_revision?: number;
   probe_budget_currency?: 'USD' | 'CNY';
   alias: string;
   protocols?: NativeProtocolKind[];
