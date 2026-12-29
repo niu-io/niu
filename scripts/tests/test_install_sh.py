@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import http.server
 import os
@@ -78,7 +77,7 @@ if [[ "${{1:-}}" == "compose" ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == "--env-file" ]]; then
       env_file="$2"
-      if [[ "$env_file" != /* ]]; then
+      if [[ "$env_file" != /* && "$env_file" != ".env" ]]; then
         echo "stub docker error: --env-file is not absolute: $env_file (pwd=$PWD)" >&2
         exit 99
       fi
@@ -102,13 +101,25 @@ if [[ "${{1:-}}" == "compose" ]]; then
       fi
       exit 0
       ;;
-    up|stop|run|ps)
+    config)
+      echo "services:"
+      echo "  niu:"
+      echo "    image: ${{TEST_COMPOSE_IMAGE:-${{NIU_IMAGE:-unset}}}}"
+      ;;
+    ps)
+      echo "gateway-container"
+      ;;
+    up|stop|run)
       exit 0
       ;;
   esac
   exit 0
 fi
 if [[ "${{1:-}}" == "image" && "${{2:-}}" == "inspect" ]]; then
+  echo "image-id"
+  exit 0
+elif [[ "${{1:-}}" == "inspect" ]]; then
+  echo "${{TEST_RUNNING_IMAGE:-image-id}} true"
   exit 0
 fi
 exit 0
@@ -375,40 +386,53 @@ class InstallShTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(rb1.returncode, 0, msg=f"stdout={rb1.stdout}\nstderr={rb1.stderr}")
-            self.assertIn("completed; the database was left unchanged", rb1.stdout)
+            self.assertIn("database unchanged", rb1.stdout)
+            calls = log_file.read_text(encoding="utf-8")
+            self.assertIn("-e NIU_DATABASE_URL niu --check-schema", calls)
+            self.assertIn("-e NIU_DATABASE_URL niu --check-encryption", calls)
+            self.assertIn("--no-deps niu --check-encryption", calls)
+            self.assertNotIn("secretpw", calls)
+            self.assertNotIn(" -d niu -f ", calls)
 
-            # 4. Rollback with relative backup path and DB restore path triggered
-            rel_backup = rel_dir / "backups" / "manual.sql.gz"
-            rel_backup.parent.mkdir(exist_ok=True)
-            rel_backup.write_bytes(gzip.compress(b"SELECT 1;\n"))
-            (rel_dir / ".env").write_text(
-                f"POSTGRES_PASSWORD=secretpw\n"
-                f"NIU_HOST_PORT={server.port}\n"
-                f"NIU_VERSION=v0.3.1\n"
-                f"NIU_IMAGE={digest_line.decode().strip()}\n"
-                f"NIU_PREVIOUS_IMAGE=ghcr.io/niu-io/niu:v0.3.0\n"
-                f"NIU_PREVIOUS_VERSION=v0.3.0\n"
-                f"NIU_PREVIOUS_BACKUP=./rel-site/backups/manual.sql.gz\n",
-                encoding="utf-8",
+    def test_upgrade_selects_distinct_standby_and_checks_running_container(self) -> None:
+        prefix = "ghcr.io/niu-io/niu@sha256:"
+        target, standby = prefix + "a" * 64, prefix + "b" * 64
+        server = _ReleaseFixtureServer({
+            "/v0.3.2/IMAGE_DIGEST": (200, target.encode()),
+            "/v0.3.1/IMAGE_DIGEST": (200, standby.encode()),
+        })
+        self.addCleanup(server.close)
+        with tempfile.TemporaryDirectory(prefix="niu-standby-") as tmp:
+            site = Path(tmp).resolve()
+            make_stub_docker(site, site / "calls.log")
+            (site / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+            original = (
+                f"POSTGRES_PASSWORD=private\nNIU_HOST_PORT={server.port}\n"
+                "NIU_VERSION=v0.3.0\nNIU_IMAGE=ghcr.io/niu-io/niu:v0.3.0\n"
             )
-            # First 30 readiness probes fail (60s -> wait_for_ready times out? Too slow! Test restore_database directly)
-            restore_res = subprocess.run(
-                [
-                    "bash",
-                    "-c",
-                    f'NIU_INSTALL_SH_SOURCE_ONLY=1 source "{INSTALL_SH}"; '
-                    'restore_database "./rel-site" "./rel-site/.env" "./rel-site/backups/manual.sql.gz"',
-                ],
-                cwd=work,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(restore_res.returncode, 0, msg=restore_res.stderr)
-            self.assertIn("PostgreSQL restore completed", restore_res.stderr)
+            selection = site / ".env"
+            selection.write_text(original, encoding="utf-8")
+            env = {**os.environ, "PATH": f"{site}:{os.environ['PATH']}",
+                   "NIU_RELEASES_URL": f"http://127.0.0.1:{server.port}"}
+            args = [str(INSTALL_SH), "upgrade", "--dir", str(site), "--version", "v0.3.2", "--rollback-version"]
+            for tag, override in [("v0.3.2", {}), ("v0.3.1", {"TEST_COMPOSE_IMAGE": target})]:
+                result = subprocess.run([*args, tag], env={**env, **override}, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(selection.read_text(encoding="utf-8"), original)
+            subprocess.run([*args, "v0.3.1"], env=env, check=True, capture_output=True)
+            saved = selection.read_text(encoding="utf-8")
+            self.assertIn(f"NIU_ROLLBACK_IMAGE={standby}\n", saved)
+            self.assertIn("NIU_PREVIOUS_VERSION=v0.3.0\n", saved)
+            subprocess.run([str(INSTALL_SH), "rollback", "--dir", str(site)], env=env, check=True, capture_output=True)
+            self.assertIn(f"NIU_IMAGE={standby}\n", selection.read_text(encoding="utf-8"))
+            status = subprocess.run([str(INSTALL_SH), "status", "--dir", str(site)],
+                                    env={**env, "TEST_RUNNING_IMAGE": "wrong"}, capture_output=True)
+            self.assertNotEqual(status.returncode, 0)
 
     def test_cli_missing_option_values_and_invalid_port(self) -> None:
         cases = [
+            (["upgrade", "--rollback-version"], "requires a value"),
+            (["rollback", "--rollback-version", "v0.4.15"], "only for upgrade"),
             (["install", "--version"], "requires a value"),
             (["install", "--dir"], "requires a value"),
             (["install", "--port"], "requires a value"),
@@ -421,7 +445,7 @@ class InstallShTests(unittest.TestCase):
             self.assertNotIn("unbound variable", res.stderr, msg=f"args={args}")
             self.assertIn(expected, res.stderr, msg=f"args={args} stderr={res.stderr}")
 
-    def test_upgrade_and_rollback_require_gzip_and_docker_compose_before_mutating_env(self) -> None:
+    def test_upgrade_requires_gzip_and_both_require_compose_before_mutating_env(self) -> None:
         with tempfile.TemporaryDirectory(prefix="niu-guards-") as tmp:
             work = Path(tmp).resolve()
             site = work / "site"
@@ -455,10 +479,10 @@ class InstallShTests(unittest.TestCase):
                 if resolved:
                     (bin_nogzip / tool).symlink_to(resolved)
             env_ng = {"PATH": str(bin_nogzip)}
-            for cmd in (["upgrade", "--version", "v0.3.1", "--dir", str(site)], ["rollback", "--dir", str(site)]):
-                res = subprocess.run([str(bin_nogzip / "bash"), str(INSTALL_SH), *cmd], env=env_ng, capture_output=True, text=True)
-                self.assertNotEqual(res.returncode, 0)
-                self.assertIn("required command 'gzip' is not installed", res.stderr)
+            cmd = ["upgrade", "--version", "v0.3.1", "--dir", str(site)]
+            res = subprocess.run([str(bin_nogzip / "bash"), str(INSTALL_SH), *cmd], env=env_ng, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("required command 'gzip' is not installed", res.stderr)
             self.assertEqual((site / ".env").read_text(encoding="utf-8"), initial_env)
 
 
