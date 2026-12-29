@@ -217,6 +217,40 @@ pub(crate) async fn snapshot(
     Ok(Some(published))
 }
 
+pub(crate) struct LiveSnapshot {
+    pub published: std::sync::Arc<Published>,
+    pub eligibility: niu_storage::LiveRouteEligibility,
+}
+
+/// A peer can publish between local cache checks. The eligibility read is
+/// already required by discovery and dispatch, so check its generation before
+/// choosing any route. A refresh here never retries admission or upstream I/O.
+pub(crate) async fn live_snapshot(
+    state: &crate::state::AppState,
+) -> Result<Option<LiveSnapshot>, crate::error::ApiError> {
+    use crate::error::ApiError;
+    for _ in 0..2 {
+        let Some(published) = snapshot(state).await? else {
+            return Ok(None);
+        };
+        let eligibility = state
+            .store
+            .route_registry_live_eligibility()
+            .await
+            .map_err(ApiError::from_store)?;
+        if eligibility.generation == Some(published.generation) {
+            return Ok(Some(LiveSnapshot {
+                published,
+                eligibility,
+            }));
+        }
+        invalidate_local_snapshot();
+    }
+    Err(ApiError::from_store(
+        niu_storage::StoreError::ManagedRouteChanged,
+    ))
+}
+
 pub(crate) async fn catalog_inputs(
     state: &crate::state::AppState,
 ) -> Result<
@@ -227,7 +261,11 @@ pub(crate) async fn catalog_inputs(
     crate::error::ApiError,
 > {
     use crate::error::ApiError;
-    let Some(published) = snapshot(state).await? else {
+    let Some(LiveSnapshot {
+        published,
+        eligibility,
+    }) = live_snapshot(state).await?
+    else {
         return Ok((
             state.config.models.clone(),
             state
@@ -237,11 +275,6 @@ pub(crate) async fn catalog_inputs(
                 .map_err(ApiError::from_store)?,
         ));
     };
-    let eligibility = state
-        .store
-        .route_registry_live_eligibility()
-        .await
-        .map_err(ApiError::from_store)?;
     let text_offer_aliases = published
         .registry
         .offers
