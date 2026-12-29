@@ -253,7 +253,7 @@ export default function ShellHeader({
       )}
       {destination === 'Workspace' && !workspaceDirectoryArea && !supplierArea && !adminArea ? (
         <Breadcrumb aria-label={uiT("Breadcrumb")} className="breadcrumbs">
-          <BreadcrumbList className="flex-nowrap gap-1 sm:gap-2.5">
+          <BreadcrumbList data-workspace-trail="" className="flex-nowrap gap-1 sm:gap-2.5">
             <BreadcrumbItem className="min-w-0 overflow-hidden gap-0">
               <BreadcrumbLink asChild>
                 <ProductRailLink

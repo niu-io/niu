@@ -336,6 +336,16 @@
   .dashboard-page-actions .page-heading-action > a { width: auto; }}
 @media (width < 40rem) {
   .dashboard-page-header .breadcrumbs [data-slot="breadcrumb-separator"].hidden + [data-slot="breadcrumb-item"]:last-child { max-width: 100%; }
+  /* On a detail route the phone brand already links to the workspace.
+     Keep the picker and section link, then give the title the remaining room. */
+  [data-workspace-trail]:has(> :nth-child(5)) {
+    > :first-child { flex-shrink: 0; }
+    > :first-child > a, > :nth-child(2) { display: none; }
+    > [data-slot="breadcrumb-item"]:not(:first-child, :last-child) > a {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    > [data-slot="breadcrumb-item"]:last-child { flex: 1 1 0; max-width: none; }
+  }
 }
 /* Below the desktop rail breakpoint the header gains a navigation toggle, so section tabs
    move to their own full-width row instead of being squeezed into the 56px control row. */

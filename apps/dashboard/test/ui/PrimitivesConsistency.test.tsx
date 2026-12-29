@@ -230,6 +230,14 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(css).toContain('[data-slot="breadcrumb-separator"].hidden + [data-slot="breadcrumb-item"]:last-child { max-width: 100%; }');
   });
 
+  it('preserves the workspace picker and section link in nested phone headers', () => {
+    const shell = readFileSync(join(appDir, 'shell/ShellHeader.tsx'), 'utf8');
+    const css = readFileSync(join(appDir, 'styles/surfaces.css'), 'utf8');
+    expect(shell).toContain('<BreadcrumbList data-workspace-trail');
+    expect(css).toContain('[data-workspace-trail]:has(> :nth-child(5))');
+    expect(css).toContain('> :first-child > a, > :nth-child(2) { display: none; }');
+  });
+
   it('keeps event setup methods in their action labels', () => {
     const events = readFileSync(join(appDir, 'features/event-subscriptions/page.tsx'), 'utf8');
     expect(events).not.toContain('You can use your coding agent or follow the API reference.');
