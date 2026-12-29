@@ -298,8 +298,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
         if (pending.action === 'rotate' && pending.keyId) forgetChatKey(pending.keyId);
         setDialog({kind:'secret'});
       } else if (result.kind === 'recovered') {
-        // The server committed but the secret is not retrievable. Offer a
-        // non-blocking way to rotate the resulting key; never force revocation.
+        // The replay is masked. Only an explicit reveal on the saved key may return a secret.
         clearActiveRequest(pending);
         if (pending.action === 'rotate' && pending.keyId) forgetChatKey(pending.keyId);
         setRequestNotice({kind:'committed', pending, key:result.key});
@@ -479,7 +478,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   function requestNoticeMessage(notice: KeyRequestNotice): string {
     if (notice.kind === 'rejected') return uiT("The key request was rejected. Review the input before creating a new request.");
     if (notice.kind === 'committed') return !notice.key.revoked && !notice.key.expired
-      ? uiT("The request completed, but its secret cannot be shown again. Rotate the resulting key to get a new secret.")
+      ? uiT("The request completed. Open the saved key to review it or reveal its secret.", "请求已完成。打开已保存的密钥可查看详情或显示密钥值。")
       : uiT("The request completed, but the resulting key is no longer active. Create a new key when you are ready.");
     if (notice.kind === 'unconfirmed') return uiT("No completed result was found yet. The request may still be processing.");
     return uiT("The previous key request may not have completed. Check its status or retry the same request. You can still create or rotate keys.");
@@ -515,7 +514,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
           {!canIssue && activeNotice.kind !== 'committed' && activeNotice.kind !== 'rejected' && <p>{uiT("Write access is required to check this request.")}</p>}
           <div className="mt-3 flex flex-wrap gap-2">
             {activeNotice.kind === 'committed' ? <>
-              {canIssue && !activeNotice.key.revoked && !activeNotice.key.expired && <Button variant="outline" size="sm" disabled={busy} onClick={() => { dialogReturnFocus.current = null; setDialogError(''); setDialog({kind:'rotate', key:activeNotice.key}); }}>{uiT("Rotate to get a new secret")}</Button>}
+              {activeNotice.key.slug && <Button asChild variant="outline" size="sm"><Link to={`${root}/keys/${encodeURIComponent(activeNotice.key.slug)}`}>{uiT("Open saved key", "查看已保存的密钥")}</Link></Button>}
               <Button variant="ghost" size="sm" disabled={busy} onClick={dismissRequestNotice}>{uiT("Dismiss")}</Button>
             </> : activeNotice.kind === 'rejected' ? <>
               <Button variant="ghost" size="sm" disabled={busy} onClick={dismissRequestNotice}>{uiT("Dismiss")}</Button>

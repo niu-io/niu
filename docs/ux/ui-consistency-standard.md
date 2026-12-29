@@ -43,6 +43,8 @@ Customer and API key directories keep their primary creation action visibly labe
 
 Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation. The loader and detail view share one masked, workspace-scoped lookup for the exact readable link. Never download the directory to resolve a key, including on refresh, revoked or missing links. Keep reveal and replacement secrets separate from lookup data and discard them when the target changes.
 
+Key creation and rotation use the same durable request identity in every view. After an ambiguous reply, look up that request before offering a retry. Link to the saved key after recovery. A masked replay must never trigger an automatic replacement or secret reveal.
+
 ## 2. Stable Dialog Frames & In-Control Loading
 
 - **Stable modal frame across sections**: A global Settings dialog must keep the same outer size across every section. Never measure the active section and resize the dialog (the frame will jump when users switch tabs); group sparse content with dividers and section headings inside the fixed frame, and scroll only the content region. Never render a visible global title bar or lead strip inside the modal; keep the dialog title screen-reader-only, reserve top space for the floating close control, and render section-specific actions only when present. About uses one centered identity/resource composition rather than stretching sparse content across the frame or pinning legal links to the bottom.

@@ -1,3 +1,4 @@
+import { invalidateForMutation } from '@/lib/query-cache';
 import { KeyRequestError, keyRequest, type IssuedProjectKey, type ProjectKey } from './api';
 
 // A pending request identity is kept in memory for the current page so an
@@ -101,21 +102,33 @@ export async function reconcileKeyMutation(token: string, collection: string, pe
   if (response.data?.action !== pending.action || !projectKey(response.data.key)) {
     throw new Error('The key request status could not be verified. Check its status again before continuing.');
   }
+  // A lost POST reply skipped keyRequest's normal mutation invalidation.
+  invalidateForMutation(token, collection, 'POST');
   return {kind:'recovered', key:response.data.key};
 }
 
 export async function submitKeyMutation(token: string, collection: string, pending: PendingKeyMutation, signal?: AbortSignal): Promise<KeyMutationOutcome> {
   const path = pending.action === 'rotate'
     ? `${collection}/${encodeURIComponent(pending.keyId!)}/rotate` : collection;
-  const result = await keyRequest<Partial<IssuedProjectKey> & {secret_available?: boolean}>(token, path, 'POST',
-    pending.action === 'create' ? pending.body : undefined, signal, {'idempotency-key': pending.requestId});
+  let result: Partial<IssuedProjectKey> & {secret_available?: boolean};
+  try {
+    result = await keyRequest(token, path, 'POST', pending.action === 'create' ? pending.body : undefined,
+      signal, {'idempotency-key': pending.requestId});
+  } catch (cause) {
+    if (signal?.aborted || confirmedKeyValidationFailure(cause)) throw cause;
+    // An ambiguous mutation gets a read, never a second automatic POST.
+    // Preserve the original error when the read cannot establish the outcome.
+    const saved = await reconcileKeyMutation(token, collection, pending, signal).catch(() => null);
+    if (saved?.kind === 'recovered') return saved;
+    throw cause;
+  }
   if (result.secret_available === false) {
     // Re-read the authoritative outcome instead of inferring it from a partial
     // mutation response. This also rechecks current membership.
     return reconcileKeyMutation(token, collection, pending, signal);
   }
   if (typeof result.id !== 'string' || typeof result.token !== 'string' || !result.token) {
-    throw new Error('The request may have completed, but its key secret was not received. Check the saved result before continuing.');
+    return reconcileKeyMutation(token, collection, pending, signal);
   }
   return {kind:'issued',issued:result as IssuedProjectKey};
 }

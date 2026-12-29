@@ -18,6 +18,8 @@ import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import PageHeader from '@/components/PageHeader';
 import { formatUserFacingError } from '@/lib/user-facing-error';
 import { formatUnitAtoms, money } from '@/lib/money';
+import { useDashboardContext } from '@/shell/dashboard-context';
+import { confirmedKeyValidationFailure, forgetKeyMutationHint, keyMutationHintKey, readKeyMutationHint, rememberKeyMutationHint, submitKeyMutation, type PendingKeyMutation } from '../mutation-recovery';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { cachedKeyGet, formatMaskedKey, keyRequest, keyStatus, keyLastUsed, peekCachedKeyGet, workspaceKeyDetailPath, workspaceKeyPath, workspacePath, type ProjectKey, type WorkspaceKeyLookup } from '../api';
 import GatewayActivity from '@/features/executions/components/GatewayActivity';
@@ -57,6 +59,11 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
   const root = workspacePath(location.pathname);
   const collectionPath = initialScope ? workspaceKeyPath(initialScope.projectId) : '';
   const adminCollectionPath = collectionPath;
+  const dashboard = useDashboardContext();
+  const hintKey = keyMutationHintKey(dashboard?.session?.operator?.id ?? 'installation', `${initialScope?.organizationId ?? ''}:${initialScope?.projectId ?? ''}`);
+  const rotation = useRef<PendingKeyMutation | null>(null);
+  const rotationController = useRef<AbortController | null>(null);
+  const [replacementSlug, setReplacementSlug] = useState('');
   const detailPath = initialScope ? workspaceKeyDetailPath(initialScope.projectId, keyId) : null;
   const scopeIdentity = JSON.stringify([token, detailPath]);
   const initial = detailPath ? peekCachedKeyGet<WorkspaceKeyLookup>(token, detailPath) ?? initialData : undefined;
@@ -99,7 +106,8 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
     setEditing(false);
     setConnectOpen(false);
     setRevealedSecret('');setSecretVisible(false);setCopiedSecret(false);
-    return () => { revokeController.current?.abort(); };
+    setRotatedSecret('');setReplacementSlug('');rotation.current = null;
+    return () => { revokeController.current?.abort(); rotationController.current?.abort(); };
   }, [token, collectionPath, keyId]);
 
   useEffect(() => {
@@ -177,6 +185,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
       setRecord(current => current?.id === key.id ? { ...current, revoked: true } : current);
       setRevealedSecret('');
       setSecretVisible(false);
+      dashboard?.forgetChatKey?.(key.id);
       setConfirmRevoke(false);
       setNotice('Key revoked. Requests using it will be rejected.');
     } catch (cause) {
@@ -187,22 +196,48 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
   }
 
   async function rotate() {
-    if (!canWrite || !adminCollectionPath || !key || rotating) return;
+    if (!canWrite || !adminCollectionPath || !key || key.revoked || key.expired || rotating) return;
+    const previous = rotation.current ?? readKeyMutationHint(hintKey);
+    const request: PendingKeyMutation = {
+      version: 1,
+      requestId: previous?.action === 'rotate' && previous.keyId === key.id ? previous.requestId : crypto.randomUUID(),
+      action: 'rotate', keyId: key.id, label: key.name,
+    };
+    const controller = new AbortController();
+    rotationController.current = controller;
+    rotation.current = request;
+    rememberKeyMutationHint(hintKey, request);
     setRotating(true);
     setRotateError('');
+    setRevealedSecret('');
+    setSecretVisible(false);
     try {
-      const result = await keyRequest<{token?: string; secret_available?: boolean}>(token, `${adminCollectionPath}/${encodeURIComponent(key.id)}/rotate`, 'POST');
-      if (!result.token) throw new Error('The replacement secret was not returned. Reload the key before retrying.');
-      setRotatedSecret(result.token);
-      setRevealedSecret('');
-      setSecretVisible(false);
+      const result = await submitKeyMutation(token, adminCollectionPath, request, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.kind === 'unconfirmed') {
+        setRotateError(uiT("No completed result was found yet. The request may still be processing."));
+        return;
+      }
+      forgetKeyMutationHint(hintKey, request.requestId);
+      rotation.current = null;
+      dashboard?.forgetChatKey?.(key.id);
+      setRecord(current => current?.id === key.id ? { ...current, revoked: true } : current);
+      setReplacementSlug((result.kind === 'issued' ? result.issued.key : result.key)?.slug ?? '');
+      if (result.kind === 'issued') setRotatedSecret(result.issued.token);
       setConfirmRotate(false);
       setNotice('Key rotated. The previous secret no longer works.');
       setRevision(value => value + 1);
     } catch (cause) {
-      setRotateError(formatUserFacingError(cause, 'Could not rotate this key.'));
+      if (controller.signal.aborted) return;
+      if (confirmedKeyValidationFailure(cause)) {
+        rotation.current = null;
+        forgetKeyMutationHint(hintKey, request.requestId);
+        setRotateError(formatUserFacingError(cause, 'Could not rotate this key.'));
+      } else {
+        setRotateError(uiT("Rotation is unconfirmed. Retrying will check the same request.", "轮换结果尚未确认。重试将沿用同一请求。"));
+      }
     } finally {
-      setRotating(false);
+      if (!controller.signal.aborted) setRotating(false);
     }
   }
 
@@ -268,7 +303,9 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
     {(loading || (Boolean(collectionPath) && loadedScope !== scopeIdentity && !loadFailed)) && !key && <section className="key-detail-card border-0 bg-transparent p-0 shadow-none"><FormSectionSkeleton fields={3} label={uiT("Loading key…")} /></section>}
     {!loading && !loadFailed && loadedScope === scopeIdentity && !key && <section className="key-detail-card key-not-found border-0 bg-muted/40 p-6 shadow-none"><KeyRound size={20} /><strong>{uiT("This key could not be found or accessed in this workspace.")}</strong><Link to={`${root}/keys`}>{uiT("Return to keys")}</Link></section>}
     {key && <>
-      {(key.revoked || key.expired) && <Alert className="mb-4"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{key.revoked ? uiT("This API key was revoked and cannot send new requests.", "此 API 密钥已撤销，无法发送新请求。") : uiT("This API key has expired and cannot send new requests.", "此 API 密钥已过期，无法发送新请求。")}</span>{canWrite && initialScope && <Button asChild variant="outline" size="sm"><Link to={`${root}/keys`} state={{createKey: true}}>{uiT("Create replacement key", "创建替代密钥")}</Link></Button>}</AlertDescription></Alert>}
+      {(key.revoked || key.expired) && <Alert className="mb-4"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{key.revoked ? uiT("This API key was revoked and cannot send new requests.", "此 API 密钥已撤销，无法发送新请求。") : uiT("This API key has expired and cannot send new requests.", "此 API 密钥已过期，无法发送新请求。")}</span>{canWrite && initialScope && <Button asChild variant="outline" size="sm">{replacementSlug
+        ? <Link to={`${root}/keys/${encodeURIComponent(replacementSlug)}`}>{uiT("Open replacement key", "查看新密钥")}</Link>
+        : <Link to={`${root}/keys`} state={{createKey: true}}>{uiT("Create replacement key", "创建替代密钥")}</Link>}</Button>}</AlertDescription></Alert>}
       <section className="key-detail-card border-b border-border/70 bg-transparent px-0 py-5 shadow-none" aria-label={uiT("API key details")}>
         <h2 className="sr-only">{key.name}</h2>
         <dl className="key-detail-facts">

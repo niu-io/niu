@@ -138,7 +138,8 @@ it('rotates the key from the detail page and shows the replacement secret once',
   await user.click(screen.getByRole('button',{name:'Confirm rotate'}));
   const secret=await screen.findByLabelText('API key secret') as HTMLInputElement;
   expect(secret.value).toBe('new-secret-value');
-  expect(fetcher.mock.calls.some(([input,init])=>String(input).endsWith('/rotate')&&init?.method==='POST')).toBe(true);
+  const rotate = fetcher.mock.calls.find(([input,init]) => String(input).endsWith('/rotate') && init?.method === 'POST');
+  expect(new Headers(rotate?.[1]?.headers).get('idempotency-key')).toMatch(/^[0-9a-f-]{36}$/);
 });
 
 it('consolidates key policies into one editor and one history surface', async () => {
