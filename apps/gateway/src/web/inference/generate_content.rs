@@ -1158,18 +1158,9 @@ pub(super) async fn execute_generate_content_attempt(
         let value = provider_json(response)
             .await
             .map_err(|_| ApiError::upstream_invalid_response())?;
-        let (response, modality_details) = normalize(value, public_model, &validator)?;
-        if !modality_details.is_empty()
-            && state
-                .store
-                .save_request_modality_token_details(dispatch.attempt, &modality_details)
-                .await
-                .is_err()
-        {
-            tracing::warn!(
-                attempt_id = %dispatch.attempt,
-                "modality token details could not be saved before settlement"
-            );
+        let (mut response, modality_details) = normalize(value, public_model, &validator)?;
+        if !modality_details.is_empty() {
+            response.response.extensions_mut().insert(modality_details);
         }
         if let Some((prompt, completion)) = response.usage {
             usage_attempt.report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));

@@ -7,6 +7,7 @@ mod billing;
 mod branding;
 mod catalog_metadata;
 mod codex;
+mod completion_journal;
 mod config;
 mod currency;
 mod customer_response;
@@ -127,7 +128,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     payments::validate_mock_environment()?;
     let payment_polling_enabled = payments::background_polling_enabled()?;
-    let state = AppState::load_from_env().await?;
+    let journal = completion_journal::Journal::from_env()?;
+    let mut state = AppState::load_from_env().await?;
+    state.gateway_writes.journal = journal.clone();
     admin::filters::reload_runtime(&state)
         .await
         .map_err(|_| "Cannot load active filter policy")?;
@@ -147,6 +150,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway_writes = state.gateway_writes.clone();
     let diagnostic_writes = state.diagnostic_writes.clone();
     let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
+    let receipt_recovery = journal.map(|j| j.spawn(state.store.clone(), bg_shutdown_rx.clone()));
     let recovery =
         background_recovery::spawn(state.store.clone(), content_store, bg_shutdown_rx.clone());
     let payment_recovery = state
@@ -239,6 +243,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = bg_shutdown_tx.send(true);
     let mut bg_tasks: Vec<_> = recovery.into_iter().collect();
+    bg_tasks.extend(receipt_recovery);
     if let Some(resource_events) = resource_events {
         bg_tasks.push(resource_events);
     }

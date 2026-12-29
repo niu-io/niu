@@ -16,6 +16,7 @@ evidence. Container and frontend acceptance are outside this record.
 | Facility | Implemented limit | Meaning and boundary |
 | --- | --- | --- |
 | Main database pool | `NIU_DATABASE_MAX_CONNECTIONS`, integer 1–256; default 32 (historical S12-2 runs on 2026-10-12 used the earlier default of 10) | Per Gateway process, shared by admission, reads, financial work and several workers. Not a database-wide connection ceiling. |
+| Optional completion journal | One private directory per gateway, 4,096 files plus a key check, 64 KiB per receipt | [Setup and loss boundaries](completion-replay.md#optional-local-journal-for-terminal-receipts). Requires persistent storage and an independent key. |
 | Completion fallback | Up to eight concurrent writes per failed batch. Individual writes allow up to four further contention retries on the original observation. | [Recovery and time limits](completion-replay.md#temporary-contention-during-completion) apply to both completion writers. |
 | Content maintenance | Separate pool, maximum 1 connection per Gateway | Identified as `niu-content-retention`; additional to the main pool. Multiple Gateway processes each have this allocation. |
 | Ordinary pool acquisition | 5-second acquisition timeout and 15-second `idle_in_transaction_session_timeout` (`crates/storage/src/lib.rs`) | Individual callers can impose a shorter timeout. This is not a SQL execution deadline. |
