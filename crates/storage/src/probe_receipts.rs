@@ -97,15 +97,13 @@ impl Store {
                 'reserved_bound_nanos',e.reserved_bound_nanos::text,
                 'actual_cost_nanos',e.actual_cost_nanos::text,'settlement_status',e.settlement_status,
                 'client_request_id',e.rate_snapshot->>'client_request_id',
-                'receipt_sha256',CASE WHEN $3 THEN e.usage_snapshot#>>'{reconciliation,receipt,receipt_sha256}' END,
+                'receipt_sha256',r.receipt_sha256,
                 'created_at',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                 'settled_at',to_char(e.settled_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))
              FROM platform_probe_expenses e JOIN vendor_onboarding_jobs j ON j.id=e.job_id
-             JOIN vendor_onboarding_job_probes p ON p.job_id=j.id AND p.model_alias=e.model_alias
+             LEFT JOIN platform_probe_reconciliations r ON r.expense_id=e.id
              WHERE e.vendor_id=$1 AND e.payer='platform'
-               AND CASE WHEN $3 THEN e.settled_at IS NOT NULL
-                          AND e.usage_snapshot IS DISTINCT FROM p.usage_json
-                          AND e.usage_snapshot#>>'{reconciliation,receipt,client_request_id}'=e.id::text
+               AND CASE WHEN $3 THEN r.expense_id IS NOT NULL
                         ELSE e.settlement_status='reconciliation_required' END
                AND ($2::uuid IS NULL OR (e.created_at,e.id) <
                  (SELECT created_at,id FROM platform_probe_expenses WHERE vendor_id=$1 AND id=$2 AND payer='platform'))
@@ -136,14 +134,11 @@ impl Store {
             return Err(StoreError::Conflict);
         }
         let mut tx = self.begin_bounded_recording().await?;
-        // Normal finalization saves the same raw observation on both rows.
-        // Never interpret a field supplied by the upstream as a local receipt.
+        // A provider response can never act as a platform attestation. Only
+        // the immutable correction ledger may authorize an identical replay.
         let row = sqlx::query(
             "SELECT e.job_id,e.provider_id,e.vendor_revision,e.model_alias,e.upstream_model,e.currency,
                     e.reserved_bound_nanos,e.rate_snapshot,e.settlement_status,
-                    CASE WHEN e.settled_at IS NOT NULL AND e.usage_snapshot IS DISTINCT FROM p.usage_json
-                         AND e.actual_cost_nanos=p.actual_cost_nanos
-                    THEN e.usage_snapshot#>'{reconciliation,receipt}' END AS previous,
                     j.probe_spent_nanos,
                     (j.status IN ('succeeded','failed','cancelled') AND j.probe_payer=e.payer
                       AND j.probe_budget_currency=e.currency AND e.actual_cost_nanos IS NULL
@@ -182,7 +177,15 @@ impl Store {
             "settlement_status":status,"actual_cost_nanos":actual.to_string(),
             "currency":receipt.currency,"receipt_sha256":receipt.receipt_sha256,"replayed":replayed}})
         };
-        if let Some(previous) = row.try_get::<Option<Value>, _>("previous")? {
+        // Read after taking the expense lock. A concurrent writer can have
+        // committed a receipt while the initial SELECT FOR UPDATE waited.
+        let previous: Option<Value> = sqlx::query_scalar(
+            "SELECT receipt FROM platform_probe_reconciliations WHERE expense_id=$1",
+        )
+        .bind(expense)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(previous) = previous {
             if previous != proof || row.try_get::<String, _>("settlement_status")? != status {
                 return Err(StoreError::Conflict);
             }
@@ -222,41 +225,31 @@ impl Store {
             }
         }
 
-        // Serialize use of the same statement or upstream id across connections
-        // and gateways. Lock in a fixed order, then re-read under READ COMMITTED.
-        let mut digests = [&receipt.provider_request_id_sha256, &receipt.receipt_sha256];
-        digests.sort_unstable();
-        for digest in digests {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 941))")
-                .bind(digest)
-                .execute(&mut *tx)
-                .await?;
-        }
-        let reused: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM platform_probe_expenses e
-             JOIN vendor_onboarding_job_probes p ON p.job_id=e.job_id AND p.model_alias=e.model_alias
-             WHERE e.settled_at IS NOT NULL AND e.usage_snapshot IS DISTINCT FROM p.usage_json
-               AND (e.usage_snapshot#>>'{reconciliation,receipt,provider_request_id_sha256}' IN ($1,$2)
-                OR e.usage_snapshot#>>'{reconciliation,receipt,receipt_sha256}' IN ($1,$2)))",
-        )
-        .bind(&receipt.provider_request_id_sha256)
-        .bind(&receipt.receipt_sha256)
-        .fetch_one(&mut *tx)
-        .await?;
-        if reused {
+        let (kind, operator) = actor.kind_and_id();
+        let saved = sqlx::query(
+            "INSERT INTO platform_probe_reconciliations
+                (expense_id,actor_kind,actor_operator_id,receipt,provider_request_id_sha256,receipt_sha256)
+             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING"
+        ).bind(expense).bind(kind).bind(operator).bind(proof)
+            .bind(&receipt.provider_request_id_sha256).bind(&receipt.receipt_sha256)
+            .execute(&mut *tx).await?;
+        if saved.rows_affected() != 1 {
             return Err(StoreError::Conflict);
         }
-
-        let (kind, operator) = actor.kind_and_id();
-        let audit = json!({"receipt":proof,"actor_kind":kind,"actor_operator_id":operator});
         sqlx::query(
             "UPDATE platform_probe_expenses SET settlement_status=$2,actual_cost_nanos=$3,
              prompt_tokens=$4,cached_input_tokens=$5,completion_tokens=$6,reasoning_tokens=$7,
-             usage_snapshot=jsonb_build_object('original',usage_snapshot,'reconciliation',$8::jsonb),
-             settled_at=clock_timestamp() WHERE id=$1"
-        ).bind(expense).bind(status).bind(actual).bind(usage.map(|u|u.prompt_tokens))
-            .bind(usage.map(|u|u.cached_input_tokens)).bind(usage.map(|u|u.completion_tokens))
-            .bind(usage.map(|u|u.reasoning_tokens)).bind(audit).execute(&mut *tx).await?;
+             settled_at=clock_timestamp() WHERE id=$1",
+        )
+        .bind(expense)
+        .bind(status)
+        .bind(actual)
+        .bind(usage.map(|u| u.prompt_tokens))
+        .bind(usage.map(|u| u.cached_input_tokens))
+        .bind(usage.map(|u| u.completion_tokens))
+        .bind(usage.map(|u| u.reasoning_tokens))
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "UPDATE vendor_onboarding_job_probes SET probe_state=$3,actual_cost_nanos=$4,
                cost_nanos=$4,updated_at=clock_timestamp() WHERE job_id=$1 AND model_alias=$2",
