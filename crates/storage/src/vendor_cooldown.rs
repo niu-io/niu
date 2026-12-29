@@ -53,6 +53,8 @@ pub struct VendorModelHealth {
 pub struct VerifiedProbeRecoveryInput<'a> {
     pub vendor_id: Uuid,
     pub expected_vendor_revision: i64,
+    /// Mapping verified by the dispatch or enabled by its fenced activation.
+    pub expected_model_revision: i64,
     pub model_alias: &'a str,
     pub expected_upstream_model: &'a str,
     pub http_status: Option<i32>,
@@ -65,6 +67,7 @@ pub struct DueModelHealthRecheck {
     pub vendor_id: Uuid,
     pub vendor_revision: i64,
     pub active_vendor_revision: i64,
+    pub model_revision: i64,
     pub adapter: String,
     pub api_base: String,
     pub model_alias: String,
@@ -584,10 +587,13 @@ impl Store {
               AND mar.vendor_id = v.id
               AND mar.vendor_revision = v.revision
               AND mar.model_alias = vm.alias
+              AND mar.model_revision BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
              LEFT JOIN personal_attempt_routes par
                ON par.attempt_id = a.id
               AND par.vendor_id = v.id
               AND par.vendor_revision = v.revision
+              AND a.resource_id = vm.alias
+              AND par.model_revision BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
              WHERE a.id = $1
                AND a.organization_id = $2
                AND a.project_id = $3
@@ -606,13 +612,15 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
 
-        let Some((dispatched_at, _vendor_rev, active_rev, upstream_model, model_rev)) =
+        let Some((dispatched_at, vendor_rev, active_rev, upstream_model, model_rev)) =
             attempt_evidence
         else {
             crate::commit_tx(tx).await?;
             return Ok(false);
         };
 
+        // Failure isolation follows the active secret across metadata edits.
+        // Success proves only the connection configuration used for this call.
         let health_updated = sqlx::query(
             "UPDATE vendor_model_health
              SET status = 'healthy',
@@ -622,7 +630,7 @@ impl Store {
                  unhealthy_until = NULL,
                  retry_after_seconds = NULL,
                  retry_after_until = NULL,
-                 vendor_revision = $4,
+                 vendor_revision = $9,
                  model_revision = $5,
                  upstream_model = $6,
                  recovered_at = clock_timestamp(),
@@ -649,6 +657,7 @@ impl Store {
         .bind(&upstream_model)
         .bind(attempt_id)
         .bind(&dispatched_at)
+        .bind(vendor_rev)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -736,6 +745,7 @@ impl Store {
                AND v.enabled
                AND vm.enabled
                AND vm.upstream_model = $4
+               AND $6 BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
                AND niu_vendor_serves_model(v.id, vm.alias)
              FOR SHARE OF v, vm",
         )
@@ -744,6 +754,7 @@ impl Store {
         .bind(input.expected_vendor_revision)
         .bind(input.expected_upstream_model)
         .bind(input.job_id)
+        .bind(input.expected_model_revision)
         .fetch_optional(&mut *tx)
         .await?;
 
@@ -753,6 +764,8 @@ impl Store {
             return Ok(false);
         };
 
+        // A successful probe is positive evidence for the checked connection
+        // revision. Only the independent cooldown guard uses the secret revision.
         let health_rows = sqlx::query(
             "INSERT INTO vendor_model_health(
                 vendor_id, model_alias, status, http_status, consecutive_failures,
@@ -798,7 +811,7 @@ impl Store {
         .bind(input.vendor_id)
         .bind(input.model_alias)
         .bind(input.http_status)
-        .bind(active_rev)
+        .bind(vendor_rev)
         .bind(model_rev)
         .bind(&upstream_model)
         .bind(input.source)
@@ -1088,6 +1101,7 @@ impl Store {
                     v.adapter,
                     v.api_base,
                     c.model_alias,
+                    vm.revision AS model_revision,
                     vm.upstream_model,
                     c.status,
                     c.auto_recheck_attempts,

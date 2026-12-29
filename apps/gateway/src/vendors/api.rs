@@ -4015,7 +4015,7 @@ pub async fn set_rate_recovery(
 ///                         "properties": {
 ///                           "alias": {"type": "string"},
 ///                           "upstream_model": {"type": "string"},
-///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "capability_unconfirmed", "uncertain", "skipped_unpriced", "skipped_unbounded", "skipped_budget_exhausted", "skipped_retry_after_active", "error"]},
+///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "capability_unconfirmed", "uncertain", "skipped_unpriced", "skipped_unbounded", "skipped_budget_exhausted", "skipped_changed", "skipped_retry_after_active", "error"]},
 ///                           "http_status": {"type": ["integer", "null"]},
 ///                           "duration_ms": {"type": "integer", "minimum": 0},
 ///                           "reserved_bound_nanos": {"type": ["integer", "null"]},
@@ -4403,32 +4403,41 @@ pub async fn probe_model_health(
 
         let decision = state
             .store
-            .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-                job_id: job.id,
-                lease_owner: &lease_owner,
-                claim_generation: job.claim_generation,
-                vendor_id: id,
-                provider_id: job.provider_id.or(pricing.provider_id),
-                vendor_revision: vendor.revision,
-                model_alias: &model.alias,
-                upstream_model: &model.upstream_model,
-                currency: &rates.currency,
-                reserved_bound_nanos,
-                rate_snapshot: &rates.probe_snapshot(&cap),
-            })
+            .reserve_model_probe_dispatch(
+                niu_storage::ReserveJobProbeInput {
+                    job_id: job.id,
+                    lease_owner: &lease_owner,
+                    claim_generation: job.claim_generation,
+                    vendor_id: id,
+                    provider_id: job.provider_id.or(pricing.provider_id),
+                    vendor_revision: vendor.revision,
+                    model_alias: &model.alias,
+                    upstream_model: &model.upstream_model,
+                    currency: &rates.currency,
+                    reserved_bound_nanos,
+                    rate_snapshot: &rates.probe_snapshot(&cap),
+                },
+                &model.alias,
+                model.revision,
+            )
             .await
             .map_err(ApiError::from_store)?;
 
         if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
             skipped += 1;
+            let changed = decision == niu_storage::ProbeDispatchDecision::TargetChanged;
             results.push(json!({
                 "alias": model.alias,
                 "upstream_model": model.upstream_model,
-                "status": "skipped_budget_exhausted",
+                "status": if changed {
+                    "skipped_changed"
+                } else {
+                    "skipped_budget_exhausted"
+                },
                 "http_status": Value::Null,
                 "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                "reserved_bound_nanos": reserved_bound_nanos,
-                "actual_cost_nanos": Value::Null,
+                "reserved_bound_nanos": if changed { 0 } else { reserved_bound_nanos },
+                "actual_cost_nanos": changed.then_some(0),
                 "retry_after_seconds": Value::Null,
             }));
             continue;
@@ -4481,6 +4490,7 @@ pub async fn probe_model_health(
                     .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                         vendor_id: id,
                         expected_vendor_revision: vendor.revision,
+                        expected_model_revision: model.revision,
                         model_alias: &model.alias,
                         expected_upstream_model: &model.upstream_model,
                         http_status: outcome.http_status,
@@ -4760,7 +4770,7 @@ async fn run_budgeted_protocol_probe(
     vendor_revision: i64,
     provider_id: Option<Uuid>,
     slot_alias: &str,
-    upstream_model: &str,
+    target: &niu_storage::VendorModelView,
     pricing: &niu_storage::VerifiedProtocolProbePricing,
     rate_snapshot: &Value,
     reserved_bound_nanos: i64,
@@ -4771,21 +4781,26 @@ async fn run_budgeted_protocol_probe(
     is_messages: bool,
     is_stream: bool,
 ) -> Result<RecordedProtocolProbe, ApiError> {
+    let upstream_model = target.upstream_model.as_str();
     let decision = state
         .store
-        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-            job_id,
-            lease_owner,
-            claim_generation,
-            vendor_id,
-            vendor_revision,
-            provider_id,
-            model_alias: slot_alias,
-            upstream_model,
-            currency: &pricing.currency,
-            reserved_bound_nanos,
-            rate_snapshot,
-        })
+        .reserve_model_probe_dispatch(
+            niu_storage::ReserveJobProbeInput {
+                job_id,
+                lease_owner,
+                claim_generation,
+                vendor_id,
+                vendor_revision,
+                provider_id,
+                model_alias: slot_alias,
+                upstream_model,
+                currency: &pricing.currency,
+                reserved_bound_nanos,
+                rate_snapshot,
+            },
+            &target.alias,
+            target.revision,
+        )
         .await
         .map_err(ApiError::from_store)?;
     if !matches!(decision, niu_storage::ProbeDispatchDecision::DispatchNow) {
@@ -4798,7 +4813,12 @@ async fn run_budgeted_protocol_probe(
             reserved_bound_nanos: 0,
             actual_cost_nanos: Some(0),
             detail: Some(
-                "Probe budget cap exhausted before dispatching this protocol check".to_owned(),
+                if decision == niu_storage::ProbeDispatchDecision::TargetChanged {
+                    "The model or connection changed. Review the settings before checking again."
+                        .to_owned()
+                } else {
+                    "Probe budget cap exhausted before dispatching this protocol check".to_owned()
+                },
             ),
         });
     }
@@ -5135,7 +5155,7 @@ async fn run_budgeted_protocol_probe(
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
 ///       "404": {"description": "Provider connection or model alias does not exist."},
-///       "409": {"description": "Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key."}
+///       "409": {"description": "Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key. A protocol_apply_conflict means checks ran but the new capabilities were not saved. Review recorded expenses before another paid check."}
 ///     },
 ///     "x-niu-implementation": "implemented"
 ///   },
@@ -5456,7 +5476,7 @@ pub async fn qualify_model_protocols(
             vendor.revision,
             pricing.provider_id,
             &buf_slot,
-            &target.upstream_model,
+            &target,
             &pricing,
             &rate_snapshot,
             per_call_bound,
@@ -5496,7 +5516,7 @@ pub async fn qualify_model_protocols(
                 vendor.revision,
                 pricing.provider_id,
                 &stream_slot,
-                &target.upstream_model,
+                &target,
                 &pricing,
                 &rate_snapshot,
                 per_call_bound,
@@ -5605,7 +5625,7 @@ pub async fn qualify_model_protocols(
             vendor.revision,
             pricing.provider_id,
             &resp_slot,
-            &target.upstream_model,
+            &target,
             &pricing,
             &rate_snapshot,
             per_call_bound,
@@ -5665,6 +5685,7 @@ pub async fn qualify_model_protocols(
                     .store
                     .update_vendor_model_native_protocols(
                         id,
+                        vendor.revision,
                         &target.alias,
                         updated_caps,
                         input.expected_revision.or(Some(target.revision)),
@@ -5675,6 +5696,9 @@ pub async fn qualify_model_protocols(
                         applied = true;
                         final_revision = saved.revision;
                         final_caps = saved.capabilities;
+                    }
+                    Err(niu_storage::StoreError::Conflict) => {
+                        apply_err = Some(ApiError::protocol_apply_conflict());
                     }
                     Err(err) => {
                         apply_err = Some(ApiError::from_store(err));

@@ -109,6 +109,7 @@ export type Row = {
   callableId?: string;
   referenceOnly?: ProviderCatalogModel;
   model: Candidate;
+  reviewedModelRevision?: number;
   alsoDiscovered?: Row[];
   sharedOwner?: { label: string; upstream: string; published: boolean };
   offer?: ProviderOffer;
@@ -1354,6 +1355,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const mappings = new Map(inventory?.entries.map(({ c, m }) => [`${c.id}/${m.alias}`, m]));
         for (const row of next) {
           const { model } = row;
+          // Pooled credentials share the owner's saved mapping. Keep this
+          // revision with the row, even if inventory refreshes during review.
+          const saved = mappings.get(`${owner.get(model.model_alias)}/${model.model_alias}`);
+          if (saved && saved.upstream_model === model.upstream_model) row.reviewedModelRevision = saved.revision;
           const mappedModel = mappings.get(`${model.vendor_id}/${model.model_alias}`);
           const alias = mappedModel ? sellingAlias(mappedModel, row.callableId) : model.model_alias;
           const record = retail?.get(alias);
@@ -2624,6 +2629,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               vendorId={health.model.vendor_id}
               apiBase={keys.find((c) => c.id === health.model.vendor_id)?.api_base}
               expectedRevision={health.model.vendor_revision}
+              expectedModelRevision={health.reviewedModelRevision}
               modelAlias={health.model.model_alias}
               quoteCurrency={health.offer?.currency ?? health.model.pricing_details?.currency}
               onChanged={() => {

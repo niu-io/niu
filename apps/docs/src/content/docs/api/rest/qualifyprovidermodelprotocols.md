@@ -1156,7 +1156,7 @@ Provider connection or model alias does not exist.
 
 ### HTTP 409
 
-Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key.
+Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key. A protocol_apply_conflict means checks ran but the new capabilities were not saved. Review recorded expenses before another paid check.
 
 ## Behavior and supported scope
 

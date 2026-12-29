@@ -801,7 +801,7 @@ async fn internal_access_scope_is_explicit_and_keeps_historical_personal_rows(po
 async fn paid_model_checks_reject_stale_approvals_but_replay_the_original_job(pool: PgPool) {
     use niu_storage::{
         BeginHealthProbeJobInput, BeginProtocolQualificationJobInput, OperatorAuditActor,
-        ProtocolQualificationJobStart,
+        ProbeDispatchDecision, ProtocolQualificationJobStart, ReserveJobProbeInput,
     };
 
     MIGRATOR.run(&pool).await.unwrap();
@@ -852,6 +852,38 @@ async fn paid_model_checks_reject_stale_approvals_but_replay_the_original_job(po
             .await,
         Err(StoreError::Conflict)
     ));
+    // A later slot in the same protocol job cannot spend against an edited model.
+    let skipped = store
+        .reserve_model_probe_dispatch(
+            ReserveJobProbeInput {
+                job_id: first.id,
+                lease_owner: "qualification",
+                claim_generation: first.claim_generation,
+                vendor_id: vendor.id,
+                provider_id: None,
+                vendor_revision: vendor.revision,
+                model_alias: "assistant#protocol:responses",
+                upstream_model: &saved.upstream_model,
+                currency: "USD",
+                reserved_bound_nanos: 50,
+                rate_snapshot: &json!({}),
+            },
+            &saved.alias,
+            saved.revision,
+        )
+        .await
+        .unwrap();
+    assert_eq!(skipped, ProbeDispatchDecision::TargetChanged);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM platform_probe_expenses WHERE job_id=$1"
+        )
+        .bind(first.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
     let health = BeginHealthProbeJobInput {
         vendor_id: vendor.id,
         provider_id: None,
@@ -878,4 +910,170 @@ async fn paid_model_checks_reject_stale_approvals_but_replay_the_original_job(po
             .await
             .unwrap();
     assert_eq!(jobs, 1);
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL with permission to create test databases"]
+async fn verified_access_tracks_connection_edits_and_rejects_late_model_evidence(pool: PgPool) {
+    use niu_storage::{
+        BeginHealthProbeJobInput, FinalizeJobProbeInput, HealthProbeJobStart, OperatorAuditActor,
+        ProbeDispatchDecision, ReserveJobProbeInput, VerifiedProbeRecoveryInput,
+    };
+
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    let vendor = store
+        .create_vendor(vendor_input(Uuid::new_v4(), "Access", vec![0x11; 48]))
+        .await
+        .unwrap();
+    let model = store
+        .upsert_vendor_model(vendor.id, model_input("chat", "example/chat"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO vendor_credential_metadata(vendor_id,short_label,security_domain_key,adapter,api_base_normalized,active_vendor_revision)
+         VALUES($1,'K-01','platform',$2,$3,$4) ON CONFLICT (vendor_id) DO NOTHING",
+    )
+    .bind(vendor.id)
+    .bind(&vendor.adapter)
+    .bind(&vendor.api_base)
+    .bind(vendor.revision)
+    .execute(&pool).await.unwrap();
+    let edited = store
+        .update_vendor(
+            vendor.id,
+            VendorUpdate {
+                name: "Revised".into(),
+                api_base: vendor.api_base.clone(),
+                enabled: true,
+                credential_ciphertext: None,
+                expected_revision: vendor.revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert_ne!(edited.revision, vendor.revision);
+    let active: i64 = sqlx::query_scalar(
+        "SELECT active_vendor_revision FROM vendor_credential_metadata WHERE vendor_id=$1",
+    )
+    .bind(vendor.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active, vendor.revision);
+    assert!(matches!(
+        store
+            .update_vendor_model_native_protocols(
+                vendor.id,
+                vendor.revision,
+                &model.alias,
+                json!({"chat":true,"streaming":true,"supports_responses":true}),
+                Some(model.revision)
+            )
+            .await,
+        Err(StoreError::Conflict)
+    ));
+
+    for change_during_probe in [false, true] {
+        let HealthProbeJobStart::Created(job) = store
+            .begin_health_probe_job(BeginHealthProbeJobInput {
+                vendor_id: vendor.id,
+                provider_id: None,
+                job_kind: "health_probe",
+                expected_vendor_revision: Some(edited.revision),
+                expected_model: Some((&model, model.revision)),
+                probe_budget_authorized: true,
+                probe_budget_cap_nanos: 200,
+                probe_budget_currency: "USD",
+                probe_payer: "platform",
+                lease_owner: "health",
+                idempotency_key: Uuid::new_v4(),
+                request_fingerprint: "access",
+                actor: OperatorAuditActor::Installation,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("new access job expected")
+        };
+        let decision = store
+            .reserve_model_probe_dispatch(
+                ReserveJobProbeInput {
+                    job_id: job.id,
+                    lease_owner: "health",
+                    claim_generation: job.claim_generation,
+                    vendor_id: vendor.id,
+                    provider_id: None,
+                    vendor_revision: edited.revision,
+                    model_alias: &model.alias,
+                    upstream_model: &model.upstream_model,
+                    currency: "USD",
+                    reserved_bound_nanos: 100,
+                    rate_snapshot: &json!({}),
+                },
+                &model.alias,
+                model.revision,
+            )
+            .await
+            .unwrap();
+        assert_eq!(decision, ProbeDispatchDecision::DispatchNow);
+        if change_during_probe {
+            let mut changed = model_input(&model.alias, &model.upstream_model);
+            changed.expected_revision = Some(model.revision);
+            changed.capabilities["supports_messages"] = json!(true);
+            store.upsert_vendor_model(vendor.id, changed).await.unwrap();
+        }
+        store
+            .finalize_job_probe_result(FinalizeJobProbeInput {
+                job_id: job.id,
+                lease_owner: "health",
+                claim_generation: job.claim_generation,
+                model_alias: &model.alias,
+                new_state: "confirmed_verified",
+                http_status: Some(200),
+                response_model: Some(&model.upstream_model),
+                usage_json: Some(&json!({"prompt_tokens":3,"completion_tokens":2})),
+                actual_cost_nanos: Some(50),
+                prompt_tokens: Some(3),
+                cached_input_tokens: None,
+                completion_tokens: Some(2),
+                reasoning_tokens: None,
+            })
+            .await
+            .unwrap();
+        let recovered = store
+            .record_verified_probe_recovery(VerifiedProbeRecoveryInput {
+                vendor_id: vendor.id,
+                expected_vendor_revision: edited.revision,
+                expected_model_revision: model.revision,
+                model_alias: &model.alias,
+                expected_upstream_model: &model.upstream_model,
+                http_status: Some(200),
+                source: "bounded_probe",
+                job_id: job.id,
+            })
+            .await
+            .unwrap();
+        assert_eq!(recovered, !change_during_probe);
+        let health = store.list_vendor_model_health(vendor.id).await.unwrap();
+        assert_eq!(health.len(), usize::from(!change_during_probe));
+        let catalog = store
+            .verified_managed_models(&[&model.alias], &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.get(&model.alias).copied(),
+            (!change_during_probe).then_some(model.revision)
+        );
+        let (settled, reviewed): (i64, String) = sqlx::query_as(
+            "SELECT actual_cost_nanos, rate_snapshot->>'reviewed_model_revision'
+             FROM platform_probe_expenses WHERE job_id=$1 AND settlement_status='settled'",
+        )
+        .bind(job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(settled, 50);
+        assert_eq!(reviewed, model.revision.to_string());
+    }
 }

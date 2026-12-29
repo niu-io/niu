@@ -64,6 +64,7 @@ function resultMessage(status: string | undefined, t: Translate) {
   switch (status) {
     case 'healthy': return t('Verification succeeded.', '验证通过。');
     case 'skipped_unpriced': return t('No request sent. Confirm the purchase price first.', '未发起调用，请先确认采购价。');
+    case 'skipped_changed': return t('No request sent. Review the updated model or connection.', '模型或连接已更改，请重新核对。未发起调用。');
     case 'skipped_budget_exhausted': return t('No request sent. Estimated cost exceeds the limit.', '未发起调用，预计费用超过本次上限。');
     case 'skipped_unbounded': return t('No request sent. Check the price currency and billing items.', '未发起调用，请核对采购币种和计费项，当前无法确定费用上限。');
     case 'skipped_retry_after_active': return t('No request sent. Wait for the provider limit to expire.', '未发起调用，请等上游限流结束。');
@@ -308,6 +309,7 @@ export default function ConnectionModelHealth({
   token,
   vendorId,
   expectedRevision,
+  expectedModelRevision,
   modelAlias,
   savedRoute,
   quoteCurrency,
@@ -317,6 +319,7 @@ export default function ConnectionModelHealth({
   vendorId: string;
   apiBase?: string;
   expectedRevision?: number;
+  expectedModelRevision?: number;
   modelAlias?: string;
   savedRoute?: Pick<ProviderModel, 'revision' | 'upstream_model'>;
   quoteCurrency?: string;
@@ -396,8 +399,11 @@ export default function ConnectionModelHealth({
     (row.auto_recheck_state === 'scheduled' || row.auto_recheck_state === 'in_progress'));
   const automatic = !!recovery?.active && pending.length > 0;
   const needsAccessCheck = !!savedRoute && !entry;
+  const reviewedRevision = savedRoute?.revision ?? expectedModelRevision;
+  const reviewChanged = scoped && summary?.results?.[0]?.status === 'skipped_changed';
   const canVerify = !loading && !error && !probing && !allIsolatedBlockedByRetryAfter && !automatic &&
-    (!scoped || (!!modelAlias && (entry?.active_unhealthy || needsAccessCheck) && expectedRevision != null));
+    (!scoped || (!!modelAlias && (entry?.active_unhealthy || needsAccessCheck) &&
+      expectedRevision != null && reviewedRevision != null && !reviewChanged));
   const refreshCount = useRef(0);
   const wasRecovering = useRef(false);
   const retryDelay = entry?.retry_after_remaining_seconds;
@@ -452,7 +458,7 @@ export default function ConnectionModelHealth({
         }
       }
       const payload: ProbeVendorModelHealthInput = {
-        ...(savedRoute ? { expected_model_revision: savedRoute.revision } : {}),
+        ...(scoped ? { expected_model_revision: reviewedRevision } : {}),
         ...(modelAlias !== undefined ? { aliases: [modelAlias], limit: 1 } : {}),
         probe_budget_authorized: true,
         probe_budget_currency: probeCurrency,
@@ -469,7 +475,7 @@ export default function ConnectionModelHealth({
       setSummary({ ...data, currency: probeCurrency });
       setConfirmingProbe(false);
       await loadHealth();
-      onChanged?.();
+      if (!scoped || data.results?.[0]?.status !== 'skipped_changed') onChanged?.();
     } catch (cause) {
       if (!preflight.current?.signal.aborted) {
         setError(formatUserFacingError(cause, 'Could not verify model health.'));
@@ -568,6 +574,11 @@ export default function ConnectionModelHealth({
         </div>
       </div>
 
+      {scoped && reviewedRevision == null && entry && !loading && (
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
+          {uiT('Refresh the model list and reopen this check to review the current route.', '请刷新模型列表，再打开验证窗口核对当前渠道。')}
+        </p>
+      )}
       {confirmingProbe && !automatic && !allIsolatedBlockedByRetryAfter && (
         <div
           className="mt-3 space-y-2 border-t border-border/60 pt-3 text-xs"

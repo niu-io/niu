@@ -178,6 +178,8 @@ export function messageForGatewayErrorType(
   locale: Locale,
 ): string | null {
   switch (errorType) {
+    case 'protocol_apply_conflict':
+      return localizedCopy(locale, 'Protocols were checked but could not be saved because the model or connection changed. Review recorded expenses and refresh the model before another check.', '模型或连接已更改，协议验证结果未保存。请先核对已记录的费用，刷新模型后再决定是否重新验证。');
     case 'conflict_error':
       return localizedCopy(locale, 'This item was updated or is no longer available. Refresh and try again.', '数据状态已变更或已不存在，请刷新后重试。');
     case 'storage_error':
@@ -298,7 +300,7 @@ export function sanitizeUserFacingErrorText(
     const direct = GATEWAY_ERROR_MESSAGES_ZH[trimmed] ?? UI_MESSAGES_ZH[trimmed];
     if (direct) return direct;
     const byType = messageForGatewayErrorType(options?.errorType, options?.status, locale);
-    if (byType && (options?.errorType === 'conflict_error' || options?.errorType === 'storage_error')) {
+    if (byType && (options?.errorType === 'conflict_error' || options?.errorType === 'protocol_apply_conflict' || options?.errorType === 'storage_error')) {
       return byType;
     }
   }
