@@ -18,6 +18,41 @@ preserves the original completion timestamp. Completion replay does not resubmit
 inference. Priced and unpriced fallback no longer treat an unverified conflict as
 success; accounting recovery remains a separate durable process.
 
+## Temporary contention during completion
+
+Both gateway completion writers keep the original observation while splitting a
+failed group into individual writes. Each finished write acknowledges its own
+caller. One busy attempt can wait for its row lock while another caller receives
+confirmation. The writers keep the existing limit of eight concurrent fallback
+writes per group.
+
+An individual storage write that encounters PostgreSQL lock unavailability
+(`55P03`), a deadlock (`40P01`) or a serialization failure (`40001`) can run
+again with the same attempt, workspace, usage, token details, model and finish
+reasons. The writer waits outside the transaction. It allows four additional
+attempts with delays of 50, 150, 350 and 750 milliseconds plus up to 31
+milliseconds of per-attempt jitter. It schedules a delay only when it fits
+within four seconds of the first individual write. In-flight database operations
+keep their own timeouts. See the [PostgreSQL error codes](https://www.postgresql.org/docs/17/errcodes-appendix.html)
+and [transaction retry guidance](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html).
+
+The original completion ID also has a separate, scoped write. Buffered responses,
+streams and interrupted streams use the same retry policy for that write. This
+keeps the returned ID usable with both generation lookup endpoints when a short
+lock previously prevented the ID from being saved. The ID may still be absent
+if the upstream did not provide a consistent value or the write never succeeded.
+Use the Niu attempt ID to check the ledger in that case. An ID alone does not
+establish usage or authorize a charge.
+
+Replaying a storage write never dispatches inference. A conflicting receipt,
+unknown commit outcome or missing usage alone cannot trigger a retry. Each ledger still checks its own immutable posting. Once the observation
+is durable, ordinary financial recovery can finish missing postings.
+
+A prolonged outage, an exhausted write budget or a stopped process can still
+leave a dispatched attempt without durable completion evidence. Keep its
+status unresolved and reconcile against an independent Provider receipt. Do
+not estimate missing quantities from the prompt or repeat the inference.
+
 ## Current-input verification
 
 On the updated optimized gateway, a new temporary key made one actual personal
