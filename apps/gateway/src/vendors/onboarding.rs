@@ -3451,8 +3451,10 @@ pub(super) async fn read_probe_body(mut response: reqwest::Response) -> Option<V
     Some(bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_single_bounded_probe(
     state: &AppState,
+    expense_id: Uuid,
     adapter: &str,
     api_base: &str,
     api_key: &str,
@@ -3557,7 +3559,11 @@ pub(crate) async fn run_single_bounded_probe(
                 .json(&chat_probe_body(adapter, api_base, upstream_model, cap)),
         }
     };
-    let resp = match req.send().await {
+    let resp = match req
+        .header("X-Client-Request-Id", expense_id.to_string())
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(err) => {
             // Connection-refused never executed; post-send timeout stays dispatched_uncertain
@@ -4870,9 +4876,10 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                         Ok(niu_storage::ProbeDispatchDecision::TargetChanged)
                     };
                     match decision {
-                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow) => {
+                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow { expense_id }) => {
                             let outcome = run_single_bounded_probe(
                                 state,
+                                expense_id,
                                 &vendor.adapter,
                                 &vendor.api_base,
                                 &api_key,
@@ -6161,7 +6168,7 @@ async fn execute_single_model_health_recovery(
         }
     };
 
-    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         let _ = state
             .store
             .finish_protocol_qualification_job(
@@ -6186,10 +6193,11 @@ async fn execute_single_model_health_recovery(
             )
             .await;
         return false;
-    }
+    };
 
     let outcome = run_single_bounded_probe(
         state,
+        expense_id,
         &row.adapter,
         &row.api_base,
         &api_key,
@@ -6577,7 +6585,7 @@ async fn execute_single_vendor_cooldown_recovery(
         }
     };
 
-    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         let _ = state
             .store
             .finish_protocol_qualification_job(
@@ -6601,10 +6609,11 @@ async fn execute_single_vendor_cooldown_recovery(
             )
             .await;
         return false;
-    }
+    };
 
     let outcome = run_single_bounded_probe(
         state,
+        expense_id,
         &row.adapter,
         &row.api_base,
         &api_key,

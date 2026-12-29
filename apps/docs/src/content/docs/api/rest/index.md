@@ -193,6 +193,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/admin/providers/connections/{id}/catalog` — Discover upstream models for a Provider API-key configuration](/docs/api/rest/listprovidermodelcatalog/)
 - [`POST /api/v1/admin/providers/connections/{id}/catalog` — Refresh descriptive metadata for existing vendor model mappings](/docs/api/rest/refreshprovidercatalogmetadata/)
 - [`POST /api/v1/admin/providers/connections/{id}/check` — Check provider reachability and whether a mapped model is listed](/docs/api/rest/checkvendormodel/)
+- [`GET /api/v1/admin/providers/connections/{id}/expenses` — Inspect pending or reconciled platform probe expenses](/docs/api/rest/listproviderprobeexpenses/)
+- [`POST /api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile` — Record a Provider statement for one uncertain platform expense](/docs/api/rest/reconcileproviderprobeexpense/)
 - [`DELETE /api/v1/admin/providers/connections/{id}/health` — Manual health-flag bypass rejected (verification evidence required)](/docs/api/rest/clearvendormodelhealth/)
 - [`GET /api/v1/admin/providers/connections/{id}/health` — List per-model upstream health observations for a Provider connection](/docs/api/rest/listvendormodelhealth/)
 - [`POST /api/v1/admin/providers/connections/{id}/health` — Run a budgeted, idempotent live verification probe on enabled models of a Provider connection](/docs/api/rest/probevendormodelhealth/)

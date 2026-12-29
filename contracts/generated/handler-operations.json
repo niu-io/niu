@@ -35851,6 +35851,422 @@
         }
       }
     },
+    "/api/v1/admin/providers/connections/{id}/expenses": {
+      "get": {
+        "x-niu-implementation": "implemented",
+        "operationId": "listProviderProbeExpenses",
+        "summary": "Inspect pending or reconciled platform probe expenses",
+        "description": "Platform administrators only. Pages contain up to 50 platform-paid records, newest first. Follow next_before as before. A missing client_request_id means no correlated receipt can be submitted. This endpoint never calls a Provider.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "reconciled"
+              ],
+              "default": "pending"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A private page without request bodies or credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "data",
+                    "next_before"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "job_id",
+                          "vendor_revision",
+                          "model_alias",
+                          "upstream_model",
+                          "currency",
+                          "job_kind",
+                          "job_status",
+                          "reserved_bound_nanos",
+                          "actual_cost_nanos",
+                          "settlement_status",
+                          "client_request_id",
+                          "receipt_sha256",
+                          "created_at",
+                          "settled_at"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "job_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "vendor_revision": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "format": "int64"
+                          },
+                          "model_alias": {
+                            "type": "string"
+                          },
+                          "upstream_model": {
+                            "type": "string"
+                          },
+                          "currency": {
+                            "type": "string",
+                            "pattern": "^[A-Z]{3}$"
+                          },
+                          "job_kind": {
+                            "type": "string"
+                          },
+                          "job_status": {
+                            "type": "string"
+                          },
+                          "reserved_bound_nanos": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]*)$"
+                          },
+                          "actual_cost_nanos": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "settlement_status": {
+                            "type": "string",
+                            "enum": [
+                              "reconciliation_required",
+                              "settled",
+                              "released_not_executed"
+                            ]
+                          },
+                          "client_request_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid"
+                          },
+                          "receipt_sha256": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "settled_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "next_before": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "An administrator credential is required"
+          },
+          "403": {
+            "description": "Platform administrator access is required"
+          },
+          "503": {
+            "description": "The database is unavailable or busy"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile": {
+      "post": {
+        "x-niu-implementation": "implemented",
+        "operationId": "reconcileProviderProbeExpense",
+        "summary": "Record a Provider statement for one uncertain platform expense",
+        "description": "Platform administrators only. Use the X-Client-Request-Id observed by the Provider, the SHA-256 of its request identifier in UTF-8 and the digest of the original receipt for this one request. The caller attests the source. Hashes detect reuse and do not authenticate the issuer. For executed requests include all five token counts, including cache reads and writes in prompt tokens and reasoning in completion tokens. For not_executed require explicit confirmation of non-execution, zero cost and null usage. Supply the exact purchase amount as a decimal string in nanounits. Only terminal jobs qualify. Exact repeats return the saved outcome. No inference, customer charge or route activation occurs.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "expense",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "job_id",
+                  "vendor_revision",
+                  "model_alias",
+                  "upstream_model",
+                  "currency",
+                  "client_request_id",
+                  "provider_request_id_sha256",
+                  "receipt_sha256",
+                  "provider_confirmed",
+                  "outcome",
+                  "actual_cost_nanos",
+                  "usage"
+                ],
+                "properties": {
+                  "job_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "vendor_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "format": "int64"
+                  },
+                  "model_alias": {
+                    "type": "string"
+                  },
+                  "upstream_model": {
+                    "type": "string"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  },
+                  "client_request_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "provider_request_id_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "receipt_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "provider_confirmed": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "executed",
+                      "not_executed"
+                    ]
+                  },
+                  "actual_cost_nanos": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "usage": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "prompt_tokens",
+                          "cached_input_tokens",
+                          "cache_write_tokens",
+                          "completion_tokens",
+                          "reasoning_tokens"
+                        ],
+                        "properties": {
+                          "prompt_tokens": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "format": "int64"
+                          },
+                          "cached_input_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "int64"
+                          },
+                          "cache_write_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "int64"
+                          },
+                          "completion_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "int64"
+                          },
+                          "reasoning_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "int64"
+                          }
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded or replayed expense",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "job_id",
+                        "settlement_status",
+                        "actual_cost_nanos",
+                        "currency",
+                        "receipt_sha256",
+                        "replayed"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "job_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "settlement_status": {
+                          "type": "string",
+                          "enum": [
+                            "settled",
+                            "released_not_executed"
+                          ]
+                        },
+                        "actual_cost_nanos": {
+                          "type": "string",
+                          "pattern": "^(0|[1-9][0-9]*)$"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "receipt_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "replayed": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "An administrator credential is required"
+          },
+          "403": {
+            "description": "Platform administrator access is required"
+          },
+          "404": {
+            "description": "No platform expense for this connection"
+          },
+          "409": {
+            "description": "Ineligible job, conflicting evidence or reused receipt"
+          },
+          "413": {
+            "description": "The statement exceeds 8192 bytes"
+          },
+          "503": {
+            "description": "The database is unavailable or busy"
+          }
+        }
+      }
+    },
     "/api/v1/admin/routing/registry": {
       "get": {
         "operationId": "getRoutingRegistryStatus",

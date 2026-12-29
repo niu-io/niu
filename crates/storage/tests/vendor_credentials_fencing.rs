@@ -353,7 +353,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
     ));
 
     // Worker 1 reserves conservative bound (659_200 nanos) for flash, then settles ACTUAL post-usage cost (10_500 nanos)!
-    assert_eq!(
+    assert!(matches!(
         store
             .reserve_job_probe_dispatch(ReserveJobProbeInput {
                 job_id: rot_job_id,
@@ -370,8 +370,8 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             })
             .await
             .unwrap(),
-        ProbeDispatchDecision::DispatchNow
-    );
+        ProbeDispatchDecision::DispatchNow { .. }
+    ));
     store
         .finalize_job_probe_result(FinalizeJobProbeInput {
             job_id: rot_job_id,
@@ -433,7 +433,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
         .unwrap();
 
     // Reserve pro probe (4_000_000 conservative bound) and leave it dispatched_uncertain!
-    assert_eq!(
+    assert!(matches!(
         store
             .reserve_job_probe_dispatch(ReserveJobProbeInput {
                 job_id: rot_job_id,
@@ -450,8 +450,8 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             })
             .await
             .unwrap(),
-        ProbeDispatchDecision::DispatchNow
-    );
+        ProbeDispatchDecision::DispatchNow { .. }
+    ));
 
     // Uncertain probe MUST remain `reconciliation_required` with `actual_cost_nanos = NULL`!
     let pro_expense_uncertain: (i64, Option<i64>, String) = sqlx::query_as(

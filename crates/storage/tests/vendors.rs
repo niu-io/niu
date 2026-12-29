@@ -1016,7 +1016,10 @@ async fn verified_access_tracks_connection_edits_and_rejects_late_model_evidence
             )
             .await
             .unwrap();
-        assert_eq!(decision, ProbeDispatchDecision::DispatchNow);
+        assert!(matches!(
+            decision,
+            ProbeDispatchDecision::DispatchNow { .. }
+        ));
         if change_during_probe {
             let mut changed = model_input(&model.alias, &model.upstream_model);
             changed.expected_revision = Some(model.revision);

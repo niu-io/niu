@@ -359,7 +359,7 @@ pub enum StartCandidateRotationOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeDispatchDecision {
     /// No prior probe exists and budget has been atomically reserved; caller may dispatch HTTP once.
-    DispatchNow,
+    DispatchNow { expense_id: Uuid },
     /// A previous claim generation already verified this `(job_id, model_alias)` — reuse receipt!
     ReuseVerified {
         response_model: Option<String>,
@@ -820,6 +820,46 @@ pub(crate) fn text_retail_below_purchase_cost(
         }
     }
     false
+}
+
+pub(crate) async fn adjust_probe_budget(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: Uuid,
+    reserved_cost: i64,
+    final_budget_cost: i64,
+) -> Result<(), StoreError> {
+    if final_budget_cost > reserved_cost {
+        // Stop unattended retries under exactly the grant that funded this
+        // dispatch. Do not revoke a newer decision or hide the actual bill.
+        sqlx::query(
+            "UPDATE provider_rate_recovery r SET expires_at=clock_timestamp()
+                 FROM vendor_onboarding_jobs j
+                 WHERE j.id=$1 AND j.job_kind='auto_recovery' AND j.vendor_id=r.vendor_id
+                   AND r.version=(j.retail_publication_policy->>'recovery_version')::bigint
+                   AND r.expires_at > clock_timestamp()",
+        )
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // Reconcile reserved budget delta cleanly (refunding reserved bound on non-execution
+    // or settling exact delta between reserved bound and actual usage cost).
+    let delta = final_budget_cost - reserved_cost;
+    if delta != 0 {
+        sqlx::query(
+            "UPDATE vendor_onboarding_jobs
+                 SET probe_spent_nanos = GREATEST(0, probe_spent_nanos + $2),
+                     updated_at = clock_timestamp()
+                 WHERE id = $1",
+        )
+        .bind(job_id)
+        .bind(delta)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
 }
 
 impl Store {
@@ -1733,6 +1773,13 @@ impl Store {
         if automatic && input.reserved_bound_nanos > 0 {
             crate::rate_recovery::reserve_rate_recovery(&mut tx, &input).await?;
         }
+        // Correlate the dispatch with a provider receipt using an opaque random
+        // reference. It contains no customer, credential or model identity.
+        let expense_id = Uuid::new_v4();
+        snapshot
+            .as_object_mut()
+            .ok_or(StoreError::InvalidPrice)?
+            .insert("client_request_id".to_owned(), json!(expense_id));
         // Persist `dispatched_uncertain` + platform probe expense reserve BEFORE any external HTTP call!
         sqlx::query(
             "INSERT INTO vendor_onboarding_job_probes (
@@ -1760,7 +1807,7 @@ impl Store {
                 actual_cost_nanos, rate_snapshot, settlement_status
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, 'reconciliation_required')",
         )
-        .bind(Uuid::new_v4())
+        .bind(expense_id)
         .bind(input.job_id)
         .bind(input.vendor_id)
         .bind(input.provider_id)
@@ -1786,7 +1833,7 @@ impl Store {
         .await?;
 
         crate::commit_tx(tx).await?;
-        Ok(ProbeDispatchDecision::DispatchNow)
+        Ok(ProbeDispatchDecision::DispatchNow { expense_id })
     }
 
     /// Record the finalized outcome of a previously reserved probe under the
@@ -1903,37 +1950,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
 
-        if final_budget_cost > reserved_cost {
-            // Stop unattended retries under exactly the grant that funded this
-            // dispatch. Do not revoke a newer decision or hide the actual bill.
-            sqlx::query(
-                "UPDATE provider_rate_recovery r SET expires_at=clock_timestamp()
-                 FROM vendor_onboarding_jobs j
-                 WHERE j.id=$1 AND j.job_kind='auto_recovery' AND j.vendor_id=r.vendor_id
-                   AND r.version=(j.retail_publication_policy->>'recovery_version')::bigint
-                   AND r.expires_at > clock_timestamp()",
-            )
-            .bind(input.job_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        // Reconcile reserved budget delta cleanly (refunding reserved bound on non-execution
-        // or settling exact delta between reserved bound and actual usage cost).
-        let delta = final_budget_cost - reserved_cost;
-        if delta != 0 {
-            sqlx::query(
-                "UPDATE vendor_onboarding_jobs
-                 SET probe_spent_nanos = GREATEST(0, probe_spent_nanos + $2),
-                     updated_at = clock_timestamp()
-                 WHERE id = $1",
-            )
-            .bind(input.job_id)
-            .bind(delta)
-            .execute(&mut *tx)
-            .await?;
-        }
-
+        adjust_probe_budget(&mut tx, input.job_id, reserved_cost, final_budget_cost).await?;
         crate::commit_tx(tx).await?;
         Ok(())
     }

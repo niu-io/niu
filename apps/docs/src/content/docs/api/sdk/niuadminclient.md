@@ -3249,6 +3249,28 @@ probeVendorModelHealth(vendorId: string, input: ProbeVendorModelHealthInput, opt
 }>;
 ```
 
+### listProviderProbeExpenses
+
+```typescript
+/** Private platform accounting. Follow next_before for older expenses. */
+listProviderProbeExpenses(connectionId: string, query?: {
+    status?: 'pending' | 'reconciled';
+    before?: string;
+}, options?: RequestOptions): Promise<{
+    data: ProviderProbeExpense[];
+    next_before: string | null;
+}>;
+```
+
+### reconcileProviderProbeExpense
+
+```typescript
+/** Record a confirmed Provider receipt. Never resends a probe or changes route eligibility. */
+reconcileProviderProbeExpense(connectionId: string, expenseId: string, receipt: ProviderProbeReceipt, options?: RequestOptions): Promise<{
+    data: ProviderProbeReconciliation;
+}>;
+```
+
 ### listProviderConnectionIncidents
 
 ```typescript

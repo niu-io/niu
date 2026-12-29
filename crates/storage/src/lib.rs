@@ -57,6 +57,8 @@ pub use customer_units::{
 };
 pub use niu_metered_cost::CreditConversion;
 pub use payment_verification::PaymentReadinessFacts;
+mod probe_receipts;
+pub use probe_receipts::{ProbeExpenseReceipt, ProbeReceiptUsage};
 mod vendor_credentials;
 pub use vendor_credentials::{
     ActivateOnboardingModelInput, BeginHealthProbeJobInput, BeginProtocolQualificationJobInput,

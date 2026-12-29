@@ -151,3 +151,39 @@ A model edit while a check is running can leave the new configuration awaiting v
 OpenAI-compatible chat probes and native Messages and Responses checks allow for up to 128 input tokens in their reservation, including the Provider's chat template. An OpenRouter Qwen3 check with optional reasoning requests a short visible reply and limits generation to 32 tokens including reasoning. It sends the template instruction and asks OpenRouter to disable reasoning on Chat and Responses. These instructions apply only to verification. Normal client requests keep their own choices.
 
 Provider-added input can exceed the allowance. A paid response can therefore cost more than its reservation. Niu records the actual cost even when a reply contains only reasoning, is from a different model or exceeds the token allowance. None of these replies qualifies the route. Missing settlement evidence leaves the expense pending reconciliation. If the actual cost exceeds the reservation, the job stops making paid requests and an automatic recovery grant that funded the overrun expires. Review the expense before starting a new job. Repeating the same idempotency key reads back the recorded result.
+
+### Reconcile a platform probe
+
+A completed job can still have an uncertain expense. The original probe result
+describes the verification attempt. Read the current expense separately using
+`GET /api/v1/admin/providers/connections/{id}/expenses`. The default page
+contains pending platform expenses. Follow `next_before` as `before` for older
+entries. Use `status=reconciled` to read completed corrections.
+
+Niu sends the opaque expense reference as `X-Client-Request-Id` on bounded
+probes. Match the reference recorded by the Provider, job, connection revision,
+exact model alias (including any protocol suffix), upstream model and currency.
+Leave the reservation open if the Provider cannot correlate the request,
+the original reference is absent, or any charge or required meter is unknown.
+A timeout, local disconnect or absence on a partial statement is inconclusive.
+
+An authorized platform administrator or its authorized agent can call
+`POST /api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile`.
+Retain the original per-request receipt outside Niu. Send its SHA-256 and
+the SHA-256 of the Provider request identifier encoded as UTF-8, both as
+lowercase hex. The caller attests the source with `provider_confirmed`. The
+digests detect reuse and allow subsequent comparisons. Niu does not verify
+the issuer's signature. Never send credentials, prompts or responses.
+
+- For `executed`, supply the exact purchase amount in currency nanounits
+  as a decimal integer string and all five usage meters. Prompt tokens include
+  cache reads and writes. Completion tokens include reasoning. The amount must
+  match the saved purchase schedule, including tiers and request fees.
+- For `not_executed`, require explicit Provider confirmation that the request
+  did not execute and incurred no charge. Send `"0"` and null usage.
+
+Only terminal jobs can be reconciled. An identical retry returns the original
+result. A conflicting statement or reused receipt is rejected. The correction
+updates the probe expense and job budget together. It does not grant new
+spending authority, qualify a route, retry inference or change a customer's
+balance. Recheck the expense after an interrupted administrative request.

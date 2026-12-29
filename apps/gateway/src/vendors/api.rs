@@ -4423,7 +4423,7 @@ pub async fn probe_model_health(
             .await
             .map_err(ApiError::from_store)?;
 
-        if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+        let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
             skipped += 1;
             let changed = decision == niu_storage::ProbeDispatchDecision::TargetChanged;
             results.push(json!({
@@ -4441,11 +4441,12 @@ pub async fn probe_model_health(
                 "retry_after_seconds": Value::Null,
             }));
             continue;
-        }
+        };
 
         probed += 1;
         let outcome = super::onboarding::run_single_bounded_probe(
             &state,
+            expense_id,
             &vendor.adapter,
             &vendor.api_base,
             &api_key,
@@ -4803,7 +4804,7 @@ async fn run_budgeted_protocol_probe(
         )
         .await
         .map_err(ApiError::from_store)?;
-    if !matches!(decision, niu_storage::ProbeDispatchDecision::DispatchNow) {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         return Ok(RecordedProtocolProbe {
             verified: false,
             http_status: None,
@@ -4821,7 +4822,7 @@ async fn run_budgeted_protocol_probe(
                 },
             ),
         });
-    }
+    };
 
     let timeout = Duration::from_secs(12);
     let client =
@@ -4879,7 +4880,12 @@ async fn run_budgeted_protocol_probe(
         req = req.bearer_auth(api_key);
     }
 
-    let response = match req.json(&payload).send().await {
+    let response = match req
+        .header("X-Client-Request-Id", expense_id.to_string())
+        .json(&payload)
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(err) => {
             let deterministic_before_send = err.is_connect() && !err.is_timeout();

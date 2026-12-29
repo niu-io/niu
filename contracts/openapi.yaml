@@ -2005,6 +2005,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1health'
   /api/v1/admin/providers/connections/{id}/recovery:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1recovery'
+  /api/v1/admin/providers/connections/{id}/expenses:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1expenses'
+  /api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1expenses~1{expense}~1reconcile'
   /api/v1/admin/providers/connections/{id}/protocols:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1protocols'
   /api/v1/session:

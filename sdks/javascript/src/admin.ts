@@ -832,6 +832,53 @@ export type VendorModelHealthEntry = {
   auto_recheck_state?: string;
   auto_recheck_blocked_reason?: string | null;
 };
+export type ProviderProbeExpense = {
+  id: string;
+  job_id: string;
+  job_kind: string;
+  job_status: string;
+  vendor_revision: number;
+  model_alias: string;
+  upstream_model: string;
+  currency: string;
+  reserved_bound_nanos: string;
+  actual_cost_nanos: string | null;
+  settlement_status: 'reconciliation_required' | 'settled' | 'released_not_executed';
+  client_request_id: string | null;
+  receipt_sha256: string | null;
+  created_at: string;
+  settled_at: string | null;
+};
+export type ProviderProbeReceipt = Pick<ProviderProbeExpense, 'job_id' | 'vendor_revision' | 'model_alias' | 'upstream_model' | 'currency'> & {
+  client_request_id: string;
+  provider_request_id_sha256: string;
+  receipt_sha256: string;
+  provider_confirmed: true;
+} & ({
+  outcome: 'executed';
+  actual_cost_nanos: string;
+  usage: {
+    prompt_tokens: number;
+    cached_input_tokens: number;
+    cache_write_tokens: number;
+    completion_tokens: number;
+    reasoning_tokens: number;
+  };
+} | {
+  outcome: 'not_executed';
+  actual_cost_nanos: '0';
+  usage: null;
+});
+export type ProviderProbeReconciliation = {
+  id: string;
+  job_id: string;
+  settlement_status: 'settled' | 'released_not_executed';
+  currency: string;
+  actual_cost_nanos: string;
+  receipt_sha256: string;
+  replayed: boolean;
+};
+
 export type ProbeVendorModelHealthInput = {
   /** Revision of the one explicitly named model. expected_revision refers to the credential. */
   expected_model_revision?: number;
@@ -4595,6 +4642,19 @@ export class NiuAdminClient {
     options?: RequestOptions,
   ): Promise<{ data: ProbeVendorModelHealthResult }> {
     return this.request(`/admin/providers/connections/${uuid(vendorId)}/health`, input, options, 'POST');
+  }
+
+  /** Private platform accounting. Follow next_before for older expenses. */
+  listProviderProbeExpenses(connectionId: string, query: { status?: 'pending' | 'reconciled'; before?: string } = {}, options?: RequestOptions): Promise<{ data: ProviderProbeExpense[]; next_before: string | null }> {
+    const params = new URLSearchParams();
+    if (query.status !== undefined) params.set('status', query.status);
+    if (query.before !== undefined) params.set('before', uuid(query.before));
+    const suffix = params.toString();
+    return this.request(`/admin/providers/connections/${uuid(connectionId)}/expenses${suffix ? `?${suffix}` : ''}`, undefined, options);
+  }
+  /** Record a confirmed Provider receipt. Never resends a probe or changes route eligibility. */
+  reconcileProviderProbeExpense(connectionId: string, expenseId: string, receipt: ProviderProbeReceipt, options?: RequestOptions): Promise<{ data: ProviderProbeReconciliation }> {
+    return this.request(`/admin/providers/connections/${uuid(connectionId)}/expenses/${uuid(expenseId)}/reconcile`, receipt, options, 'POST');
   }
 
   /** Platform-only operational evidence. Follow next_before for older incidents. */
