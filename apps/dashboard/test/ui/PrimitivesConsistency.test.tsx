@@ -3,9 +3,12 @@ import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
 import { privacyPolicy, serviceTerms } from '@/features/policies/documents';
 import { policyUrl } from '@/features/policies/policies';
 import { tokenBand } from '@/features/retail-pricing/text-terms';
+import { workspaceKeyPagePath } from '@/features/keys/api';
+import * as apiClient from '@/lib/api-client';
+import { prefetchRouteData } from '@/shell/prefetch';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import PageHeader, { PageHeaderTabsTargetContext } from '@/components/PageHeader';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -242,6 +245,27 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(source).toContain("const filtered = category !== 'all' || Boolean(query.trim())");
     expect(source).toContain('filtered && <EmptyContent>');
     expect(source).toContain('searchInput.current?.focus()');
+  });
+
+  it('limits speculative key reads to the directory loader’s first page', () => {
+    const workspace = { id: 'team', slug: 'team', name: 'Team', organization_id: 'org', organization_name: 'Org' };
+    const session = {
+      token: 'session', authorityKey: 'scope', principalKey: 'member', session: null,
+      activeWorkspace: workspace, workspaces: [workspace], organizations: [],
+    };
+    const prefetch = vi.spyOn(apiClient, 'prefetchGet').mockImplementation(() => {});
+    try {
+      for (const path of ['/activity', '/generations', '/workspaces/team/usage', '/workspaces/team/executions', '/workspaces/team/keys/agent']) {
+        prefetchRouteData(path, '', session);
+      }
+      const keyReads = () => prefetch.mock.calls.map(([, path]) => path).filter(path => /\/keys(?:[/?]|$)/.test(path));
+      expect(keyReads()).toEqual([]);
+      prefetchRouteData('/workspaces/team/keys', '', session);
+      expect(keyReads()).toEqual(['/api/v1/workspaces/team/keys?limit=50']);
+      expect(workspaceKeyPagePath('team', 'inactive', 'next')).toBe('/api/v1/workspaces/team/keys?limit=50&status=inactive&after=next');
+    } finally {
+      prefetch.mockRestore();
+    }
   });
 
   it('keeps the key directory as a responsive list instead of a fixed-width table', () => {

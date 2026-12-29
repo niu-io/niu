@@ -103,7 +103,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   const generationReturn = useRef<string | null>(null);
   const initialCollectionPath = initialScope ? workspaceKeyPath(initialScope.projectId) : '';
   const [keyStatusFilter, setKeyStatusFilter] = useState<KeyStatusFilter>('all');
-  const initialPagePath = initialScope ? workspaceKeyPagePath(initialScope.projectId, 50, undefined, keyStatusFilter) : '';
+  const initialPagePath = initialScope ? workspaceKeyPagePath(initialScope.projectId, keyStatusFilter) : '';
   const initialCachedKeys = initialPagePath
     ? peekCachedKeyGet<{ data: ProjectKey[]; next_cursor?: string | null }>(token, initialPagePath)
     : undefined;
@@ -214,7 +214,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
     setLoadingMore(true);
     setError('');
     try {
-      const pagePath = workspaceKeyPagePath(initialScope.projectId, 50, nextCursor, keyStatusFilter);
+      const pagePath = workspaceKeyPagePath(initialScope.projectId, keyStatusFilter, nextCursor);
       const value = await cachedKeyGet<{ data: ProjectKey[]; next_cursor?: string | null }>(token, pagePath, { force: true, signal: controller.signal });
       if (controller.signal.aborted) return;
       setKeys(current => [...current, ...value.data.filter(key => !current.some(existing => existing.id === key.id))]);
