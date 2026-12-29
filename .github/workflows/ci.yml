@@ -135,16 +135,18 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - name: Resolve the previous release tag
-        id: previous
-        run: |
-          previous=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
-          if [ -n "$previous" ]; then
-            echo "sha=$(git rev-list -n 1 "$previous")" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
+      - name: Resolve the previous release tag
+        id: previous
+        run: |
+          previous=$(python3 scripts/release-version.py upgrade-base)
+          echo "sha=$previous" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- .github/workflows/ci.yml scripts/release-version.py scripts/live-price-upgrade.{sh,py})
+            if [[ -n "$changed" ]]; then echo "rehearse=true" >> "$GITHUB_OUTPUT"; fi
+          fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ steps.previous.outputs.sha != '' }}
@@ -163,7 +165,12 @@ jobs:
         # Keep released source and migrations intact; use the corrected build
         # recipe and its license tooling. No released business source, manifests
         # or migration bytes are replaced; this reconstructs a historical package.
-        run: docker buildx build --load --file Dockerfile --tag niu-io/niu:previous ./previous-source
+        env:
+          PREVIOUS_SHA: ${{ steps.previous.outputs.sha }}
+        run: |
+          test "$(git -C previous-source rev-parse HEAD)" = "$PREVIOUS_SHA"
+          docker buildx build --load --file Dockerfile --build-arg NIU_CORE_GIT_COMMIT="$PREVIOUS_SHA" --tag niu-io/niu:previous ./previous-source
+          test "$(docker run --rm niu-io/niu:previous --version)" = "niu-gateway $(cat previous-source/VERSION) ($PREVIOUS_SHA)"
       - name: Build single-container product
         run: docker buildx build --load --build-arg NIU_CORE_GIT_COMMIT="$GITHUB_SHA" --tag niu-io/niu:ci .
       - name: Inspect runtime package contents
@@ -210,7 +217,10 @@ jobs:
           NIU_IMAGE: ${{ steps.package-images.outputs.current }}
         run: python3 scripts/package-upgrade-smoke.py
       - name: Verify real price persistence through upgrade, rollback and recovery
-        if: steps.package-images.outputs.previous != '' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release/0.4')
+        if: >-
+          steps.package-images.outputs.previous != '' &&
+          (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release/0.4' ||
+           steps.previous.outputs.rehearse == 'true')
         env:
           NIU_PREVIOUS_IMAGE: niu-io/niu:previous
           NIU_IMAGE: niu-io/niu:ci

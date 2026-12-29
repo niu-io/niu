@@ -49,7 +49,7 @@ jobs:
           release_date="$(python3 scripts/release-version.py date --tag "$TAG")"
           python3 scripts/check-public-boundary.py --root . --tracked-tree --check-build-inputs
           python3 scripts/verify-imports.py
-          previous=$(git describe --tags --match 'v*.*.*' --abbrev=0 "${commit}^" 2>/dev/null || true)
+          previous=$(python3 scripts/release-version.py upgrade-base)
           if [ -n "$previous" ]; then
             prev_dir=$(mktemp -d)
             trap 'rm -rf "$prev_dir"' EXIT

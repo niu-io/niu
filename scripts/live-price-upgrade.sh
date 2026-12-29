@@ -24,7 +24,18 @@ db() { compose exec -T postgres "$@"; }
 start() {
   NIU_IMAGE=$1 compose up -d --wait --wait-timeout 150 --no-build --pull never niu
   curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 3 http://127.0.0.1:5688/readyz
-  python3 scripts/live-price-upgrade.py "$2"
+  local has_prices
+  local -a args=("$2")
+  if [[ $2 == baseline ]]; then
+    # Packages predating saved price sources can only exercise creation after upgrade.
+    has_prices=$(db psql -XAtq -v ON_ERROR_STOP=1 -U niu -d niu -c "SELECT to_regclass('public.provider_price_sources') IS NOT NULL")
+    case "$has_prices" in
+      t) args+=(--existing-prices) ;;
+      f) echo "Previous package predates saved price sources" ;;
+      *) echo "Unable to verify previous pricing schema" >&2; return 1 ;;
+    esac
+  fi
+  python3 scripts/live-price-upgrade.py "${args[@]}"
   compose stop niu
 }
 backup() { db pg_dump -U niu -Fc niu > "$CHECK_DIR/$1.dump"; }
