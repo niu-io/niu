@@ -2632,6 +2632,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1{key}'
   /api/v1/workspaces/{workspace}/keys/{key}/rotate:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1{key}~1rotate'
+  /api/v1/workspaces/{workspace}/keys/lookup/{reference}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1lookup~1{reference}'
   /api/v1/workspaces/{workspace}/keys/requests/{request}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1requests~1{request}'
   /api/v1/payments/readiness:

@@ -495,6 +495,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/workspaces/{workspace}/keys/{key}/units/limit` — Read an API key's Credits spending limit and commitment](/docs/api/rest/getkeycustomerunitspendinglimit/)
 - [`PUT /api/v1/workspaces/{workspace}/keys/{key}/units/limit` — Set an API key's Credits spending limit](/docs/api/rest/setkeycustomerunitspendinglimit/)
 - [`GET /api/v1/workspaces/{workspace}/keys/{key}/units/limit/history` — List API key Credits spending limit history](/docs/api/rest/listkeycustomerunitspendinglimithistory/)
+- [`GET /api/v1/workspaces/{workspace}/keys/lookup/{reference}` — Look up a masked workspace API key by its readable link](/docs/api/rest/lookupworkspacekey/)
 - [`GET /api/v1/workspaces/{workspace}/keys/requests/{request}` — Reconcile an API key creation or rotation request](/docs/api/rest/getworkspacekeyrequest/)
 - [`GET /api/v1/workspaces/{workspace}/media/asset-operation-models` — Discover saved native-operation model contexts](/docs/api/rest/listhistoricalworkspaceproviderassetmodels/)
 - [`GET /api/v1/workspaces/{workspace}/media/operations` — List historical native material operations](/docs/api/rest/listhistoricalworkspaceproviderassetoperations/)

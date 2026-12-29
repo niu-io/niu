@@ -26,7 +26,7 @@ const groups = [
     ['Registration review', 'Limited Preview account registration policy and platform administrator approval queue.', '^/api/v1/admin/registrations?(?:/|$)'],
     ['Authentication', 'Initial installation setup, sign-in configuration, Limited Preview registration submission, browser sessions, profile, password and appearance. Credential requirements differ by operation.', '^/api/v1/(?:auth/|session(?:/|$)|setup$|public/config$)'],
     ['Users and sessions', 'User identities, roles, platform administrator delegation, sessions and authentication events.', '^/api/v1/(?:members|admin/members|admin/administrators)(?:/|$)'],
-    ['API keys', 'Workspace inference keys, key self-introspection, rotation, grants, access policies and limits.', '(?:^/v1/(?:auth/)?key$|/keys/requests/[^/]+$|/keys(?:/[^/]+)?(?:/(?:rotate|token-rate-limit|token-usage-window|spending-limit|units/limit|ip-policy|request-rate-limit|concurrency-limit|capacity|guardrail)(?:/.*)?)?$)'],
+    ['API keys', 'Workspace inference keys, key self-introspection, rotation, grants, access policies and limits.', '(?:^/v1/(?:auth/)?key$|/keys/(?:requests|lookup)/[^/]+$|/keys(?:/[^/]+)?(?:/(?:rotate|token-rate-limit|token-usage-window|spending-limit|units/limit|ip-policy|request-rate-limit|concurrency-limit|capacity|guardrail)(?:/.*)?)?$)'],
   ]],
   ['Workspaces and content', [
     ['Workspace incidents', 'Active incidents observed in the authorized workspace.', '^/api/v1/workspaces/[^/]+/incidents$'],
