@@ -902,6 +902,7 @@ pub(crate) async fn scoped_managed_catalog(
     if let Some(super::publication::LiveSnapshot {
         published,
         eligibility,
+        ..
     }) = super::publication::live_snapshot(state).await?
     {
         let visible = super::catalog_compiler::compile_published_catalog(
@@ -955,6 +956,7 @@ async fn catalog_models(
     if let Some(super::publication::LiveSnapshot {
         published,
         eligibility,
+        ..
     }) = super::publication::live_snapshot(state).await?
     {
         return super::catalog_compiler::compile_published_catalog(
@@ -1050,21 +1052,10 @@ pub(crate) async fn generation_catalog_with_pools(
     if let Some(super::publication::LiveSnapshot {
         published,
         eligibility,
-    }) = super::publication::live_snapshot(state).await?
+        verified,
+    }) = super::publication::snapshot_with_evidence(state, prices.is_some()).await?
     {
-        if prices.is_some() {
-            let aliases: Vec<_> = published
-                .registry
-                .routes
-                .keys()
-                .map(String::as_str)
-                .collect();
-            projection.verified = state
-                .store
-                .verified_managed_models(&aliases, &[])
-                .await
-                .map_err(ApiError::from_store)?;
-        }
+        projection.verified = verified;
         let mut models = super::catalog_compiler::compile_published_catalog(
             &published.registry,
             &eligibility.unavailable,
@@ -1389,6 +1380,7 @@ async fn resolve_published(
     let super::publication::LiveSnapshot {
         published,
         eligibility,
+        ..
     } = live;
     let registry = &published.registry;
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;

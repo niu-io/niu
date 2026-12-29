@@ -26,6 +26,8 @@ contention is resolved, read the current revision before retrying a mutation.
 
 Catalog reads and model selection read the active publication number in the
 same PostgreSQL statement as live availability, cooldowns and health exclusions.
+Discovery reads delivery evidence before checking this number. This keeps a
+display-only update from pairing a newer verification row with an older model.
 When a peer has published a different generation, the gateway refreshes its
 cached definitions once before choosing a route. If the generations still
 differ, it returns HTTP 409 (`route_configuration_changed`) before admission.

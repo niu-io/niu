@@ -220,18 +220,42 @@ pub(crate) async fn snapshot(
 pub(crate) struct LiveSnapshot {
     pub published: std::sync::Arc<Published>,
     pub eligibility: niu_storage::LiveRouteEligibility,
+    pub verified: BTreeMap<String, i64>,
 }
 
-/// A peer can publish between local cache checks. The eligibility read is
-/// already required by discovery and dispatch, so check its generation before
-/// choosing any route. A refresh here never retries admission or upstream I/O.
 pub(crate) async fn live_snapshot(
     state: &crate::state::AppState,
+) -> Result<Option<LiveSnapshot>, crate::error::ApiError> {
+    snapshot_with_evidence(state, false).await
+}
+
+/// Read the active generation *after* the optional delivery evidence. Otherwise
+/// a peer's display-only catalog refresh can pair an old mapping with newer
+/// evidence and temporarily hide a verified model. Re-read at most once,
+/// before choosing a route. Never retry admission or upstream I/O here.
+pub(super) async fn snapshot_with_evidence(
+    state: &crate::state::AppState,
+    require_evidence: bool,
 ) -> Result<Option<LiveSnapshot>, crate::error::ApiError> {
     use crate::error::ApiError;
     for _ in 0..2 {
         let Some(published) = snapshot(state).await? else {
             return Ok(None);
+        };
+        let verified = if require_evidence {
+            let aliases: Vec<_> = published
+                .registry
+                .routes
+                .keys()
+                .map(String::as_str)
+                .collect();
+            state
+                .store
+                .verified_managed_models(&aliases, &[])
+                .await
+                .map_err(ApiError::from_store)?
+        } else {
+            BTreeMap::new()
         };
         let eligibility = state
             .store
@@ -242,6 +266,7 @@ pub(crate) async fn live_snapshot(
             return Ok(Some(LiveSnapshot {
                 published,
                 eligibility,
+                verified,
             }));
         }
         invalidate_local_snapshot();
@@ -264,6 +289,7 @@ pub(crate) async fn catalog_inputs(
     let Some(LiveSnapshot {
         published,
         eligibility,
+        ..
     }) = live_snapshot(state).await?
     else {
         return Ok((
