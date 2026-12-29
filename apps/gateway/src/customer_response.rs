@@ -13,6 +13,21 @@ pub(crate) fn sse_event_limit(_responses: bool) -> usize {
     MAX_STRUCTURED_RESPONSE_BYTES
 }
 
+/// A missing tariff omits the optional price. Upstream commercial fields
+/// are sanitized independently, even while the database is unavailable.
+pub(crate) async fn response_tariff(
+    store: &niu_storage::Store,
+    attempt: uuid::Uuid,
+) -> Option<niu_storage::AttemptCustomerTariff> {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        store.attempt_customer_tariff(attempt),
+    )
+    .await
+    .ok()?
+    .ok()?
+}
+
 /// Format an exact integer nanounit amount (1e-9 currency units) as a clean
 /// decimal string without trailing fractional zeros (e.g. `1_500_000` -> `"0.0015"`,
 /// `2_000_000_000` -> `"2"`, `0` -> `"0"`). Never loses precision or rounds

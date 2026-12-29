@@ -2127,7 +2127,7 @@ pub(super) async fn finalize_response(
             let token_categories = result.token_categories;
             let usage = result.usage;
             let provider_model = result.provider_model;
-            let _ = state
+            let completion = state
                 .diagnostic_writes
                 .spawn(async move {
                     if priced {
@@ -2175,8 +2175,8 @@ pub(super) async fn finalize_response(
                             "completion id metadata could not be saved"
                         );
                     }
-                })
-                .await;
+                });
+            crate::admission::wait_for_completion(&state.diagnostic_writes, completion).await;
             if priced
                 && let Ok(Ok(Some(charge))) = tokio::time::timeout(
                     std::time::Duration::from_millis(250),
@@ -2227,11 +2227,8 @@ pub(super) async fn finalize_response(
                 guard.disarmed = true;
             }
             if dispatch.priced
-                && let Ok(Ok(Some(tariff))) = tokio::time::timeout(
-                    std::time::Duration::from_millis(150),
-                    state.store.attempt_customer_tariff(dispatch.attempt),
-                )
-                .await
+                && let Some(tariff) =
+                    crate::customer_response::response_tariff(&state.store, dispatch.attempt).await
                 && let Ok(currency) = HeaderValue::from_str(&tariff.currency)
             {
                 result
@@ -2445,16 +2442,19 @@ pub(super) async fn record_per_model_health_outcome(
     };
     if is_success {
         if let (Some(scope), Some(attempt_id)) = (scope, attempt_id) {
-            let _ = state
-                .store
-                .record_verified_execution_recovery_from_attempt(
+            // A best-effort health update must not add another pool timeout
+            // to a paid response. The store still requires a durable receipt.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                state.store.record_verified_execution_recovery_from_attempt(
                     scope,
                     attempt_id,
                     vendor_id,
                     alias,
                     http_status.map(i32::from),
-                )
-                .await;
+                ),
+            )
+            .await;
         }
         return;
     }

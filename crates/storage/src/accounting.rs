@@ -494,6 +494,7 @@ impl Store {
         if trimmed.is_empty() || trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
             return Ok(());
         }
+        let mut connection = self.completion_id_connection(attempt).await?;
         sqlx::query(
             "UPDATE attempts \
              SET completion_id = $4 \
@@ -503,7 +504,7 @@ impl Store {
         .bind(scope.project_id)
         .bind(attempt)
         .bind(trimmed)
-        .execute(&self.pool)
+        .execute(&mut *connection)
         .await?;
         Ok(())
     }
