@@ -78,6 +78,33 @@ Before a rolling upgrade, check both images against an upgraded copy with
 an additive change. If either image is incompatible, drain writers and use a
 coordinated maintenance window. Prepare a compatible forward fix before switching.
 
+During upgrade the installer migrates a restored backup. Add
+`--require-rollback` to require the installed image to verify both the migrated
+schema and the encryption key before cutover. Without either rollback option
+the installer warns and continues if this check fails.
+
+If the installed image cannot serve the new schema, choose a separate release.
+Set `TARGET` and `STANDBY` to published version tags, then run
+
+```sh
+./scripts/install.sh upgrade --dir /opt/niu --version "$TARGET" --rollback-version "$STANDBY"
+./scripts/install.sh status --dir /opt/niu
+```
+
+The standby must have a published digest distinct from the target and pass
+both checks. The installer verifies the resolved Compose image before switching
+and compares the running container with Docker's local image ID after readiness.
+An override pinning the wrong image blocks the switch. Keep the service image
+bound to `NIU_IMAGE`.
+
+`NIU_PREVIOUS_IMAGE` and `NIU_PREVIOUS_BACKUP` describe the original installation.
+`NIU_ROLLBACK_IMAGE` and `NIU_ROLLBACK_VERSION` select the standby for
+`rollback` and automatic recovery. If startup fails before migration, the
+installer can also try the original image after checking the live database.
+An automatically recovered upgrade still returns a failure status. Recheck
+`status` before resuming traffic. Exercise both releases with real requests
+and inspect the resulting ledger on an isolated copy.
+
 The installer verifies the selected rollback image against the live database
 before changing the image selection. It never restores a dump in place. Use
 `rollback --version` to select a compatible release. Database recovery is a

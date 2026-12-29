@@ -26,7 +26,7 @@ struct ResponsesExecution<'a> {
 
 #[derive(Clone)]
 pub(in crate::web) struct ResponsesRequestBounds {
-    pub(in crate::web) input_bytes: usize,
+    pub(in crate::web) estimated_input_tokens: usize,
     #[cfg(test)]
     pub(in crate::web) max_output_tokens: Option<i64>,
     has_image: bool,
@@ -992,12 +992,12 @@ pub(super) async fn execute_responses_attempt(
         }
     }
     if let Some(price) = &model.pricing
-        && bounds.input_bytes.div_ceil(2) > price.max_input_tokens as usize
+        && (price.max_input_tokens <= 0
+            || bounds.estimated_input_tokens > price.max_input_tokens as usize)
     {
         return Err(ApiError::invalid_request_owned(format!(
             "Estimated Responses input ({} tokens) exceeds the route's max_input_tokens limit ({})",
-            bounds.input_bytes.div_ceil(2),
-            price.max_input_tokens
+            bounds.estimated_input_tokens, price.max_input_tokens
         )));
     }
     let api_key = resolved.api_key;
@@ -1073,7 +1073,7 @@ pub(in crate::web) fn validate_responses_request_with_catalog(
     let validated =
         crate::native_responses::validate_with_catalog(body, price, catalog_max_completion)?;
     Ok(ResponsesRequestBounds {
-        input_bytes: validated.input_bytes,
+        estimated_input_tokens: validated.estimated_input_tokens,
         #[cfg(test)]
         max_output_tokens: validated.max_output_tokens,
         has_image: validated.has_image,

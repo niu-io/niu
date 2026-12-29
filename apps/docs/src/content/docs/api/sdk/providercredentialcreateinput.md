@@ -17,9 +17,9 @@ export type ProviderCredentialCreateInput = {
     enabled?: boolean;
     create_supplier?: boolean;
     supplier_id?: string;
-    /** Explicit account paying upstream directly; saved atomically with this credential. */
+    /** @deprecated Omit this legacy field on shared Provider connections. */
     personal_organization_id?: string;
-    /** Explicit access: personal is restricted to the funding account; internal is shared with every organization while Internal use is active and rejected in Resale. Omit only for compatibility with an explicit funding account (personal) or Resale shared commercial supply. */
+    /** @deprecated Omit this legacy field. New connections are shared. */
     access_scope?: 'personal' | 'internal';
 };
 ```

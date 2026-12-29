@@ -140,3 +140,82 @@ impl GatewayReceipt {
         Ok(())
     }
 }
+
+impl Store {
+    /// Maintenance only. Verify the existing schema without running migrations.
+    /// Two connections allow the customer and Provider ledgers to settle in parallel.
+    pub async fn connect_completion_recovery(url: &str) -> Result<Self, StoreError> {
+        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.options([
+            ("statement_timeout", "5s"),
+            ("lock_timeout", "1s"),
+            ("idle_in_transaction_session_timeout", "15s"),
+        ]);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .connect_with(options)
+            .await?;
+        let store = Self::from_pool(pool);
+        store.require_current_inspection_schema().await?;
+        Ok(store)
+    }
+
+    /// A queued receipt is removable only after the scoped observation and its
+    /// bound ledgers are visible. This read never derives prices or releases a
+    /// hold. A missing binding is legitimate, a missing bound posting is not.
+    pub async fn verify_recovered_receipt(
+        &self,
+        receipt: &GatewayReceipt,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin_bounded_financial_snapshot().await?;
+        let recorded = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT FROM attempts a
+                WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3
+                  AND a.execution='confirmed_completed' AND a.usage_confidence='provider_reported'
+                  AND a.completion_id=$4 AND a.prompt_tokens=$5 AND a.completion_tokens=$6
+                  AND NOT EXISTS (
+                    SELECT FROM cost_reservations r
+                    LEFT JOIN cost_entries c USING (attempt_id)
+                    WHERE r.attempt_id=a.id AND (r.state<>'settled' OR c.attempt_id IS NULL))
+                  AND NOT EXISTS (
+                    SELECT FROM customer_attempt_tariffs t
+                    LEFT JOIN customer_charges c USING (attempt_id)
+                    WHERE t.attempt_id=a.id AND c.attempt_id IS NULL)
+                  AND NOT EXISTS (
+                    SELECT FROM customer_attempt_balance_accounts b
+                    LEFT JOIN customer_charges c USING (attempt_id)
+                    WHERE b.attempt_id=a.id AND (c.attempt_id IS NULL OR (
+                        c.amount_nanos>0 AND NOT EXISTS (
+                            SELECT FROM customer_balance_entries e
+                            WHERE e.attempt_id=a.id AND e.account_id=b.account_id
+                              AND e.kind='charge' AND e.amount_nanos=-c.amount_nanos))))
+                  AND NOT EXISTS (
+                    SELECT FROM customer_balance_reservations r
+                    WHERE r.attempt_id=a.id AND r.released_at IS NULL)
+                  AND NOT EXISTS (
+                    SELECT FROM customer_unit_attempt_tariffs t
+                    LEFT JOIN customer_unit_text_charges c USING (attempt_id)
+                    WHERE t.attempt_id=a.id AND c.attempt_id IS NULL)
+                  AND NOT EXISTS (
+                    SELECT FROM customer_unit_reservations r
+                    LEFT JOIN customer_unit_resolutions s USING (attempt_id)
+                    WHERE r.attempt_id=a.id AND s.attempt_id IS NULL)
+                  AND NOT EXISTS (
+                    SELECT FROM provider_attempt_offers o
+                    LEFT JOIN provider_earnings e USING (attempt_id)
+                    WHERE o.attempt_id=a.id AND e.attempt_id IS NULL)
+            )",
+        )
+        .bind(receipt.attempt_id)
+        .bind(receipt.organization_id)
+        .bind(receipt.project_id)
+        .bind(&receipt.completion_id)
+        .bind(i64::try_from(receipt.usage.0).map_err(|_| StoreError::InvalidUsage)?)
+        .bind(i64::try_from(receipt.usage.1).map_err(|_| StoreError::InvalidUsage)?)
+        .fetch_one(&mut *tx)
+        .await?;
+        crate::commit_tx(tx).await?;
+        recorded.then_some(()).ok_or(StoreError::Unresolved)
+    }
+}

@@ -77,6 +77,13 @@ export function workspaceKeyPath(workspaceId: string) {
 
 export type KeyStatusFilter = "all" | "active" | "inactive";
 
+export type WorkspaceKeyLookup = { data: ProjectKey | null };
+
+export function workspaceKeyDetailPath(workspaceId: string, reference: string) {
+  if (!reference || reference.length > 48 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(reference)) return null;
+  return `${workspaceKeyPath(workspaceId)}/lookup/${reference}`;
+}
+
 export function workspaceKeyPagePath(workspaceId: string, status: KeyStatusFilter = "all", after?: string) {
   const query = new URLSearchParams({ limit: '50' });
   if (status !== 'all') query.set('status', status);

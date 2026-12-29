@@ -25,6 +25,7 @@ mod native_messages_tools;
 mod native_responses;
 mod payments;
 mod policies;
+mod prompt_size;
 mod provider_integrations;
 mod provider_rejections;
 mod providers;
@@ -88,6 +89,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("niu-gateway {} ({commit})", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        if arguments.len() == 1 && arguments[0] == "--recover-completions" {
+            return completion_journal::recover().await;
+        }
         if arguments.len() == 1 && arguments[0] == "--check-encryption" {
             return encryption_check::run().await;
         }
@@ -115,7 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         return Err(
-            "Usage: niu-gateway [--version | -V | --migrate-only | --check-schema | --check-encryption | --rotate-encryption-offline]"
+            "Usage: niu-gateway [--version | -V | --migrate-only | --check-schema | --recover-completions | --check-encryption | --rotate-encryption-offline]"
                 .into(),
         );
     }

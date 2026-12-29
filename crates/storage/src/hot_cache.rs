@@ -19,10 +19,8 @@ use uuid::Uuid;
 
 const AUTH_TTL: Duration = Duration::from_secs(30);
 const GUARDRAIL_TTL: Duration = Duration::from_secs(30);
-const FUNDING_TTL: Duration = Duration::from_secs(30);
 const MAX_AUTH_ENTRIES: usize = 4_096;
 const MAX_GUARDRAIL_ENTRIES: usize = 4_096;
-const MAX_FUNDING_ENTRIES: usize = 4_096;
 
 #[derive(Clone)]
 struct CachedAuth {
@@ -40,12 +38,10 @@ struct CachedGuardrail {
 
 type AuthKey = ([u8; 32], Option<IpAddr>);
 type GuardrailKey = (Uuid, Uuid, Uuid);
-type FundingKey = (Uuid, String);
 
 pub(crate) struct HotPathCaches {
     auth: RwLock<HashMap<AuthKey, CachedAuth>>,
     guardrails: RwLock<HashMap<GuardrailKey, CachedGuardrail>>,
-    org_funding: RwLock<HashMap<FundingKey, Instant>>,
 }
 
 fn now_unix_ms() -> i64 {
@@ -61,7 +57,6 @@ impl HotPathCaches {
         Self {
             auth: RwLock::new(HashMap::new()),
             guardrails: RwLock::new(HashMap::new()),
-            org_funding: RwLock::new(HashMap::new()),
         }
     }
 
@@ -186,41 +181,6 @@ impl HotPathCaches {
     pub(crate) fn invalidate_guardrail_organization(&self, organization_id: Uuid) {
         if let Ok(mut guard) = self.guardrails.write() {
             guard.retain(|&(org, _, _), _| org != organization_id);
-        }
-    }
-
-    pub(crate) fn get_org_funding(&self, organization_id: Uuid, currency: &str) -> bool {
-        let Ok(guard) = self.org_funding.read() else {
-            return false;
-        };
-        guard
-            .get(&(organization_id, currency.to_owned()))
-            .is_some_and(|cached_at| cached_at.elapsed() < FUNDING_TTL)
-    }
-
-    pub(crate) fn put_org_funding(&self, organization_id: Uuid, currency: &str) {
-        if let Ok(mut guard) = self.org_funding.write() {
-            if guard.len() >= MAX_FUNDING_ENTRIES {
-                let now = Instant::now();
-                guard
-                    .retain(|_, cached_at| now.saturating_duration_since(*cached_at) < FUNDING_TTL);
-                if guard.len() >= MAX_FUNDING_ENTRIES {
-                    guard.clear();
-                }
-            }
-            guard.insert((organization_id, currency.to_owned()), Instant::now());
-        }
-    }
-
-    pub(crate) fn invalidate_org_funding(&self, organization_id: Uuid) {
-        if let Ok(mut guard) = self.org_funding.write() {
-            guard.retain(|(org, _), _| *org != organization_id);
-        }
-    }
-
-    pub(crate) fn invalidate_all_org_funding(&self) {
-        if let Ok(mut guard) = self.org_funding.write() {
-            guard.clear();
         }
     }
 }

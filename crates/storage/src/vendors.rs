@@ -3019,6 +3019,11 @@ fn map_vendor_write_error(error: sqlx::Error) -> StoreError {
     }
 }
 
+fn plain_text_identifier(id: &str) -> bool {
+    !niu_media::has_non_chat_modality_token(id)
+        && !niu_media::has_image_generation_modality_token(id)
+}
+
 impl Store {
     /// Return enabled, non-retired vendors with stored credentials eligible for
     /// descriptive catalog metadata refresh. When `missing_supported_parameters_only`
@@ -3120,6 +3125,34 @@ impl Store {
         sqlx::query("SELECT set_config('niu.capability_backfill', 'catalog_refresh', true)")
             .execute(&mut *tx)
             .await?;
+
+        // The catalog trigger can carry a text verification across an initial
+        // explicit text declaration. Both identifiers must be plain chat models:
+        // an alias can imply an image route even when its upstream name does not.
+        let text_only = serde_json::json!(["text"]);
+        let text_upstreams: Vec<&str> = entries
+            .iter()
+            .filter_map(|(id, metadata)| {
+                (metadata["input_modalities"] == text_only
+                    && metadata["output_modalities"] == text_only
+                    && plain_text_identifier(id))
+                .then_some(id.as_str())
+            })
+            .collect();
+        if !text_upstreams.is_empty() {
+            let mut aliases = sqlx::query_scalar::<_, String>(
+                "SELECT alias FROM vendor_models WHERE vendor_id=$1 AND upstream_model=ANY($2)",
+            )
+            .bind(vendor_id)
+            .bind(text_upstreams)
+            .fetch_all(&mut *tx)
+            .await?;
+            aliases.retain(|alias| plain_text_identifier(alias));
+            sqlx::query("SELECT set_config('niu.text_catalog_aliases', $1, true)")
+                .bind(serde_json::json!(aliases).to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
 
         // Apply the override per alias. Two aliases for one upstream may have
         // different operator names. Compare the merged result for idempotence.

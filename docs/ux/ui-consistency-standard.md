@@ -22,7 +22,7 @@ Authentication detours preserve the approved sign-in destination. Field validati
 
 This document defines the mandatory, product-wide UI and interaction standards for the Niu dashboard. Every new or modified page, dialog, menu, composer, and status surface must conform to these rules so the product looks and behaves as one coherent system rather than a collection of ad-hoc overrides.
 
-In narrow headers, truncate the parent breadcrumb before clipping a short current page title. When the parent and separator are hidden on mobile, give the current title the full breadcrumb width. Keep the workspace picker and page actions reachable.
+In narrow headers, truncate the parent breadcrumb before clipping a short current page title. When the parent and separator are hidden on mobile, give the current title the full breadcrumb width. Keep the workspace picker and page actions reachable. In nested workspace views on phones the brand already links home. Retain the picker, section link, separator and current title without overlapping text. Check their individual bounds even when the page fits the viewport.
 
 ## 1. Visual System & Semantic Tokens
 
@@ -41,7 +41,9 @@ Empty workspace Logs and Usage link writers directly to key creation when no key
 
 Customer and API key directories keep their primary creation action visibly labeled at every width. The key directory shows one creation action even when an active filter hides historical keys.
 
-Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation.
+Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation. The loader and detail view share one masked, workspace-scoped lookup for the exact readable link. Never download the directory to resolve a key, including on refresh, revoked or missing links. Keep reveal and replacement secrets separate from lookup data and discard them when the target changes.
+
+Key creation and rotation use the same durable request identity in every view. After an ambiguous reply, look up that request before offering a retry. Link to the saved key after recovery. A masked replay must never trigger an automatic replacement or secret reveal.
 
 ## 2. Stable Dialog Frames & In-Control Loading
 
@@ -173,6 +175,8 @@ Keep the MCP installation dialog focused on installing the server in the current
 Display API key last use as localized relative time in the directory and detail view. A recorded null displays “Never used” (从未使用). An omitted timestamp displays “Unavailable”.
 
 Do not partition navigation, settings, billing, or Provider setup into `"Internal use"` vs. `"Resale"` modes. Represent self-use and internal postpaid accounts via `unlimited_credit` (`无限授信`), exposing three explicit `aria-pressed` choices (`Prepaid ($0)` / `Credit limit` / `Unlimited credit`) in `CreditEditor` and suppressing `Insufficient funds` alerts on `unlimited_credit` accounts. Keep default Standard Pricing aligned at or above Provider purchase rates across all 5 text dimensions (`prompt`, `completion`, `cached_prompt`, `cache_write_prompt`, `reasoning_completion`) and all `context_tiers` (honoring null-fallback semantics via `floorSellingScheduleToPurchase` and conservative max-rate upstream extraction), provide a `Below purchase cost` filter + 1-click bulk alignment dialog on `/admin/pricing` and live below-cost warnings inside `TextStandardEditor` and the model cost editor, and never emit `below_cost` (`Below purchase cost`) warnings when unit rates are equal (`100%` no discount) or when active supply is absent. For active supply with comparable rates, use the exact saved selling and purchase amounts in each band. A zero selling rate against a one-nanounit purchase rate has a negative unit spread.
+
+A shared Provider connection must preserve the requested funding boundary. Omit direct ownership fields for new connections and reject unsupported owner intent before saving or discovering models. After a grant correction or a credit policy change, every gateway must report the committed funding status on the next read. Keep setup eligibility, spendable balance and online payment availability separate.
 
 Non-spending workspace configuration and inspection (creating/editing API keys, configuring guardrails/limits/routing/evaluations/events, reading billing/rates/history) MUST remain usable even when online checkout is unconfigured; gate only actual model invocation and paid dispatch on payment readiness, surface localized funding alerts on customer workspaces (`WorkspaceFundingBanner`), and surface unmistakable blocked-account banners, per-row badges, filters, and 1-click funding actions in Admin Customers (`/admin/customers` and `/admin/customers/:id`) and post-approval registration review.
 

@@ -1,5 +1,5 @@
 ---
-title: "Assign a configured personal credential to its account"
+title: "Legacy direct account assignment"
 description: "PUT /api/v1/admin/providers/connections/{id}/personal-owner"
 ---
 
@@ -7,7 +7,7 @@ description: "PUT /api/v1/admin/providers/connections/{id}/personal-owner"
 
 `PUT /api/v1/admin/providers/connections/{id}/personal-owner`
 
-Installation administrator only. Ownership is immutable. Exact retries return success without another audit event. This does not activate Provider offers, grant funds or qualify commercial supply. Initial assignment rejects credentials with any model route pricing, including disabled mappings; explicitly clear those prices first. Ownership assignment and model publication serialize on the credential row.
+Legacy endpoint. Current installations reject direct ownership assignment with 400. Configure a shared Provider, publish standard prices and manage credit on each customer account.
 
 Operation: `assignPersonalCredentialOwner`.
 
@@ -119,4 +119,4 @@ Stale revision, different owner, existing model route pricing, commercial qualif
 
 ## Behavior and supported scope
 
-Installation administrator only. Ownership is immutable. Exact retries return success without another audit event. This does not activate Provider offers, grant funds or qualify commercial supply. Initial assignment rejects credentials with any model route pricing, including disabled mappings; explicitly clear those prices first. Ownership assignment and model publication serialize on the credential row.
+Legacy endpoint. Current installations reject direct ownership assignment with 400. Configure a shared Provider, publish standard prices and manage credit on each customer account.

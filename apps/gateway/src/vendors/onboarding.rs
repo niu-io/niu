@@ -234,8 +234,8 @@ fn resolve_actor(auth: &crate::state::AdminAuthorization) -> niu_storage::Operat
 ///               "retail_publication_consent": { "type": "boolean" },
 ///               "auto_publish_retail_margin_bps": { "type": ["integer", "null"], "minimum": 0, "maximum": 9999 },
 ///               "idempotency_key": { "type": ["string", "null"], "format": "uuid" },
-///               "personal_organization_id": { "type": ["string", "null"], "format": "uuid" },
-///               "access_scope": { "type": ["string", "null"] }
+///               "personal_organization_id": { "type": ["string", "null"], "format": "uuid", "deprecated": true, "description": "Omit for shared Providers. A non-null owner is rejected before discovery or storage." },
+///               "access_scope": { "type": ["string", "null"], "enum": ["commercial", null], "description": "Omit or set commercial for a shared Provider connection. Legacy direct account scopes are rejected." }
 ///             }
 ///           }
 ///         }
@@ -290,7 +290,7 @@ fn resolve_actor(auth: &crate::state::AdminAuthorization) -> niu_storage::Operat
 ///           }
 ///         }
 ///       },
-///       "400": { "description": "Invalid preset, API key, consent, or endpoint settings" },
+///       "400": { "description": "Invalid ownership, preset, API key, consent or endpoint settings" },
 ///       "401": { "description": "Authentication required" },
 ///       "403": { "description": "Platform administration required" },
 ///       "409": { "description": "Conflicting provider or credential state" }
@@ -306,6 +306,23 @@ pub async fn onboard(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let authorization = state.authorize_platform_headers(&headers).await?;
     let actor = resolve_actor(&authorization);
+    super::api::validate_credential_funding(
+        state.operating_mode,
+        input.personal_organization_id,
+        input.access_scope,
+    )?;
+    if input.personal_organization_id.is_none()
+        && matches!(
+            input.access_scope,
+            Some(
+                niu_storage::VendorAccessScope::Personal | niu_storage::VendorAccessScope::Internal
+            )
+        )
+    {
+        return Err(ApiError::invalid_request(
+            "A legacy direct credential needs its funding account",
+        ));
+    }
 
     let normalized_secret = CredentialCipher::normalize_credential_secret(&input.api_key)
         .map_err(|_| ApiError::invalid_request("Provide a valid non-empty Provider API key"))?;
@@ -410,28 +427,13 @@ pub async fn onboard(
         make_model(&adapter, &api_base, "validation", json!({}), None)?,
     )?;
 
-    let internal_mode = state.operating_mode == crate::state::OperatingMode::Internal;
-    let access_scope = match input.access_scope {
-        Some(niu_storage::VendorAccessScope::Commercial) => {
-            niu_storage::VendorAccessScope::Commercial
-        }
-        Some(scope) if internal_mode => scope,
-        Some(_) => {
-            return Err(ApiError::invalid_request(
-                "Owner-funded API keys are available only in Internal use",
-            ));
-        }
-        None if input.personal_organization_id.is_some() && internal_mode => {
-            niu_storage::VendorAccessScope::Personal
-        }
-        None => niu_storage::VendorAccessScope::Commercial,
-    };
-    let personal_owner = match access_scope {
-        niu_storage::VendorAccessScope::Commercial => None,
-        niu_storage::VendorAccessScope::Personal | niu_storage::VendorAccessScope::Internal => {
-            input.personal_organization_id
-        }
-    };
+    // Validation above guarantees that an explicit owner is never dropped.
+    let personal_owner = input.personal_organization_id;
+    let access_scope = input.access_scope.unwrap_or(if personal_owner.is_some() {
+        niu_storage::VendorAccessScope::Personal
+    } else {
+        niu_storage::VendorAccessScope::Commercial
+    });
     let security_domain_key = match personal_owner {
         Some(org) => format!("org:{org}"),
         None => "commercial".to_owned(),
@@ -3451,8 +3453,10 @@ pub(super) async fn read_probe_body(mut response: reqwest::Response) -> Option<V
     Some(bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_single_bounded_probe(
     state: &AppState,
+    expense_id: Uuid,
     adapter: &str,
     api_base: &str,
     api_key: &str,
@@ -3557,7 +3561,11 @@ pub(crate) async fn run_single_bounded_probe(
                 .json(&chat_probe_body(adapter, api_base, upstream_model, cap)),
         }
     };
-    let resp = match req.send().await {
+    let resp = match req
+        .header("X-Client-Request-Id", expense_id.to_string())
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(err) => {
             // Connection-refused never executed; post-send timeout stays dispatched_uncertain
@@ -4870,9 +4878,10 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                         Ok(niu_storage::ProbeDispatchDecision::TargetChanged)
                     };
                     match decision {
-                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow) => {
+                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow { expense_id }) => {
                             let outcome = run_single_bounded_probe(
                                 state,
+                                expense_id,
                                 &vendor.adapter,
                                 &vendor.api_base,
                                 &api_key,
@@ -6161,7 +6170,7 @@ async fn execute_single_model_health_recovery(
         }
     };
 
-    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         let _ = state
             .store
             .finish_protocol_qualification_job(
@@ -6186,10 +6195,11 @@ async fn execute_single_model_health_recovery(
             )
             .await;
         return false;
-    }
+    };
 
     let outcome = run_single_bounded_probe(
         state,
+        expense_id,
         &row.adapter,
         &row.api_base,
         &api_key,
@@ -6577,7 +6587,7 @@ async fn execute_single_vendor_cooldown_recovery(
         }
     };
 
-    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         let _ = state
             .store
             .finish_protocol_qualification_job(
@@ -6601,10 +6611,11 @@ async fn execute_single_vendor_cooldown_recovery(
             )
             .await;
         return false;
-    }
+    };
 
     let outcome = run_single_bounded_probe(
         state,
+        expense_id,
         &row.adapter,
         &row.api_base,
         &api_key,
@@ -6804,6 +6815,21 @@ pub(crate) fn spawn_due_rechecks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_credentials_never_discard_owner_intent() {
+        use super::super::api::validate_credential_funding;
+        use crate::state::OperatingMode::Resale;
+        use niu_storage::VendorAccessScope::{Commercial, Internal, Personal};
+
+        for scope in [None, Some(Commercial), Some(Personal), Some(Internal)] {
+            assert!(validate_credential_funding(Resale, Some(Uuid::new_v4()), scope).is_err());
+            assert_eq!(
+                validate_credential_funding(Resale, None, scope).is_ok(),
+                matches!(scope, None | Some(Commercial))
+            );
+        }
+    }
 
     #[test]
     fn agreement_verification_requires_one_unambiguous_served_model() {

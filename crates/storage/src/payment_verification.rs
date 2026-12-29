@@ -163,10 +163,9 @@ impl Store {
         organization: Uuid,
         currency: &str,
     ) -> Result<bool, StoreError> {
-        if self.hot_cache.get_org_funding(organization, currency) {
-            return Ok(true);
-        }
-        let funded: bool = sqlx::query_scalar(
+        // A different gateway can correct a grant, change the credit policy
+        // or switch billing units. Read all sources in one statement snapshot.
+        sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM customer_balance_accounts a
                 WHERE a.organization_id=$1
@@ -191,11 +190,8 @@ impl Store {
         .bind(organization)
         .bind(currency)
         .fetch_one(&self.pool)
-        .await?;
-        if funded {
-            self.hot_cache.put_org_funding(organization, currency);
-        }
-        Ok(funded)
+        .await
+        .map_err(StoreError::from)
     }
 
     /// Batch equivalent of `customer_has_funding_arrangement` for platform administration.

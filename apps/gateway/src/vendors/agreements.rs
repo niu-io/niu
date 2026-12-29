@@ -281,7 +281,9 @@ fn validate_effective_window(from: &str, until: Option<&str>) -> Result<(), ApiE
     Ok(())
 }
 
-fn resolve_actor(auth: &crate::state::AdminAuthorization) -> niu_storage::OperatorAuditActor {
+pub(super) fn resolve_actor(
+    auth: &crate::state::AdminAuthorization,
+) -> niu_storage::OperatorAuditActor {
     match auth {
         crate::state::AdminAuthorization::Installation => {
             niu_storage::OperatorAuditActor::Installation

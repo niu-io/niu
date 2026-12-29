@@ -135,7 +135,7 @@ Content type: `application/json`.
             "internal"
           ],
           "readOnly": true,
-          "description": "Effective credential access scope. commercial is shared commercial supply; personal is restricted to its funding account; internal is an owner-funded credential shared with every organization while Internal use is active and restricted to its funding account in Resale."
+          "description": "Saved credential scope. New shared credentials use commercial. Legacy personal and internal entries retain historical ownership and do not grant access to another customer."
         },
         "supplier": {
           "type": [

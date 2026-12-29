@@ -3,7 +3,7 @@ import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
 import { privacyPolicy, serviceTerms } from '@/features/policies/documents';
 import { policyUrl } from '@/features/policies/policies';
 import { tokenBand } from '@/features/retail-pricing/text-terms';
-import { workspaceKeyPagePath } from '@/features/keys/api';
+import { workspaceKeyDetailPath, workspaceKeyPagePath } from '@/features/keys/api';
 import * as apiClient from '@/lib/api-client';
 import { prefetchRouteData } from '@/shell/prefetch';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -230,6 +230,14 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(css).toContain('[data-slot="breadcrumb-separator"].hidden + [data-slot="breadcrumb-item"]:last-child { max-width: 100%; }');
   });
 
+  it('preserves the workspace picker and section link in nested phone headers', () => {
+    const shell = readFileSync(join(appDir, 'shell/ShellHeader.tsx'), 'utf8');
+    const css = readFileSync(join(appDir, 'styles/surfaces.css'), 'utf8');
+    expect(shell).toContain('<BreadcrumbList data-workspace-trail');
+    expect(css).toContain('[data-workspace-trail]:has(> :nth-child(5))');
+    expect(css).toContain('> :first-child > a, > :nth-child(2) { display: none; }');
+  });
+
   it('keeps event setup methods in their action labels', () => {
     const events = readFileSync(join(appDir, 'features/event-subscriptions/page.tsx'), 'utf8');
     expect(events).not.toContain('You can use your coding agent or follow the API reference.');
@@ -266,6 +274,20 @@ describe('Shared UI primitives layout safeguards', () => {
     } finally {
       prefetch.mockRestore();
     }
+  });
+
+  it('resolves a key detail without fetching the directory or leaking path syntax', () => {
+    expect(workspaceKeyDetailPath('team', 'agent-2')).toBe('/api/v1/workspaces/team/keys/lookup/agent-2');
+    for (const value of ['', '..', 'a/b', 'agent?reveal=true', 'a#b', 'a'.repeat(49)]) {
+      expect(workspaceKeyDetailPath('team', value)).toBeNull();
+    }
+    const route = readFileSync(join(appDir, 'features/keys/detail-page.tsx'), 'utf8');
+    const detail = readFileSync(join(appDir, 'features/keys/components/KeyDetailView.tsx'), 'utf8');
+    expect(route).toContain('workspaceKeyDetailPath(workspace.id, params.keyId');
+    expect(route).toContain('loaderSnapshot.endpoint === endpoint');
+    expect(detail).toContain('cachedKeyGet<WorkspaceKeyLookup>(token, detailPath');
+    expect(detail).not.toMatch(/(?:cachedKeyGet|peekCachedKeyGet).*\(token, collectionPath/);
+    expect(detail).not.toContain('setRevealedSecret(result.token)');
   });
 
   it('keeps the key directory as a responsive list instead of a fixed-width table', () => {

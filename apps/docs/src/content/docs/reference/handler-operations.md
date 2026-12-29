@@ -10288,6 +10288,132 @@ Content type: `application/json`.
 }
 ```
 
+## Look up a masked workspace API key by its readable link
+
+`GET /api/v1/workspaces/{workspace}/keys/lookup/{reference}`
+
+Requires workspace read access. Resolves the exact workspace key slug, including a revoked or expired key. Accepts a canonical lowercase UUID from legacy links only if no slug matches. Returns null for a missing key in an authorized workspace. Does not accept query parameters or return secrets. Use the key ID endpoint for actions.
+
+Implementation: `implemented`. Operation: `lookupWorkspaceKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`reference` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+  "maxLength": 48
+}
+```
+
+### Responses
+
+HTTP 200: One masked key or null
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "oneOf": [
+        {
+          "$ref": "#/components/schemas/WorkspaceKeyDetail"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
+```
+
+HTTP 400: Invalid path, query or input. Framework parsing failures may be plain text.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+Content type: `text/plain`.
+
+```json
+{
+  "type": "string"
+}
+```
+
+HTTP 401: Missing, expired or revoked management credential.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+HTTP 403: Insufficient management permission.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+HTTP 404: Workspace or key not found in the authorized scope.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+HTTP 503: Durable storage or required configuration is unavailable.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
 ## Retrieve a workspace API key with its policies and usage window
 
 `GET /api/v1/workspaces/{workspace}/keys/{key}`
@@ -27498,7 +27624,7 @@ HTTP 422: Malformed JSON shape, missing fields or unknown fields
 
 `GET /api/v1/payments/readiness`
 
-Anonymous reads describe installation payment configuration only. Internal-use deployments do not require payment setup; this never authorizes shared commercial inference. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace inference without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, non-spending workspace configuration (API keys, guardrails, limits, routing, evaluations, events, billing/rate reads), model discovery, saved history and funding recovery stay available while model invocation and paid dispatch remain gated. No amounts, merchant credentials or identities are returned.
+Anonymous reads describe installation payment configuration only. A merchant is optional for an organization with its own funding arrangement. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace inference without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, non-spending workspace configuration (API keys, guardrails, limits, routing, evaluations, events, billing/rate reads), model discovery, saved history and funding recovery stay available while model invocation and paid dispatch remain gated. No amounts, merchant credentials or identities are returned.
 
 Implementation: `implemented`. Operation: `getPaymentReadiness`.
 
@@ -31331,12 +31457,12 @@ Content type: `application/json`.
           "internal_api_keys": {
             "type": "integer",
             "minimum": 0,
-            "description": "Administrator-managed connections attributed to direct upstream-funded internal use; not end-user BYOK self-service."
+            "description": "Historical administrator-managed connections attributed to direct account funding."
           },
           "internal_model_routes": {
             "type": "integer",
             "minimum": 0,
-            "description": "Saved internal-use model mappings, including disabled entries; not live verification or sellable inventory."
+            "description": "Historical direct account mappings, including disabled entries. Check live route eligibility separately."
           },
           "ready_offers": {
             "type": "integer",
@@ -34281,7 +34407,7 @@ HTTP 401: Invalid or expired administrative credential.
 
 `GET /api/v1/admin/providers/connections/{id}/models`
 
-Management reads include route eligibility in available, an owner_funded flag and the effective access_scope. Owner-funded routes use their funding account and are excluded from shared commercial supply and customer tariffs; personal scope restricts them to that account, while internal scope shares them with every organization on an Internal-use installation. Internal-scope and commercial routes honor their explicit public_catalog publication flag; personal routes remain private. Available does not establish upstream entitlement, service quality or commercial qualification. Requires installation administration or an explicitly granted platform administrator. These platform-only route prices are procurement configuration, not customer selling tariffs.
+Platform administration only. Management reads include route eligibility in available and historical ownership metadata in owner_funded and access_scope. Shared routes honor public_catalog. Legacy account-owned credentials remain restricted. Availability does not establish upstream entitlement or service quality. The prices on this endpoint are procurement configuration. Customer prices are published separately.
 
 Implementation: `implemented`. Operation: `listVendorModels`.
 
@@ -35712,13 +35838,20 @@ Content type: `application/json`.
         "string",
         "null"
       ],
-      "format": "uuid"
+      "format": "uuid",
+      "deprecated": true,
+      "description": "Omit for shared Providers. A non-null owner is rejected before discovery or storage."
     },
     "access_scope": {
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "enum": [
+        "commercial",
+        null
+      ],
+      "description": "Omit or set commercial for a shared Provider connection. Legacy direct account scopes are rejected."
     }
   }
 }
@@ -35818,7 +35951,7 @@ Content type: `application/json`.
 }
 ```
 
-HTTP 400: Invalid preset, API key, consent, or endpoint settings
+HTTP 400: Invalid ownership, preset, API key, consent or endpoint settings
 
 HTTP 401: Authentication required
 
@@ -37069,6 +37202,429 @@ HTTP 403: Platform administration required
 HTTP 400: Invalid source or adjustment
 
 HTTP 409: Stale revision or sync in progress
+
+## Inspect pending or reconciled platform probe expenses
+
+`GET /api/v1/admin/providers/connections/{id}/expenses`
+
+Platform administrators only. Pages contain up to 50 platform-paid records, newest first. Follow next_before as before. A missing client_request_id means no correlated receipt can be submitted. This endpoint never calls a Provider.
+
+Implementation: `implemented`. Operation: `listProviderProbeExpenses`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`before` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`status` (query, optional)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "pending",
+    "reconciled"
+  ],
+  "default": "pending"
+}
+```
+
+### Responses
+
+HTTP 200: A private page without request bodies or credentials
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data",
+    "next_before"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "job_id",
+          "vendor_revision",
+          "model_alias",
+          "upstream_model",
+          "currency",
+          "job_kind",
+          "job_status",
+          "reserved_bound_nanos",
+          "actual_cost_nanos",
+          "settlement_status",
+          "client_request_id",
+          "receipt_sha256",
+          "created_at",
+          "settled_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vendor_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "format": "int64"
+          },
+          "model_alias": {
+            "type": "string"
+          },
+          "upstream_model": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "job_kind": {
+            "type": "string"
+          },
+          "job_status": {
+            "type": "string"
+          },
+          "reserved_bound_nanos": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "actual_cost_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settlement_status": {
+            "type": "string",
+            "enum": [
+              "reconciliation_required",
+              "settled",
+              "released_not_executed"
+            ]
+          },
+          "client_request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "receipt_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "settled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      }
+    },
+    "next_before": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid input
+
+HTTP 401: An administrator credential is required
+
+HTTP 403: Platform administrator access is required
+
+HTTP 503: The database is unavailable or busy
+
+## Record a Provider statement for one uncertain platform expense
+
+`POST /api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile`
+
+Platform administrators only. Use the X-Client-Request-Id observed by the Provider, the SHA-256 of its request identifier in UTF-8 and the digest of the original receipt for this one request. The caller attests the source. Hashes detect reuse and do not authenticate the issuer. For executed requests include all five token counts, including cache reads and writes in prompt tokens and reasoning in completion tokens. For not_executed require explicit confirmation of non-execution, zero cost and null usage. Supply the exact purchase amount as a decimal string in nanounits. Only terminal jobs qualify. Exact repeats return the saved outcome. No inference, customer charge or route activation occurs.
+
+Implementation: `implemented`. Operation: `reconcileProviderProbeExpense`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`expense` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "job_id",
+    "vendor_revision",
+    "model_alias",
+    "upstream_model",
+    "currency",
+    "client_request_id",
+    "provider_request_id_sha256",
+    "receipt_sha256",
+    "provider_confirmed",
+    "outcome",
+    "actual_cost_nanos",
+    "usage"
+  ],
+  "properties": {
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "vendor_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "format": "int64"
+    },
+    "model_alias": {
+      "type": "string"
+    },
+    "upstream_model": {
+      "type": "string"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "client_request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider_request_id_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "receipt_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "provider_confirmed": {
+      "type": "boolean",
+      "enum": [
+        true
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "executed",
+        "not_executed"
+      ]
+    },
+    "actual_cost_nanos": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "usage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "prompt_tokens",
+            "cached_input_tokens",
+            "cache_write_tokens",
+            "completion_tokens",
+            "reasoning_tokens"
+          ],
+          "properties": {
+            "prompt_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "format": "int64"
+            },
+            "cached_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "format": "int64"
+            },
+            "cache_write_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "format": "int64"
+            },
+            "completion_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "format": "int64"
+            },
+            "reasoning_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "format": "int64"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Recorded or replayed expense
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "job_id",
+        "settlement_status",
+        "actual_cost_nanos",
+        "currency",
+        "receipt_sha256",
+        "replayed"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "settlement_status": {
+          "type": "string",
+          "enum": [
+            "settled",
+            "released_not_executed"
+          ]
+        },
+        "actual_cost_nanos": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "receipt_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid input
+
+HTTP 401: An administrator credential is required
+
+HTTP 403: Platform administrator access is required
+
+HTTP 404: No platform expense for this connection
+
+HTTP 409: Ineligible job, conflicting evidence or reused receipt
+
+HTTP 413: The statement exceeds 8192 bytes
+
+HTTP 503: The database is unavailable or busy
 
 ## Read the active routing generation
 
@@ -64182,7 +64738,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "internal"
       ],
       "readOnly": true,
-      "description": "Effective credential access scope. commercial is shared commercial supply; personal is restricted to its funding account; internal is an owner-funded credential shared with every organization while Internal use is active and restricted to its funding account in Resale."
+      "description": "Saved credential scope. New shared credentials use commercial. Legacy personal and internal entries retain historical ownership and do not grant access to another customer."
     },
     "supplier": {
       "type": [
@@ -64357,7 +64913,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "personal_organization_id": {
       "type": "string",
       "format": "uuid",
-      "description": "Internal use only: platform-administrator-selected account paying the Provider directly. Access scope is independent. Ownership is created atomically; routes remain owner-funded and do not require resale tariffs. Rejected in Resale mode."
+      "deprecated": true,
+      "description": "Legacy direct funding account. Omit this field. The shared Provider workflow rejects a non-null owner."
     },
     "access_scope": {
       "type": "string",
@@ -64365,7 +64922,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "personal",
         "internal"
       ],
-      "description": "Internal use only: explicit owner-funded credential access. personal restricts use to the funding account; internal shares the owner-funded credential with every organization while Internal use is active. Rejected in Resale mode, where connections are always shared commercial supply."
+      "deprecated": true,
+      "description": "Legacy owner access setting. Omit this field for shared Provider credentials."
     },
     "create_supplier": {
       "type": "boolean",

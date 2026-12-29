@@ -96,7 +96,8 @@ No path, query, or header parameters are declared.
     "personal_organization_id": {
       "type": "string",
       "format": "uuid",
-      "description": "Internal use only: platform-administrator-selected account paying the Provider directly. Access scope is independent. Ownership is created atomically; routes remain owner-funded and do not require resale tariffs. Rejected in Resale mode."
+      "deprecated": true,
+      "description": "Legacy direct funding account. Omit this field. The shared Provider workflow rejects a non-null owner."
     },
     "access_scope": {
       "type": "string",
@@ -104,7 +105,8 @@ No path, query, or header parameters are declared.
         "personal",
         "internal"
       ],
-      "description": "Internal use only: explicit owner-funded credential access. personal restricts use to the funding account; internal shares the owner-funded credential with every organization while Internal use is active. Rejected in Resale mode, where connections are always shared commercial supply."
+      "deprecated": true,
+      "description": "Legacy owner access setting. Omit this field for shared Provider credentials."
     },
     "create_supplier": {
       "type": "boolean",
@@ -201,7 +203,7 @@ Content type: `application/json`.
             "internal"
           ],
           "readOnly": true,
-          "description": "Effective credential access scope. commercial is shared commercial supply; personal is restricted to its funding account; internal is an owner-funded credential shared with every organization while Internal use is active and restricted to its funding account in Resale."
+          "description": "Saved credential scope. New shared credentials use commercial. Legacy personal and internal entries retain historical ownership and do not grant access to another customer."
         },
         "supplier": {
           "type": [

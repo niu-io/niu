@@ -278,11 +278,32 @@ reviewed bridge for overlap. Otherwise, if either image is incompatible,
 drain writers and use a coordinated maintenance window. Prepare a compatible
 forward fix before switching.
 
-The installer checks the installed image against a migrated backup during
-upgrade. Use `upgrade --require-rollback` to stop before changing the live image
-or applying migrations to the live database if that check fails. The default
-upgrade warns and continues. A schema match alone cannot confirm application
-compatibility. Exercise both versions with real traffic on an isolated copy.
+During upgrade the installer migrates a restored backup. Add
+`--require-rollback` to require the installed image to verify both the migrated
+schema and the encryption key before cutover. Without either rollback option
+the installer warns and continues if this check fails.
+
+If the installed image cannot serve the new schema, choose a separate release.
+Set `TARGET` and `STANDBY` to published version tags, then run
+
+```sh
+./scripts/install.sh upgrade --dir /opt/niu --version "$TARGET" --rollback-version "$STANDBY"
+./scripts/install.sh status --dir /opt/niu
+```
+
+The standby must have a published digest distinct from the target and pass
+both checks. The installer verifies the resolved Compose image before switching
+and compares the running container with Docker's local image ID after readiness.
+An override pinning the wrong image blocks the switch. Keep the service image
+bound to `NIU_IMAGE`.
+
+`NIU_PREVIOUS_IMAGE` and `NIU_PREVIOUS_BACKUP` describe the original installation.
+`NIU_ROLLBACK_IMAGE` and `NIU_ROLLBACK_VERSION` select the standby for
+`rollback` and automatic recovery. If startup fails before migration, the
+installer can also try the original image after checking the live database.
+An automatically recovered upgrade still returns a failure status. Recheck
+`status` before resuming traffic. Exercise both releases with real requests
+and inspect the resulting ledger on an isolated copy.
 
 For a restore drill, use a separate Compose project, port and database volume.
 Keep the restored database offline from other writers. The non-root gateway
@@ -332,15 +353,19 @@ python3 scripts/prepare-upgrade-bridge.py ../niu-bridge
 The script extracts the pinned 0.4.14 commit and verifies the exact target
 migration set. Keep the bridge binary separate from both release artifacts.
 Its serving startup and readiness accept the original checksums plus an
-ordered prefix of the reviewed additions (0504, then 0531 through 0536).
+ordered prefix of the reviewed additions (0504, then 0531 through 0538).
 Its offline schema check still requires the original database. Never use
 the bridge for migrations, restore jobs or general version downgrades.
 
 For the earlier 0.4.15 candidate at `23d358b6411e0ae2f76e10bab3098c86969817b7`,
 fetch that exact commit and add `--base-commit 23d358b6411e0ae2f76e10bab3098c86969817b7`
 to the preparation command. This build verifies receipts through 0534 as its
-baseline and accepts only 0535 followed by 0536 during expansion. Verify the
-running commit before choosing a base. Other builds require a separate review.
+baseline and accepts 0535 through 0538 in order during expansion.
+For the later base `c96dbeb54a267fa0e7b8c78548e9ce7816a97487`, use that
+commit with `--base-commit`. Its baseline includes 0536. The two additions
+update the text catalog trigger and add the platform receipt ledger. Neither
+rewrites existing business data. Verify the running commit before choosing a
+base. Other builds require a separate review.
 
 1. Rehearse on a restored copy. Exercise both gateways with real traffic and
    reconcile balances, holds, request receipts and stream completions.
@@ -359,3 +384,24 @@ running commit before choosing a base. Other builds require a separate review.
 The bridge retains the older feature set. Keep new policy publication and
 other new workflows closed until every request reaches the target version.
 The single-container installer does not build or deploy this bridge.
+
+### Standby for the fully upgraded schema
+
+For an image rollback after migration, prepare a separate build from the
+reviewed 0.4.15 source using the exact target migration files.
+
+```sh
+python3 scripts/prepare-upgrade-bridge.py ../niu-standby \
+  --base-commit c96dbeb54a267fa0e7b8c78548e9ce7816a97487 --standby
+(cd ../niu-standby && cargo build --locked --release -p niu-gateway)
+```
+
+This build reports `standby` in its version, has no automatic migration path,
+and refuses `--migrate-only`. Startup, readiness and offline inspections require
+the **complete** migration set through 0538. Give this build its own artifact
+identity, review its source and publish an independent digest before selecting
+it with `upgrade --rollback-version`. Qualify its application behavior on the
+migrated copy. During fallback, pause catalog refreshes and administrative
+changes until the new gateway is restored. Newer management APIs and offline
+completion recovery require the new gateway. The standby preserves the stored
+corrections and cannot issue new ones.

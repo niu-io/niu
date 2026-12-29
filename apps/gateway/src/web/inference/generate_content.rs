@@ -990,28 +990,12 @@ pub(super) async fn execute_generate_content_attempt(
     }
     let caller_completion_bound = validated.bound;
     if let Some(price) = &model.pricing {
-        let effective_max_output = model.effective_max_output_tokens();
-        if validated.bound.is_none() {
-            if let Some(object) = body.as_object_mut() {
-                let config = object
-                    .entry("generationConfig")
-                    .or_insert_with(|| json!({}));
-                if let Some(cfg_obj) = config.as_object_mut() {
-                    cfg_obj.insert("maxOutputTokens".into(), json!(effective_max_output));
-                }
-            }
-            validated.bound = Some(effective_max_output);
-        }
-        let bound = validated.bound.unwrap_or(effective_max_output);
-        let estimated_input = estimate_generate_content_input_bound(&body);
-        if bound > effective_max_output
-            || price.max_input_tokens <= 0
-            || estimated_input > price.max_input_tokens as usize
-        {
-            return Err(ApiError::invalid_request(
-                "GenerateContent exceeds the priced route's conservative input or output bound",
-            ));
-        }
+        apply_priced_bounds(
+            &mut body,
+            &mut validated,
+            price,
+            model.effective_max_output_tokens(),
+        )?;
     }
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
     let base = model
@@ -1172,32 +1156,6 @@ pub(super) async fn execute_generate_content_attempt(
         state.failures.fetch_add(1, Ordering::Relaxed);
     }
     Ok((dispatch, result))
-}
-
-fn estimate_generate_content_input_bound(body: &Value) -> usize {
-    fn walk(value: &Value, is_inline_data_field: bool) -> usize {
-        if is_inline_data_field {
-            return 1024;
-        }
-        match value {
-            Value::Null => 4,
-            Value::Bool(_) => 5,
-            Value::Number(_) => 8,
-            Value::String(s) => s.len().saturating_add(2),
-            Value::Array(items) => items.iter().fold(2usize, |acc, item| {
-                acc.saturating_add(walk(item, false)).saturating_add(1)
-            }),
-            Value::Object(map) => {
-                let is_inline_obj = map.contains_key("mimeType") && map.contains_key("data");
-                map.iter().fold(2usize, |acc, (k, v)| {
-                    acc.saturating_add(k.len())
-                        .saturating_add(4)
-                        .saturating_add(walk(v, is_inline_obj && k == "data"))
-                })
-            }
-        }
-    }
-    walk(body, false)
 }
 
 fn validate(body: &Value) -> Result<ValidatedGenerateContentRequest, ApiError> {
@@ -1564,4 +1522,130 @@ fn normalize(
         },
         projected.modality_details,
     ))
+}
+
+fn apply_priced_bounds(
+    body: &mut Value,
+    validated: &mut ValidatedGenerateContentRequest,
+    price: &crate::config::RoutePricing,
+    effective_max_output: i64,
+) -> Result<(), ApiError> {
+    let object = body
+        .as_object()
+        .ok_or_else(|| ApiError::invalid_request("Expected a JSON object"))?;
+    let estimated_input = crate::prompt_size::PromptSize::measure(
+        object,
+        crate::guardrails::input::Protocol::GenerateContent,
+    )
+    .input_tokens();
+    if price.max_input_tokens <= 0 || estimated_input > price.max_input_tokens as usize {
+        return Err(ApiError::invalid_request(
+            "GenerateContent exceeds the route's estimated input or configured output limit",
+        ));
+    }
+    if validated.bound.is_none() {
+        let remaining_context = price
+            .max_input_tokens
+            .saturating_sub(i64::try_from(estimated_input).unwrap_or(i64::MAX))
+            .max(1);
+        let default_output = effective_max_output.min(remaining_context);
+        if let Some(object) = body.as_object_mut() {
+            if !object.get("generationConfig").is_some_and(Value::is_object) {
+                object.insert("generationConfig".into(), json!({}));
+            }
+            if let Some(cfg_obj) = object
+                .get_mut("generationConfig")
+                .and_then(Value::as_object_mut)
+            {
+                cfg_obj.insert("maxOutputTokens".into(), json!(default_output));
+            }
+        }
+        validated.bound = Some(default_output);
+    }
+    let bound = validated.bound.unwrap_or(effective_max_output);
+    if bound > effective_max_output {
+        return Err(ApiError::invalid_request(
+            "GenerateContent exceeds the route's estimated input or configured output limit",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_price(max_input_tokens: i64, max_output_tokens: i64) -> crate::config::RoutePricing {
+        crate::config::RoutePricing {
+            currency: "USD".into(),
+            api_prompt_rate: 1_000_000,
+            api_completion_rate: 2_000_000,
+            cash_prompt_rate: 1_000_000,
+            cash_completion_rate: 2_000_000,
+            max_input_tokens,
+            max_output_tokens: Some(max_output_tokens),
+        }
+    }
+
+    #[test]
+    fn priced_bounds_use_prompt_size_for_admission_and_default_output() {
+        let price = test_price(31_744, 8_192);
+        let mut body = json!({
+            "contents": [{"role": "user", "parts": [{"text": "Reply 42."}]}],
+            "tools": [{
+                "functionDeclarations": [{
+                    "name": "render_deck",
+                    "description": "x".repeat(90_000),
+                    "parameters": {"type": "OBJECT"}
+                }]
+            }]
+        });
+        let mut validated = validate(&body).unwrap();
+        apply_priced_bounds(&mut body, &mut validated, &price, 8_192).unwrap();
+        let injected = body["generationConfig"]["maxOutputTokens"]
+            .as_i64()
+            .unwrap();
+        assert!(
+            (1_500..8_192).contains(&injected),
+            "default maxOutputTokens should be bounded by remaining context, got {injected}"
+        );
+        assert_eq!(validated.bound, Some(injected));
+
+        // Inline binary payload (>1 MiB) stays within token admission limit.
+        let large_png = "A".repeat(1_500_000);
+        let mut media_body = json!({
+            "contents": [{"role": "user", "parts": [
+                {"text": "Describe"},
+                {"inlineData": {"mimeType": "image/png", "data": large_png}}
+            ]}],
+            "generationConfig": null
+        });
+        let mut media_validated = validate(&media_body).unwrap();
+        let small_price = test_price(4_096, 1_024);
+        apply_priced_bounds(&mut media_body, &mut media_validated, &small_price, 1_024).unwrap();
+        assert_eq!(media_body["generationConfig"]["maxOutputTokens"], 1_024);
+
+        // Genuine over-limit text is refused before mutating generationConfig.
+        let mut over = json!({
+            "contents": [{"role": "user", "parts": [{"text": "a".repeat(120_000)}]}]
+        });
+        let mut over_validated = validate(&over).unwrap();
+        assert!(apply_priced_bounds(&mut over, &mut over_validated, &price, 8_192).is_err());
+        assert!(over.get("generationConfig").is_none());
+
+        // Non-positive max_input_tokens refuses admission.
+        let mut zero_body = json!({
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
+        });
+        let mut zero_validated = validate(&zero_body).unwrap();
+        assert!(
+            apply_priced_bounds(
+                &mut zero_body,
+                &mut zero_validated,
+                &test_price(0, 128),
+                128
+            )
+            .is_err()
+        );
+    }
 }

@@ -7,12 +7,11 @@ description: Connect upstream credentials and manage customer model routes.
 
 A **Provider** supplies model access through an upstream API service. One Provider can have multiple API credentials, each with its own adapter, endpoint, enabled state and model mappings. Its offers, agreed purchase rates and settlements belong to the same Provider. Provider finances and statistics are currently managed only by platform administrators; no Provider login role or portal is available.
 
-## Operating modes: Internal use and Resale
+## Check eligibility before sharing a model
 
-Niu supports two installation operating modes configured via `NIU_OPERATING_MODE`:
+All installations use account credit policies. A Provider key can authorize discovery without proving that inference works. Review the purchase terms, enable the intended route and offer, verify the current model with a bounded live request and publish a customer selling price. Check the assigned workspace and the customer’s credit before handing off access.
 
-- **Internal use (`NIU_OPERATING_MODE=internal`, default)**: Connects shared upstream Providers for your own organization's workspaces. Imported and enabled model routes are immediately available to authorized workspaces without configuring platform currency, payment gateways, customer selling prices, or commercial offer authorizations.
-- **Resale (`NIU_OPERATING_MODE=resale`)**: Operates Niu as a commercial multi-customer service. Before a customer workspace can call a shared Provider route, an administrator must publish the agreed Provider purchase rate, explicitly authorize the exact current offer revision for commercial use, and publish a customer selling price in **Admin → Pricing**.
+For API onboarding, omit `personal_organization_id` and `access_scope`. A request naming a direct funding account is rejected before the credential is saved or discovery starts. Existing credentials keep their recorded ownership.
 
 ## Before you connect
 
@@ -23,10 +22,10 @@ Set `NIU_VENDOR_ENCRYPTION_KEY` in the deployment secret store before saving cre
 For Jev, choose **TypeSafe** and enter the API key. Review the discovered models and input rates before authorizing a live decision. Use the published model ID with [System One](/docs/api/rest/createsystemone/) at `POST /v1/systemone`. Each request shares one state across its named questions. A saved key alone does not establish availability.
 
 1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**, **Google AI Studio**, **TypeSafe**, **OpenAI**, **Anthropic**, **Qwen (Qianwen AI)**, **Qwen (QwenCloud)**, **GLM**, **Volcengine Ark**, **MiniMax (minimax.io)**, **MiniMax (minimax.cn)**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint. Both Qwen and MiniMax run separate mainland and international platforms: pick **Qwen (Qianwen AI)** (`maas.qianwenaiapi.com`) or **MiniMax (minimax.cn)** for mainland China pay-as-you-go accounts, and **Qwen (QwenCloud)** (`maas.qwencloudapi.com`) or **MiniMax (minimax.io)** for international accounts; existing Alibaba Cloud Model Studio (`dashscope.aliyuncs.com` / `*.maas.aliyuncs.com`) connections remain supported, and API keys and balances are platform-bound. Subscription Token Plan keys (`sk-sp-`) are for compliant interactive coding/agent self-use on their dedicated endpoint rather than pay-as-you-go multi-tenant resale.
-2. For a prepared preset, enter your upstream API key and click **Connect and import models** to create the Provider, save the encrypted credential, verify the upstream catalog, and import discovered model routes in one step. Or open an existing Provider's **API keys** section to add a credential manually.
-3. Configure or review the upstream models exposed by that credential and the public model aliases you intend to offer. Select only capabilities supported by the actual model and adapter.
-4. Check the connection and inspect its result. Saving a credential or seeing a model in a catalog does not establish successful generation.
-5. Enable the intended mappings, grant the model to a workspace key, and make a bounded [test request](/docs/guides/api-quickstart/).
+2. Enter the key and confirm the connection. Track the saved credential and discovery job in **API keys & health**. On an uncertain response, read the saved job before submitting again.
+3. Review the discovered models, aliases, capabilities and costs in **Models and costs**. Keep the Provider’s quote, your purchase agreement and the customer selling price separate.
+4. Authorize a bounded verification for the selected model. Review the result and confirm the current offer. A change to a credential, endpoint or model can require fresh verification.
+5. Publish the standard price in **Admin → Pricing**. Grant access to the intended workspace key and make a bounded [test request](/docs/guides/api-quickstart/).
 
 Use the enabled Provider adapters offered by the configuration UI. Do not infer native protocol, video or tool support from a Provider name alone. [Model routes](/docs/configuration/models/) explains aliases, static configuration, managed-route precedence and capability declarations.
 
@@ -44,7 +43,7 @@ If discovery fails, inspect the error, fix the credential or endpoint, and retry
 
 ## Manage the Provider lifecycle
 
-Each Provider workspace is organized into three tabs — **Keys** (credential onboarding, standalone display-name rename, candidate-before-cutover key rotation, revision-pinned pause impact, pause/resume confirmation, and durable probe verification), **Terms** (account- and credential-revision-scoped deterministic procurement agreements parsed and previewed before explicit confirmation, plus model access and offer terms), and **Usage & settlements** (itemized per-attempt payable breakdowns separating supported vs. unsupported pricing dimensions, audited invoice reconciliation, 90-day consumption, payables, and payment history). There is no Provider `Members` section. Keep credential rotation, procurement agreements, and enabled-state changes strictly scoped to the selected credential or proven procurement account; they must not alter customer selling prices or unrelated credentials.
+Each Provider has four tabs. **Models and costs** shows model mappings, rates and purchase terms. **API keys & health** shows credential and verification status. **Usage & settlements** contains consumption, payables and payment history. **Settings** contains connection settings. Edit the key and endpoint separately. Check the selected credential and revision before confirming a replacement, pause or recovery.
 
 Keep customer selling prices separate from Provider procurement agreements and offers. Procurement rates, upstream expenses, itemized breakdowns, and platform margins belong strictly to authorized platform administration; customer APIs and reports expose customer charges only. Platform administrators manage financial and statistics records and can reconcile pending or uncertain payable breakdowns against actual supplier invoices without silently treating uncertain amounts as zero.
 
@@ -66,12 +65,11 @@ The [REST specification](/docs/api/rest/) and [NiuAdminClient](/docs/api/sdk/niu
 
 **模型供应商**（**Provider**）通过上游 API 服务提供模型访问能力。一个模型供应商可以配置多个 API 凭证，每个凭证都可以拥有各自独立的适配器、端点、启用状态和模型映射。其供应报价（offers）、约定采购费率及结算记录均归属于同一个模型供应商。模型供应商的财务与统计记录目前仅由平台管理员统一管理；系统不提供独立的模型供应商登录角色或供应商门户。
 
-## 运行模式：内部使用与商业转售
+## 共享模型前核对可用条件
 
-Niu 支持通过 `NIU_OPERATING_MODE` 配置两种安装实例运行模式：
+所有部署均按账户授信。密钥可以读取目录时，仍需核对采购约定、启用预期路由与报价、通过有界请求验证当前模型，并发布客户售价。交付访问权限前，核对工作空间权限和该客户的可用额度。
 
-- **内部使用（`NIU_OPERATING_MODE=internal`，默认）**：为您自身组织的工作空间连接共享上游模型供应商。导入并启用模型路由后，已授权的工作空间即可直接调用，无需配置平台结算币种、支付网关、客户销售价格或商业供应报价授权。
-- **商业转售（`NIU_OPERATING_MODE=resale`）**：将 Niu 作为面向多客户的商业化服务运行。在客户工作空间调用共享模型供应商路由之前，平台管理员必须先发布约定采购费率、针对当前确切的报价修订版本显式启用商业供应授权（commercial authorization），并在**管理后台 → 定价配置**（**Admin → Pricing**）中发布客户销售价格。
+使用 API 接入时，省略 `personal_organization_id` 和 `access_scope`。如果指定直接付款账户，系统会在保存凭据和启动发现任务前拒绝请求。已有凭据保留原有的归属记录。
 
 ## 连接前的准备
 
@@ -80,10 +78,10 @@ Niu 支持通过 `NIU_OPERATING_MODE` 配置两种安装实例运行模式：
 ## 连接模型供应
 
 1. 打开**管理后台 → 模型供应商**（**Admin → Providers**）并点击**新建模型供应商**（**New Provider**）。选择预设模板（**OpenRouter**、**FastRouter**、**BabelArk**、**Qiniu**、**DeepSeek**、**Google AI Studio**、**TypeSafe**、**OpenAI**、**Anthropic**、**Qwen (Qianwen AI)**、**Qwen (QwenCloud)**、**GLM**、**Volcengine Ark**、**MiniMax (minimax.io)**、**MiniMax (minimax.cn)**），或选择 **Custom** 配置任意 OpenAI 兼容、Anthropic Messages、New API 或 LiteLLM 端点。千问与 MiniMax 均区分国内与国际独立平台：国内按量付费账号请选择 **Qwen (Qianwen AI)**（`maas.qianwenaiapi.com`）或 **MiniMax (minimax.cn)**，国际站账号请选择 **Qwen (QwenCloud)**（`maas.qwencloudapi.com`）或 **MiniMax (minimax.io)**；存量阿里云百炼（`dashscope.aliyuncs.com` / `*.maas.aliyuncs.com`）连接继续兼容，且不同平台的密钥与余额不可混用。`sk-sp-` 套餐密钥仅限合规交互/自用场景并需使用专属 Token Plan 端点。
-2. 使用预设模板时，输入上游 API 密钥并点击**连接并导入模型**（**Connect and import models**），即可一步完成创建模型供应商、加密保存凭证、校验上游目录并导入所发现的模型路由；您也可以打开现有模型供应商的 **API 密钥**（**API keys**）部分手动添加凭证。
-3. 配置或核对该凭证所暴露的上游模型，以及您计划公开提供的模型别名。请仅勾选实际模型和适配器确实支持的能力。
-4. 执行连接检查并查看检查结果。保存凭证或在目录中看到某个模型，并不代表模型生成调用一定能够成功。
-5. 启用预期的模型映射，将该模型授权给工作空间密钥，并发起一次有界的[测试请求](/docs/guides/api-quickstart/)。
+2. 输入密钥并确认连接。在**密钥与健康**中查看已保存的凭据和发现任务。响应中断时，先读取已有任务再决定是否重试。
+3. 在**模型与成本**中核对模型、别名、能力和成本。区分公开报价、采购约定与客户售价。
+4. 授权对选定模型执行有费用上限的验证。检查结果并确认当前报价。换钥、更改端点或模型后可能需要重新验证。
+5. 在**管理后台 → 定价配置**中发布标准售价。将模型授权给指定的工作空间密钥，并发起一次有界的[测试请求](/docs/guides/api-quickstart/)。
 
 请使用配置界面中提供的已启用模型供应商适配器。切勿仅凭模型供应商名称就推断其支持原生协议、视频生成或工具调用。[模型路由](/docs/configuration/models/)详细说明了模型别名、静态配置、托管路由优先级以及能力声明。
 
@@ -101,7 +99,7 @@ OpenRouter 建议使用 `https://openrouter.ai/api/v1`。New API 和 LiteLLM 应
 
 ## 管理模型供应商生命周期
 
-每个模型供应商详情页分为三个标签页：**密钥**（一键接入与去重、独立修改密钥显示名称、候选验证后再原子切换的密钥轮换、基于修订版本的暂停影响预览与暂停/恢复确认，以及可持久追踪的核验进度）、**采购约定**（按采购账户或凭据修订版本隔离的确定性采购条款解析、预览确认、显式取消与历史保留，以及模型报价与访问范围）和**用量与结算**（区分受支持与未覆盖计价维度的逐笔应付分项明细、人工发票对账核销、近 90 天用量、应付账款与付款登记）。系统不提供供应商成员配置。凭据轮换、采购约定与启用状态变更均严格限定在所选凭据或已证实的采购账户范围内，绝不影响客户销售价格或其他凭据。
+每个供应商详情页有四个标签页。**模型与成本**展示模型映射、费率和采购约定。**密钥与健康**展示凭据与验证状态。**用量与结算**展示消耗、应付和付款历史。**设置**包含连接设置。密钥和端点分开编辑。确认换钥、暂停或恢复前，请核对目标凭据及其修订版本。
 
 请将面向客户的销售价格与模型供应商采购约定严格分开。采购费率、上游支出、分项应付明细与平台毛利仅限平台管理员查看；面向客户的接口与报表仅展示客户费用。金额尚不确定的分项应付会明确保持待对账状态，绝不静默归零，可由管理员依据实际供应商账单完成审计核销。
 

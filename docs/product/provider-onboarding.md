@@ -92,23 +92,19 @@ For a fixed schedule, send `settlement_quote` instead of `terms` on an active, s
 
 ## Cost evidence
 
-Track usage and Provider-based cost without charging the customer's Niu balance for owner-funded calls. Do not create customer tariffs, settlement liabilities, cash receipts or commercial revenue from this evidence.
+Use the published customer rate for each workspace charge and the request-bound purchase terms for procurement. Unlimited credit still produces a customer ledger entry. Preserve historical owner-funded usage as recorded. A catalog quote alone creates no customer tariff, settlement liability, cash receipt or commercial revenue.
 
 A Provider catalog quote is an advertised price, not an invoice. Record its source, currency, billing units and observation time. Where usable quantities and a matching quote exist, retain the price snapshot associated with the request and label the result as an estimate. Handle cached input, output, reasoning and other billed units according to that Provider's documented semantics. Unsupported or unpriced units leave coverage incomplete; missing prices are unknown rather than zero.
 
 A Provider-reported cost may be presented as reported cost only when the evidence identifies its scope and currency. Do not label an estimate as an actual charge, silently replace historical snapshots when prices change, mix currencies into one total, or treat incomplete subtotals as full coverage. Keep estimated and reported amounts separate to prevent double counting retries or attempts.
 
-An account may inspect its own owner-funded usage and expense evidence. This does not authorize access to platform procurement, other accounts' costs, Provider agreements or margins. Enforce ownership and serialization boundaries on the backend, including exports and agent APIs.
+Customer views expose customer usage and charges. Restrict Provider expenses, agreements, platform margins and other accounts’ records at the backend, including exports and agent APIs.
 
-## Optional commercial operation
+## Credit and access
 
-Commercial resale remains a separate workflow. An authorized platform administrator must enable an offer at its current agreed purchase rates; a connected key alone does not authorize resale or prove upstream access. Customer prices, workspace authorization, collection and settlement remain separate. Historical qualification reviews retain their original meaning and expiry. Do not migrate existing shared routes, invoices, prices or historical accounting into the default Internal use mode.
+Use the same Provider, standard price, customer, workspace and ledger flow for every deployment. Direct account assignment is a legacy operation. New onboarding must reject a requested direct funding account before saving, deduplicating or contacting the Provider. A saved credential alone cannot authorize service or prove upstream access. Preserve historical ownership, invoices, authorization revisions and their expiry.
 
-## Observed implementation boundary
-
-The 2026-11-01 implementation adds the prepared directory, key-first setup with atomic personal ownership, explicit idempotent private model import, and Internal use service eligibility without payment setup. Existing shared-creation defaults and commercial accounting remain compatible. This does not establish an actual upstream invoice or implement historical Provider-cost estimation. Staging deployment and live credentials remain separate acceptance evidence.
-
-Acceptance requires a fresh account with no configured Providers, preset selection and cancellation, ownership-safe save and uncertain-write recovery, model selection and pool use without resale setup, account isolation, usage/cost provenance, and unchanged commercial behavior. Inspect the actual desktop and narrow workflows and verify agent readback contracts before declaring this journey delivered.
+Verify the current offer, model and workspace grant. An approved credit line, noncash grant or funded balance can qualify the organization without an online payment integration. Recheck the current organization after a credit policy change or gift correction. Another organization’s funds never qualify it. Dispatch still reserves against the request’s own balance and limits. Verify admission, payment settlement and Provider reconciliation independently.
 
 Price-source evidence and unverified adapters are documented in [Provider price discovery](../reference/provider-price-discovery.md).
 
@@ -151,3 +147,39 @@ A model edit while a check is running can leave the new configuration awaiting v
 OpenAI-compatible chat probes and native Messages and Responses checks allow for up to 128 input tokens in their reservation, including the Provider's chat template. An OpenRouter Qwen3 check with optional reasoning requests a short visible reply and limits generation to 32 tokens including reasoning. It sends the template instruction and asks OpenRouter to disable reasoning on Chat and Responses. These instructions apply only to verification. Normal client requests keep their own choices.
 
 Provider-added input can exceed the allowance. A paid response can therefore cost more than its reservation. Niu records the actual cost even when a reply contains only reasoning, is from a different model or exceeds the token allowance. None of these replies qualifies the route. Missing settlement evidence leaves the expense pending reconciliation. If the actual cost exceeds the reservation, the job stops making paid requests and an automatic recovery grant that funded the overrun expires. Review the expense before starting a new job. Repeating the same idempotency key reads back the recorded result.
+
+### Reconcile a platform probe
+
+A completed job can still have an uncertain expense. The original probe result
+describes the verification attempt. Read the current expense separately using
+`GET /api/v1/admin/providers/connections/{id}/expenses`. The default page
+contains pending platform expenses. Follow `next_before` as `before` for older
+entries. Use `status=reconciled` to read completed corrections.
+
+Niu sends the opaque expense reference as `X-Client-Request-Id` on bounded
+probes. Match the reference recorded by the Provider, job, connection revision,
+exact model alias (including any protocol suffix), upstream model and currency.
+Leave the reservation open if the Provider cannot correlate the request,
+the original reference is absent, or any charge or required meter is unknown.
+A timeout, local disconnect or absence on a partial statement is inconclusive.
+
+An authorized platform administrator or its authorized agent can call
+`POST /api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile`.
+Retain the original per-request receipt outside Niu. Send its SHA-256 and
+the SHA-256 of the Provider request identifier encoded as UTF-8, both as
+lowercase hex. The caller attests the source with `provider_confirmed`. The
+digests detect reuse and allow subsequent comparisons. Niu does not verify
+the issuer's signature. Never send credentials, prompts or responses.
+
+- For `executed`, supply the exact purchase amount in currency nanounits
+  as a decimal integer string and all five usage meters. Prompt tokens include
+  cache reads and writes. Completion tokens include reasoning. The amount must
+  match the saved purchase schedule, including tiers and request fees.
+- For `not_executed`, require explicit Provider confirmation that the request
+  did not execute and incurred no charge. Send `"0"` and null usage.
+
+Only terminal jobs can be reconciled. An identical retry returns the original
+result. A conflicting statement or reused receipt is rejected. The correction
+updates the probe expense and job budget together. It does not grant new
+spending authority, qualify a route, retry inference or change a customer's
+balance. Recheck the expense after an interrupted administrative request.

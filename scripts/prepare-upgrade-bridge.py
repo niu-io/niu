@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = "d914742ba1c0c0c609d44696d78476088d3ed2ce"
 CANDIDATE = "23d358b6411e0ae2f76e10bab3098c86969817b7"
 # The earlier 0.4.15 candidate already carries migrations through 0534.
-FIRST_ADDITION = {BASE: 504, CANDIDATE: 535}
+LAST_SERVING = "c96dbeb54a267fa0e7b8c78548e9ce7816a97487"
+FIRST_ADDITION = {BASE: 504, CANDIDATE: 535, LAST_SERVING: 537}
 MIGRATIONS = Path("crates/storage/migrations")
 # SQLx uses SHA-384 of the exact SQL bytes. Do not discover or accept new
 # versions at build time. Each change needs a separate compatibility review.
@@ -29,6 +30,8 @@ APPROVED = {
     "0534_managed_route_evidence.sql": "f7c0f7840bcff269f027fe71b307c9616112a5366196d939a267ead75b01e65509cc583bff4698099b7f2ff5d5bdf1a7",
     "0535_service_policies.sql": "2c8cb48ecfaa1701529a363d08bf726822492fe35956ef4215755f71656edc1fe57d2152191226c581a5f2fdef4b91e3",
     "0536_catalog_evidence.sql": "2604abcada43eef9a754cd0998bb39b881ad79fca81207cdd381f6b12f2d0aa2cddfd17006b6098b22b5b59cfd817511",
+    "0537_text_catalog_continuity.sql": "863e6c10e9bacdcd2d452f77efc7f1b074e9196433c8f24e4ee7b7cb3aaa4f33ec7c0bdb2713437cd168563c7a0e6c49",
+    "0538_probe_reconciliation.sql": "5971fef7f7ca4cc0726c1a5786d4d737abc36f0964be92f7d509127010ca3c66864bac713658fb004704f3189976f3d9",
 }
 
 CONNECT = """        // Never migrate from the serving bridge, even on a fresh database.
@@ -87,7 +90,9 @@ def digests(directory: Path) -> dict[str, str]:
     return {p.name: sha384(p.read_bytes()).hexdigest() for p in directory.glob("*.sql")}
 
 
-def prepare(destination: Path, base: str) -> None:
+def prepare(destination: Path, base: str, standby: bool = False) -> None:
+    if standby and base != LAST_SERVING:
+        raise SystemExit("Only the last serving 0.4.15 base has an exact-schema standby.")
     if destination.exists() or destination.is_symlink():
         raise SystemExit("Choose an unused destination.")
     if destination.resolve().is_relative_to(ROOT):
@@ -95,14 +100,15 @@ def prepare(destination: Path, base: str) -> None:
     with tempfile.TemporaryDirectory(dir=destination.parent) as work:
         source = Path(work) / "bridge"
         source.mkdir(mode=0o700)
-        extract_and_patch(source, base)
+        extract_and_patch(source, base, standby)
         if destination.exists() or destination.is_symlink():
             raise SystemExit("The destination is already in use.")
         source.rename(destination)
-    print(f"Prepared the serving bridge for {base}. Use a distinct artifact name and retain the original.")
+    role = "exact-schema standby" if standby else "serving bridge"
+    print(f"Prepared the {role} for {base}. Use a distinct artifact name and retain the original.")
 
 
-def extract_and_patch(destination: Path, base: str) -> None:
+def extract_and_patch(destination: Path, base: str, standby: bool = False) -> None:
     with tempfile.TemporaryFile() as source:
         subprocess.run(
             ["git", "--no-replace-objects", "archive", "--format=tar", base],
@@ -127,6 +133,28 @@ def extract_and_patch(destination: Path, base: str) -> None:
     code = storage.read_text()
     start = code.index('        let skip_migrations = std::env::var("NIU_SKIP_STARTUP_MIGRATIONS")')
     end = code.index("    /// Explicit migration job entrypoint", start)
+    # A standby only accepts the complete upgraded database. A serving
+    # bridge accepts a checked prefix during expansion. Neither may migrate.
+    main = destination / "apps/gateway/src/main.rs"
+    cli = main.read_text()
+    migrate = cli.index('        if arguments.len() == 1 && arguments[0] == "--migrate-only" {')
+    finish = cli.index("\n        }", migrate)
+    label = "standby" if standby else "bridge"
+    cli = (cli[:migrate] + '        if arguments.len() == 1 && arguments[0] == "--migrate-only" {\n'
+           + '            return Err("Serving builds cannot migrate a database".into());' + cli[finish:])
+    main.write_text(cli.replace('println!("niu-gateway {} ({commit})"', 'println!("niu-gateway {} ' + label + ' ({commit})"'))
+    if standby:
+        for name, digest in additions.items():
+            sql = (ROOT / MIGRATIONS / name).read_bytes()
+            if sha384(sql).hexdigest() != digest:
+                raise SystemExit("The reviewed migration changed during preparation.")
+            (destination / MIGRATIONS / name).write_bytes(sql)
+        if digests(destination / MIGRATIONS) != expected:
+            raise SystemExit("Unexpected standby migration set.")
+        storage.write_text(code[:start] + CONNECT.replace(
+            "require_bridge_schema", "require_current_inspection_schema"
+        ) + code[end:])
+        return
     code = code[:start] + CONNECT + code[end:]
     start = code.index("        let applied: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(")
     end = code.index("        let expected: Vec<_> = MIGRATOR", start)
@@ -149,5 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path, help="new source directory outside your checkout")
     parser.add_argument("--base-commit", choices=tuple(FIRST_ADDITION), default=BASE,
                         help="Reviewed source commit matching the running gateway (default 0.4.14)")
+    parser.add_argument("--standby", action="store_true",
+                        help="Require the exact upgraded schema on the last serving 0.4.15 source")
     args = parser.parse_args()
-    prepare(args.destination, args.base_commit)
+    prepare(args.destination, args.base_commit, args.standby)

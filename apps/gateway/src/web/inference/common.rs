@@ -992,34 +992,39 @@ fn walk_prompt_value(value: &Value, text_bytes: &mut usize, media_items: &mut us
     }
 }
 
-fn collect_prompt_footprint(
-    body: &Value,
-    protocol: crate::guardrails::input::Protocol,
-    text_bytes: &mut usize,
-    media_items: &mut usize,
-) {
+// Keep the separate accounting for embedding, decision and video payloads.
+fn estimated_hold(body: &Value, protocol: crate::guardrails::input::Protocol) -> i64 {
     use crate::guardrails::input::Protocol;
+    let mut text_bytes = 0usize;
+    let mut media_items = 0usize;
     let fields: &[&str] = match protocol {
-        Protocol::Chat => &["messages", "tools", "tool_choice", "response_format"],
-        Protocol::Responses => &["input", "instructions", "tools", "tool_choice", "text"],
-        Protocol::Messages => &["system", "messages", "tools", "tool_choice"],
-        Protocol::GenerateContent => &["systemInstruction", "contents", "tools", "toolConfig"],
         Protocol::Embeddings => &["input"],
         Protocol::Decisions => &["state", "questions"],
-        Protocol::VideoText => {
-            walk_prompt_value(body, text_bytes, media_items);
-            return;
+        Protocol::VideoText => &[],
+        Protocol::Chat | Protocol::Messages | Protocol::Responses | Protocol::GenerateContent => {
+            if let Some(object) = body.as_object() {
+                return crate::prompt_size::PromptSize::measure(object, protocol).hold_tokens();
+            }
+            &[]
         }
     };
-    let Some(object) = body.as_object() else {
-        walk_prompt_value(body, text_bytes, media_items);
-        return;
-    };
-    for field in fields {
-        if let Some(value) = object.get(*field) {
-            walk_prompt_value(value, text_bytes, media_items);
+    if fields.is_empty() || !body.is_object() {
+        walk_prompt_value(body, &mut text_bytes, &mut media_items);
+    } else {
+        for field in fields {
+            if let Some(value) = body.get(*field) {
+                walk_prompt_value(value, &mut text_bytes, &mut media_items);
+            }
         }
     }
+    let text_tokens = i64::try_from(text_bytes.div_ceil(3)).unwrap_or(i64::MAX);
+    let media_tokens = i64::try_from(media_items)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(TOKENS_PER_MEDIA_ITEM);
+    text_tokens
+        .saturating_add(media_tokens)
+        .saturating_add(PROMPT_SAFETY_MARGIN_TOKENS)
+        .max(1)
 }
 
 /// Estimate prompt tokens from actual request text bytes and media attachments
@@ -1031,17 +1036,7 @@ pub(crate) fn estimate_prompt_tokens(
     protocol: crate::guardrails::input::Protocol,
     max_input_tokens: Option<i64>,
 ) -> i64 {
-    let mut text_bytes = 0usize;
-    let mut media_items = 0usize;
-    collect_prompt_footprint(body, protocol, &mut text_bytes, &mut media_items);
-    let text_tokens = i64::try_from(text_bytes.div_ceil(3)).unwrap_or(i64::MAX);
-    let media_tokens = i64::try_from(media_items)
-        .unwrap_or(i64::MAX)
-        .saturating_mul(TOKENS_PER_MEDIA_ITEM);
-    let estimated = text_tokens
-        .saturating_add(media_tokens)
-        .saturating_add(PROMPT_SAFETY_MARGIN_TOKENS)
-        .max(1);
+    let estimated = estimated_hold(body, protocol);
     match max_input_tokens {
         Some(limit) if limit > 0 => estimated.clamp(1, limit),
         Some(0) => 0,
@@ -2630,5 +2625,47 @@ mod upstream_rejection_tests {
         assert_eq!(extract_completion_id(&json!({"id": "   "})), None);
         assert_eq!(extract_completion_id(&json!({"id": "bad\nid"})), None);
         assert_eq!(extract_completion_id(&json!({"choices": []})), None);
+    }
+
+    #[test]
+    fn estimate_prompt_tokens_shares_protocol_footprint_for_holds() {
+        use crate::guardrails::input::Protocol;
+
+        let large_blob = "A".repeat(200_000);
+        for (protocol, body) in [
+            (
+                Protocol::Chat,
+                json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{large_blob}")}}]}]}),
+            ),
+            (
+                Protocol::Responses,
+                json!({"input":[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":format!("data:image/png;base64,{large_blob}")}]}]}),
+            ),
+            (
+                Protocol::Messages,
+                json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":large_blob}}]}]}]}),
+            ),
+            (
+                Protocol::GenerateContent,
+                json!({"contents":[{"role":"user","parts":[{"functionResponse":{"name":"shot","response":{"ok":true},"parts":[{"inlineData":{"mimeType":"image/png","data":large_blob}}]}}]}]}),
+            ),
+        ] {
+            let hold = estimate_prompt_tokens(&body, protocol, Some(31_744));
+            assert!(
+                (2_000..2_200).contains(&hold),
+                "protocol {protocol:?} hold should exclude inline binary data, got {hold}"
+            );
+        }
+
+        // Large text prompt is clamped by max_input_tokens when provided.
+        let huge_chat = json!({"messages":[{"role":"user","content":"z".repeat(200_000)}]});
+        assert_eq!(
+            estimate_prompt_tokens(&huge_chat, Protocol::Chat, Some(31_744)),
+            31_744
+        );
+        assert_eq!(
+            estimate_prompt_tokens(&huge_chat, Protocol::Chat, Some(0)),
+            0
+        );
     }
 }

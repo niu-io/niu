@@ -192,7 +192,7 @@ fn responses_contract_bounds_text_inputs_and_validates_output_items() {
         "metadata":{"source":"test"},"user":"account-1"
     });
     let bounds = validate_responses_request(&mut body, Some(&price)).unwrap();
-    assert_eq!(bounds.input_bytes, 10);
+    assert_eq!(bounds.estimated_input_tokens, 4);
     assert_eq!(bounds.max_output_tokens, Some(10));
     assert_eq!(body["max_output_tokens"], 10);
 

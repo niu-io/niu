@@ -500,7 +500,7 @@ fn billing_and_pricing_routes(app: Router<AppState>) -> Router<AppState> {
     .route("/api/v1/admin/customers",
         get(crate::billing::platform_accounts::list)
             .post(crate::billing::platform_accounts::onboard_customer)
-            .layer(axum::extract::DefaultBodyLimit::max(8192)),
+            .layer(DefaultBodyLimit::max(8192)),
     )
     .route("/api/v1/admin/customers/availability",
         get(crate::billing::platform_accounts::check_customer_email_availability),
@@ -1127,6 +1127,10 @@ fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
             .layer(DefaultBodyLimit::max(16 * 1024)),
     )
     .route(
+        "/api/v1/workspaces/{workspace}/keys/lookup/{reference}",
+        get(crate::admin::workspace_aliases::lookup_key),
+    )
+    .route(
         "/api/v1/workspaces/{workspace}/keys/requests/{request}",
         get(crate::admin::workspace_aliases::key_request_status),
     )
@@ -1738,6 +1742,15 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
             get(crate::vendors::list_model_health)
                 .post(crate::vendors::probe_model_health)
                 .delete(crate::vendors::clear_model_health),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/expenses",
+            get(crate::vendors::probe_receipts::list),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile",
+            axum::routing::post(crate::vendors::probe_receipts::reconcile)
+                .layer(DefaultBodyLimit::max(8192)),
         )
         .route(
             "/api/v1/admin/providers/connections/{id}/protocols",
