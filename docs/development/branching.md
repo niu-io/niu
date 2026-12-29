@@ -54,6 +54,23 @@ Keep the distribution case open until both its pre-tag installation checks and
 its published-artifact checks have passed. If publication or retrieval fails,
 keep production on its current revision and preserve the tag.
 
+## Upgrade verification
+
+Use a full checkout with tags. Run `python3 scripts/release-version.py upgrade-base`
+to see the historical source selected for container upgrades and migration
+checks. Both workflows select the same stable release commit. A historical tag
+on a production merge is eligible when its second parent belongs to the
+current history and its tree is exactly the tree that was shipped. The
+historical container reports that tagged commit in `--version`.
+
+When the previous package supports saved prices, the isolated recovery run
+saves a live Provider source and an override before making the first backup.
+The upgrade, rollback and recovery must all preserve that source. Another
+Provider receives a new source after upgrade. Verify that restoring the old
+backup removes the new source and restoring the new backup recovers it.
+Pull requests changing the package workflow, release version resolver or live
+upgrade scripts also run this check.
+
 ## Staging gate before production
 
 Promotion of `release/<minor>` into `main` requires all of the following:

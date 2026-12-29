@@ -264,6 +264,45 @@ def resolve_previous_tag(target_tag: str, root: Path = ROOT) -> str | None:
     return tags[-1] if tags else None
 
 
+def upgrade_base(root: Path = ROOT) -> str | None:
+    """Return the stable release commit whose data this checkout must upgrade."""
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    def is_ancestor(commit: str) -> bool:
+        result = subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=root)
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+        return result.returncode == 0
+
+    if git("rev-parse", "--is-shallow-repository") != "false":
+        raise RuntimeError("Upgrade qualification needs full history and tags")
+    head = git("rev-parse", "HEAD")
+    version, _, prerelease = parse_version(git("show", "HEAD:VERSION")).partition("-")
+    target = tuple(map(int, version.split(".")))
+    for tag in reversed(list_semver_tags(root)):
+        if "-" in tag:
+            continue
+        number = tuple(map(int, tag[1:].split(".")))
+        if number > target or (number == target and prerelease):
+            continue
+        commit, tree, *parents = git(
+            "show", "-s", "--format=%H %T %P", f"refs/tags/{tag}^{{commit}}"
+        ).split()
+        if commit == head:
+            continue
+        if not is_ancestor(commit):
+            # Older production tags can sit on the promotion merge. Only
+            # accept a merge that shipped the exact integrated source tree.
+            if len(parents) != 2 or parents[1] == head or not is_ancestor(parents[1]):
+                continue
+            if tree != git("rev-parse", f"{parents[1]}^{{tree}}"):
+                continue
+        print(f"Upgrade baseline: {tag} ({commit})", file=sys.stderr)
+        return commit
+    return None
+
+
 def collect_commits(rev_range: str, root: Path = ROOT) -> list[tuple[str, str]]:
     result = subprocess.run(
         ["git", "log", "--no-merges", "--pretty=format:%h%x09%s", rev_range],
@@ -573,6 +612,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    subparsers.add_parser("upgrade-base", help="print the prior stable commit for upgrade checks")
     check_parser = subparsers.add_parser("check", help="verify version consistency")
     check_parser.add_argument("--tag", help="optional Git tag (e.g. v0.2.0) to verify against VERSION")
 
@@ -594,6 +634,9 @@ def main() -> int:
 
     args = parser.parse_args()
     try:
+        if args.command == "upgrade-base":
+            print(upgrade_base() or "")
+            return 0
         if args.command == "check":
             return check_versions(args.tag)
         if args.command == "notes":
