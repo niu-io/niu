@@ -1149,6 +1149,24 @@ impl Store {
         accrual.and(cost)
     }
 
+    /// Record one authenticated gateway observation, including its lookup ID,
+    /// in one transaction. Only the original database bindings determine price,
+    /// account and settlement. The exact same observation can safely resume
+    /// after an ambiguous commit or an interruption between ledger phases.
+    pub async fn record_gateway_receipt(
+        &self,
+        receipt: &crate::GatewayReceipt,
+    ) -> Result<(), StoreError> {
+        let completion = receipt.completion();
+        let scope = completion.scope;
+        let ids = [completion.attempt_id];
+        self.record_completions(vec![completion], Some(receipt))
+            .await?;
+        let accrual = self.accrue_gateway_ledgers(&ids).await;
+        let cost = self.settle_gateway_batch(scope, &ids).await;
+        accrual.and(cost)
+    }
+
     /// Persist a bounded set of provider completions first, then settle all
     /// held reservations in one workspace transaction. Keeping these phases
     /// separate means a settlement failure never discards usage evidence.

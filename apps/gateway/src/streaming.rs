@@ -479,11 +479,11 @@ impl StreamAttempt {
 
     async fn complete_observation(self, observation: StreamCompletion) {
         let writes = self.diagnostic_writes.clone();
-        let task = writes.spawn(self.persist_observation(observation));
+        let task = writes.spawn(self.persist_observation(observation, true));
         crate::admission::wait_for_completion(&writes, task).await;
     }
 
-    async fn persist_observation(self, observation: StreamCompletion) {
+    async fn persist_observation(self, observation: StreamCompletion, terminal: bool) {
         let StreamCompletion {
             usage,
             provider_model,
@@ -493,49 +493,28 @@ impl StreamAttempt {
             finish_reasons,
             invalid_output,
         } = observation;
-        if let Some(cid) = completion_id.as_deref()
-            && crate::admission::persist_completion_id(&self.store, self.scope, self.id, cid)
-                .await
-                .is_err()
-        {
-            tracing::warn!(attempt_id = %self.id, "stream completion_id could not be saved");
-        }
-        if !modality_details.is_empty()
-            && self
-                .store
-                .save_request_modality_token_details(self.id, &modality_details)
-                .await
-                .is_err()
-        {
-            tracing::warn!(attempt_id = %self.id, "stream modality token details could not be saved before settlement");
-        }
-        let result = if self.priced {
-            self.gateway_writes
-                .complete_priced(crate::admission::PricedGatewayCompletion {
-                    finish_reasons,
-                    scope: self.scope,
-                    attempt_id: self.id,
-                    usage,
-                    provider_model,
-                    token_categories,
-                })
-                .await
+        let source = if terminal && !invalid_output {
+            crate::admission::Observation::TerminalStream
         } else {
-            self.gateway_writes
-                .complete_unpriced(niu_storage::GatewayCompletion {
+            crate::admission::Observation::PartialStream
+        };
+        self.gateway_writes
+            .persist_observation(
+                &self.store,
+                niu_storage::GatewayCompletion {
                     finish_reasons,
                     scope: self.scope,
                     attempt_id: self.id,
                     usage,
                     provider_model,
                     token_categories,
-                })
-                .await
-        };
-        if result.is_err() {
-            tracing::error!(attempt_id = %self.id, priced = self.priced,
-                "stream completion writer is unavailable; durable execution and reservations remain unresolved");
-        }
+                },
+                completion_id,
+                modality_details,
+                self.priced,
+                source,
+            )
+            .await;
         if invalid_output {
             self.failures.fetch_add(1, Ordering::Relaxed);
             if self
@@ -672,7 +651,7 @@ impl Drop for PendingStreamAttempt {
                 } else {
                     completion_id.or(observation.completion_id)
                 };
-                writes.spawn(context.persist_observation(observation));
+                writes.spawn(context.persist_observation(observation, false));
             } else {
                 writes.spawn(persist_stream_failure_inner(
                     context,

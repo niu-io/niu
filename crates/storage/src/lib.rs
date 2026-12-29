@@ -156,6 +156,8 @@ mod background_work;
 mod balance_policy_history;
 mod balance_reservations;
 mod completion_connection;
+mod completion_receipt;
+pub use completion_receipt::GatewayReceipt;
 mod financial_recovery;
 mod financial_transactions;
 pub(crate) use financial_transactions::{commit_tx, rollback_tx};
@@ -568,9 +570,9 @@ pub enum GatewayAdmissionStatus {
     AccountUnavailable,
 }
 
-/// Completion evidence for a previously committed gateway attempt. If this
-/// buffered write is lost on process failure, the durable attempt remains
-/// `may_have_executed` and therefore visibly unresolved.
+/// Completion evidence for a previously committed gateway attempt. Without
+/// a durable observation (in PostgreSQL or an enabled journal), a process
+/// failure can leave this attempt visibly unresolved as `may_have_executed`.
 #[derive(Clone)]
 pub struct GatewayCompletion {
     pub finish_reasons: Option<Vec<RequestChoiceFinish>>,
@@ -1676,6 +1678,14 @@ impl Store {
         &self,
         completions: Vec<GatewayCompletion>,
     ) -> Result<(), StoreError> {
+        self.record_completions(completions, None).await
+    }
+
+    async fn record_completions(
+        &self,
+        completions: Vec<GatewayCompletion>,
+        receipt: Option<&GatewayReceipt>,
+    ) -> Result<(), StoreError> {
         const MAX_BATCH_SIZE: usize = 64;
         if completions.is_empty() || completions.len() > MAX_BATCH_SIZE {
             return Err(StoreError::InvalidGatewayAdmissionBatch);
@@ -1731,6 +1741,9 @@ impl Store {
         }
 
         let mut tx = self.begin_completion_recording(attempt_ids[0]).await?;
+        if let Some(receipt) = receipt {
+            receipt.bind_metadata(&mut tx).await?;
+        }
         let updated: Vec<Uuid> = sqlx::query_scalar(
             r#"
                 WITH input AS MATERIALIZED (

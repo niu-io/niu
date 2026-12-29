@@ -18,6 +18,96 @@ preserves the original completion timestamp. Completion replay does not resubmit
 inference. Priced and unpriced fallback no longer treat an unverified conflict as
 success; accounting recovery remains a separate durable process.
 
+## Optional local journal for terminal receipts
+
+A gateway can retain a completed observation on a private persistent volume
+while PostgreSQL is unavailable. This is off by default. Use one directory
+per gateway process. A replacement must be able to mount the same directory
+with the same key and reach the original database. An ephemeral filesystem
+cannot provide this guarantee.
+
+1. On a Unix host, prepare a dedicated empty directory owned by the gateway
+   user with mode `0700`. Use a canonical absolute path. The filesystem must
+   support exclusive advisory locks and durable file and directory sync.
+2. Set `NIU_COMPLETION_JOURNAL_DIR` to that path and
+   `NIU_COMPLETION_JOURNAL_KEY` to standard base64 for 32 fresh random
+   bytes. Supply the key through the deployment secret manager. Keep it
+   independent of the vendor encryption key. Never put the key on the volume,
+   in a command line, or in source control.
+3. Start the gateway. Confirm the `completion journal enabled` log and its
+   pending count. Missing pairs, incompatible permissions, an owner conflict
+   or an incorrect key fail startup. The all-zero filename is the key check.
+   Leave it in place. Multiple gateways may share PostgreSQL, each with its
+   own volume.
+
+The buffered and streaming gateway paths journal terminal observations with
+consistent completion IDs and provider-reported totals. The encrypted record
+includes scope, attempt and completion IDs, token totals, reported categories,
+modality details, the reported model and normalized finish reasons. It has no
+request or reply body, credential, tariff, customer balance or payment
+instruction. Payload opt-out still applies. An interrupted or invalid stream,
+an ambiguous ID or absent totals cannot supply a terminal journal receipt.
+Normal accounting can still retain independent evidence for those requests.
+
+The gateway writes and syncs an authenticated encrypted file before submitting
+that observation to PostgreSQL. The database transaction checks the dispatched
+attempt, workspace and existing evidence, then records the lookup ID, usage
+and metadata together. The original pinned revisions control each ledger.
+The gateway removes the file once the database operations return successfully.
+Check the actual ledger for missing billable categories or unresolved charges.
+A successful HTTP response or an empty directory alone does not prove a debit.
+
+Recovery starts on launch. One worker considers up to 16 queued files every
+five seconds. The worker and live writes together use at most four concurrent
+receipt writes to PostgreSQL. A temporary database error queues the same
+observation again. Invalid files or conflicting evidence stay on disk for
+operator review. The worker never resubmits inference, estimates quantities,
+or releases a hold on elapsed time alone.
+
+### Operator checks and rollback
+
+- Monitor disk space, ownership, the pending file count, and log messages
+  containing `retained for operator review`, `completion journal unavailable`
+  or `cleanup needs review`. The directory holds up to 4,096 receipts of
+  at most 64 KiB each, plus the key check and filesystem overhead. A full or
+  unwritable journal falls back to the regular database writer. Restore storage
+  promptly. Observations in this interval can be lost on a crash.
+- Keep the volume and key for every unresolved record. Compare the original
+  attempt and generation lookup, pinned prices, provider statement, customer
+  debit, procurement entry and outstanding holds. Handle disagreements through
+  audited reconciliation. Do not edit or copy receipts between installations.
+- Before changing the key, retiring a gateway or rolling back to a version
+  without journaling, drain traffic and confirm settlement and an empty queue.
+  Stop the process, keep the old volume and key paired, and provision a new
+  empty directory for a new key. Omit both settings to disable the journal.
+- A process can still die before a terminal observation is synced. A delayed
+  write can outlive the response wait. A missing or damaged volume, lost key
+  or absent observation leaves the attempt dependent on other evidence. Check
+  the original Provider record before resolving any outstanding liability.
+
+### Qualify a deployment
+
+Use a disposable gateway, a separate PostgreSQL installation and an actual
+inference server. Keep the journal volume across process restarts.
+
+1. Issue one scoped key per caller and record account balances and price
+   revisions. Send unique prompts with `X-Niu-Log-Payloads: false`. Capture
+   the actual upstream totals, returned text, attempt ID and completion ID.
+2. Interrupt only the isolated PostgreSQL connection after dispatch. Withhold
+   database access until after the response is delivered, then stop the
+   disposable gateway abruptly. Repeat with a stream. In a separate run keep
+   the process alive through a database outage longer than the reconnect
+   window.
+3. Reconnect PostgreSQL and restart the gateway. Check both IDs through
+   `/v1/generations/{id}` and the completion ID through `/v1/generation?id=…`.
+   Verify one dispatch, one debit and one Provider accrual at the pinned
+   revisions, closed reservations, absent payloads and unchanged unrelated
+   accounts. Restart the database and repeat the independent read.
+4. Repeat recovery of the original authenticated record in that isolated
+   installation. Check that no posting, amount or timestamp changes. Withhold
+   a different receipt or introduce a conflicting lookup ID on the isolated
+   attempt. It must stay unresolved without an automatic debit or refund.
+
 ## Temporary contention during completion
 
 Both gateway completion writers keep the original observation while splitting a
@@ -36,7 +126,7 @@ within four seconds of the first individual write. In-flight database operations
 keep their own timeouts. See the [PostgreSQL error codes](https://www.postgresql.org/docs/17/errcodes-appendix.html)
 and [transaction retry guidance](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html).
 
-The original completion ID also has a separate, scoped write. Buffered responses,
+Outside the journal path, the completion ID has a separate, scoped write. Buffered responses,
 streams and interrupted streams use the same retry policy for that write. This
 keeps the returned ID usable with both generation lookup endpoints when a short
 lock previously prevented the ID from being saved. The ID may still be absent
@@ -44,8 +134,9 @@ if the upstream did not provide a consistent value or the write never succeeded.
 Use the Niu attempt ID to check the ledger in that case. An ID alone does not
 establish usage or authorize a charge.
 
-Replaying a storage write never dispatches inference. A conflicting receipt,
-unknown commit outcome or missing usage alone cannot trigger a retry. Each ledger still checks its own immutable posting. Once the observation
+Replaying a storage write never dispatches inference. In the ordinary writer,
+a conflicting receipt, unknown commit outcome or missing usage alone cannot
+trigger a retry. Each ledger still checks its own immutable posting. Once the observation
 is durable, ordinary financial recovery can finish missing postings.
 
 A prolonged outage, an exhausted write budget or a stopped process can still

@@ -2100,6 +2100,11 @@ pub(super) async fn finalize_response(
             // Capture real upstream completion_id before output guardrails can
             // withhold or replace the response body so paid accounting evidence
             // is never lost.
+            let modalities = result
+                .response
+                .extensions_mut()
+                .remove::<Vec<niu_storage::ModalityTokenDetail>>()
+                .unwrap_or_default();
             let pre_guardrail_completion_id = result
                 .response
                 .extensions()
@@ -2127,55 +2132,25 @@ pub(super) async fn finalize_response(
             let token_categories = result.token_categories;
             let usage = result.usage;
             let provider_model = result.provider_model;
-            let completion = state
-                .diagnostic_writes
-                .spawn(async move {
-                    if priced {
-                        if gateway_writes
-                            .complete_priced(crate::admission::PricedGatewayCompletion {
-                                finish_reasons,
-                                token_categories,
-                                scope,
-                                attempt_id,
-                                usage,
-                                provider_model,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            tracing::error!(
-                                attempt_id = %attempt_id,
-                                "priced gateway completion writer is unavailable; the durable reservation remains unresolved"
-                            );
-                        }
-                    } else if gateway_writes
-                        .complete_unpriced(niu_storage::GatewayCompletion {
+            let completion = state.diagnostic_writes.spawn(async move {
+                gateway_writes
+                    .persist_observation(
+                        &store,
+                        niu_storage::GatewayCompletion {
                             finish_reasons,
                             token_categories,
                             scope,
                             attempt_id,
                             usage,
                             provider_model,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        tracing::error!(
-                            attempt_id = %attempt_id,
-                            "unpriced completion writer is unavailable; the durable request remains unresolved"
-                        );
-                    }
-                    if let Some(cid) = completion_id
-                        && crate::admission::persist_completion_id(&store, scope, attempt_id, &cid)
-                            .await
-                            .is_err()
-                    {
-                        tracing::warn!(
-                            attempt_id = %attempt_id,
-                            "completion id metadata could not be saved"
-                        );
-                    }
-                });
+                        },
+                        completion_id,
+                        modalities,
+                        priced,
+                        crate::admission::Observation::Buffered,
+                    )
+                    .await;
+            });
             crate::admission::wait_for_completion(&state.diagnostic_writes, completion).await;
             if priced
                 && let Ok(Ok(Some(charge))) = tokio::time::timeout(

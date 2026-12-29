@@ -23,6 +23,7 @@ const MAX_IN_FLIGHT_BATCHES: usize = 4;
 #[allow(dead_code)]
 #[derive(Clone)]
 pub(crate) struct GatewayWrites {
+    pub(crate) journal: Option<Arc<crate::completion_journal::Journal>>,
     admissions: mpsc::Sender<AdmissionCommand>,
     completions: mpsc::Sender<CompletionCommand>,
     priced_completions: mpsc::Sender<PricedCompletionCommand>,
@@ -41,17 +42,14 @@ enum CompletionCommand {
 }
 
 enum PricedCompletionCommand {
-    Complete(PricedGatewayCompletion, oneshot::Sender<bool>),
+    Complete(GatewayCompletion, oneshot::Sender<bool>),
     Shutdown(oneshot::Sender<()>),
 }
 
-pub(crate) struct PricedGatewayCompletion {
-    pub(crate) finish_reasons: Option<Vec<niu_storage::RequestChoiceFinish>>,
-    pub(crate) token_categories: Option<niu_storage::RequestTokenCategories>,
-    pub(crate) scope: niu_storage::TenantScope,
-    pub(crate) attempt_id: Uuid,
-    pub(crate) usage: Option<(u64, u64)>,
-    pub(crate) provider_model: Option<String>,
+pub(crate) enum Observation {
+    Buffered,
+    TerminalStream,
+    PartialStream,
 }
 
 #[allow(dead_code)]
@@ -115,6 +113,7 @@ impl GatewayWrites {
             inference_in_flight.clone(),
         ));
         Self {
+            journal: None,
             admissions: admission_sender,
             completions: completion_sender,
             priced_completions: priced_completion_sender,
@@ -170,6 +169,59 @@ impl GatewayWrites {
         }
     }
 
+    /// Buffered and streaming adapters share the terminal receipt boundary.
+    /// Partial observations keep their existing best-effort handling.
+    pub(crate) async fn persist_observation(
+        &self,
+        store: &Store,
+        completion: GatewayCompletion,
+        completion_id: Option<String>,
+        modalities: Vec<niu_storage::ModalityTokenDetail>,
+        priced: bool,
+        source: Observation,
+    ) {
+        let attempt_id = completion.attempt_id;
+        if !matches!(source, Observation::PartialStream)
+            && let (Some(journal), Some(id)) = (&self.journal, completion_id.as_deref())
+            && journal.record(store, &completion, id, &modalities).await
+        {
+            return;
+        }
+        let scope = completion.scope;
+        let save_id = async || {
+            if let Some(id) = completion_id.as_deref()
+                && persist_completion_id(store, scope, attempt_id, id)
+                    .await
+                    .is_err()
+            {
+                tracing::warn!(%attempt_id, "completion ID could not be saved");
+            }
+        };
+        let buffered = matches!(source, Observation::Buffered);
+        if !buffered {
+            save_id().await;
+        }
+        if !modalities.is_empty()
+            && store
+                .save_request_modality_token_details(attempt_id, &modalities)
+                .await
+                .is_err()
+        {
+            tracing::warn!(%attempt_id, "modality token details could not be saved before settlement");
+        }
+        let result = if priced {
+            self.complete_priced(completion).await
+        } else {
+            self.complete_unpriced(completion).await
+        };
+        if result.is_err() {
+            tracing::error!(%attempt_id, priced, "gateway completion writer is unavailable, durable execution and reservations remain unresolved");
+        }
+        if buffered {
+            save_id().await;
+        }
+    }
+
     /// Queue nonfinancial completion evidence after the durable dispatch intent
     /// has already been recorded. A full bounded buffer applies backpressure
     /// instead of dropping the outcome; a process stop still leaves the attempt
@@ -190,10 +242,7 @@ impl GatewayWrites {
     /// Queue provider-reported usage and settlement after the durable budget
     /// hold and dispatch intent. A full queue applies backpressure; it never
     /// discards priced completion evidence.
-    pub(crate) async fn complete_priced(
-        &self,
-        completion: PricedGatewayCompletion,
-    ) -> Result<(), ()> {
+    pub(crate) async fn complete_priced(&self, completion: GatewayCompletion) -> Result<(), ()> {
         let (reply, result) = oneshot::channel();
         self.priced_completions
             .send(PricedCompletionCommand::Complete(completion, reply))
@@ -454,17 +503,7 @@ async fn run_priced_completion_writer(
                         .entry((scope.organization_id, scope.project_id))
                         .or_insert_with(|| (scope, Vec::new()))
                         .1
-                        .push((
-                            GatewayCompletion {
-                                finish_reasons: completion.finish_reasons,
-                                token_categories: completion.token_categories,
-                                scope,
-                                attempt_id: completion.attempt_id,
-                                usage: completion.usage,
-                                provider_model: completion.provider_model,
-                            },
-                            reply,
-                        ));
+                        .push((completion, reply));
                 }
                 let store = store.for_completion_batch();
                 in_flight.spawn(async move {
@@ -624,7 +663,7 @@ fn completion_contention(error: &StoreError) -> bool {
     )
 }
 
-async fn retry_completion_write<F: Future<Output = Result<(), StoreError>>>(
+pub(crate) async fn retry_completion_write<F: Future<Output = Result<(), StoreError>>>(
     attempt_id: Uuid,
     mut write: impl FnMut() -> F,
 ) -> Result<(), StoreError> {
