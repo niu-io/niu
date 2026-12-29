@@ -4293,6 +4293,7 @@ configureAssetManagement(configurationId: string, input: AssetManagementConfigur
 ### assignPersonalCredentialOwner
 
 ```typescript
+/** @deprecated Current installations reject assignment. Use account credit policies. */
 assignPersonalCredentialOwner(configurationId: string, organizationId: string, expectedRevision: number, options?: RequestOptions): Promise<{
     assigned: boolean;
 }>;

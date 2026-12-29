@@ -7,7 +7,7 @@ description: "GET /api/v1/admin/providers/connections/{id}/models"
 
 `GET /api/v1/admin/providers/connections/{id}/models`
 
-Management reads include route eligibility in available, an owner_funded flag and the effective access_scope. Owner-funded routes use their funding account and are excluded from shared commercial supply and customer tariffs; personal scope restricts them to that account, while internal scope shares them with every organization on an Internal-use installation. Internal-scope and commercial routes honor their explicit public_catalog publication flag; personal routes remain private. Available does not establish upstream entitlement, service quality or commercial qualification. Requires installation administration or an explicitly granted platform administrator. These platform-only route prices are procurement configuration, not customer selling tariffs.
+Platform administration only. Management reads include route eligibility in available and historical ownership metadata in owner_funded and access_scope. Shared routes honor public_catalog. Legacy account-owned credentials remain restricted. Availability does not establish upstream entitlement or service quality. The prices on this endpoint are procurement configuration. Customer prices are published separately.
 
 Operation: `listVendorModels`.
 
@@ -1002,6 +1002,6 @@ Vendor does not exist.
 
 ## Behavior and supported scope
 
-Management reads include route eligibility in available, an owner_funded flag and the effective access_scope. Owner-funded routes use their funding account and are excluded from shared commercial supply and customer tariffs; personal scope restricts them to that account, while internal scope shares them with every organization on an Internal-use installation. Internal-scope and commercial routes honor their explicit public_catalog publication flag; personal routes remain private. Available does not establish upstream entitlement, service quality or commercial qualification. Requires installation administration or an explicitly granted platform administrator. These platform-only route prices are procurement configuration, not customer selling tariffs.
+Platform administration only. Management reads include route eligibility in available and historical ownership metadata in owner_funded and access_scope. Shared routes honor public_catalog. Legacy account-owned credentials remain restricted. Availability does not establish upstream entitlement or service quality. The prices on this endpoint are procurement configuration. Customer prices are published separately.
 
 **Supported scope:** implemented

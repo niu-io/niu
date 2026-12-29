@@ -870,12 +870,23 @@ impl Store {
         &self,
         input: OnboardVendorCredentialInput<'_>,
     ) -> Result<OnboardVendorCredentialResult, StoreError> {
-        if input.probe_budget_cap_nanos < 0
-            || !matches!(input.probe_payer, "platform" | "owner_account")
+        let funding_matches = match input.personal_owner {
+            Some(owner) => {
+                input.access_scope != VendorAccessScope::Commercial
+                    && input.security_domain_key == format!("org:{owner}")
+                    && input.probe_payer == "owner_account"
+            }
+            None => {
+                input.access_scope == VendorAccessScope::Commercial
+                    && input.security_domain_key == "commercial"
+                    && input.probe_payer == "platform"
+            }
+        };
+        if !funding_matches
+            || input.probe_budget_cap_nanos < 0
             || !(0..10_000).contains(&input.auto_publish_retail_margin_bps)
             || (input.auto_publish_standard_price && !input.retail_publication_consent)
             || (input.auto_publish_standard_price && !input.probe_budget_authorized)
-            || input.security_domain_key.trim().is_empty()
         {
             return Err(StoreError::InvalidVendor);
         }

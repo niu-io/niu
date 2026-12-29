@@ -635,7 +635,9 @@ export type OnboardProviderCredentialInput = {
   retail_publication_consent?: boolean;
   auto_publish_retail_margin_bps?: number;
   idempotency_key?: string;
+  /** @deprecated Omit this legacy field. A direct owner is rejected before saving the key. */
   personal_organization_id?: string;
+  /** Omit or specify commercial. Shared Provider onboarding rejects legacy direct account scopes. */
   access_scope?: 'commercial' | 'personal' | 'internal';
 };
 export type VerifyProviderCredentialInput = {
@@ -711,9 +713,9 @@ export type SupplierCredential = ProviderCredential;
 export type ProviderCredentialCreateInput = {
   name: string; adapter: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark'; api_base: string; api_key: string;
   enabled?: boolean; create_supplier?: boolean; supplier_id?: string;
-  /** Explicit account paying upstream directly; saved atomically with this credential. */
+  /** @deprecated Omit this legacy field on shared Provider connections. */
   personal_organization_id?: string;
-  /** Explicit access: personal is restricted to the funding account; internal is shared with every organization while Internal use is active and rejected in Resale. Omit only for compatibility with an explicit funding account (personal) or Resale shared commercial supply. */
+  /** @deprecated Omit this legacy field. New connections are shared. */
   access_scope?: 'personal' | 'internal';
 };
 export type SupplierCredentialCreateInput = ProviderCredentialCreateInput;
@@ -1449,6 +1451,7 @@ export type PlatformCustomerServiceReadiness = {
   online_checkout_ready: boolean;
 };
 export type PlatformCustomerReadinessSummary = {
+  /** Compatibility field. Current installations report resale and use account credit policies. */
   operating_mode: 'internal' | 'resale';
   currency_configured: boolean;
   online_checkout_ready: boolean;
@@ -5461,6 +5464,7 @@ export class NiuAdminClient {
     }, options, 'PUT');
   }
 
+  /** @deprecated Current installations reject assignment. Use account credit policies. */
   assignPersonalCredentialOwner(configurationId: string, organizationId: string, expectedRevision: number, options?: RequestOptions): Promise<{ assigned: boolean }> {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('expectedRevision must be a positive safe integer');
     return this.request(`/admin/providers/connections/${uuid(configurationId)}/personal-owner`, {

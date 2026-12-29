@@ -107,13 +107,8 @@ pub struct CreateVendor {
     #[serde(default)]
     create_supplier: bool,
     supplier_id: Option<Uuid>,
-    /// Funding/ownership account. Access scope is independent.
+    /// Legacy ownership fields are rejected for shared Provider credentials.
     personal_organization_id: Option<Uuid>,
-    /// `personal` restricts access to the funding account. `internal` shares the
-    /// owner-funded credential with every organization on an Internal-use
-    /// installation. Omission preserves the pre-scope API behavior: an explicit
-    /// funding account creates a personal credential; Resale without one creates
-    /// commercial shared supply; Internal use requires an explicit choice.
     #[serde(default)]
     access_scope: Option<niu_storage::VendorAccessScope>,
 }
@@ -128,8 +123,31 @@ pub struct PersonalOwnerInput {
     expected_revision: i64,
 }
 
-/// Installation-owned credentials require explicit administrative assignment.
-/// Account ownership is immutable, available only in Internal use, and does not activate any commercial offer.
+const UNSUPPORTED_CREDENTIAL_OWNER: &str = "Direct account ownership is unavailable. Configure a shared Provider connection and manage customer credit separately.";
+
+/// Reject explicit funding intent before saving, deduplicating or looking up
+/// a Provider. Dropping the owner here would silently change who can use a key.
+pub(super) fn validate_credential_funding(
+    mode: crate::state::OperatingMode,
+    owner: Option<Uuid>,
+    scope: Option<niu_storage::VendorAccessScope>,
+) -> Result<(), ApiError> {
+    use niu_storage::VendorAccessScope::{Commercial, Internal, Personal};
+
+    if owner.is_some() && scope == Some(Commercial) {
+        return Err(ApiError::invalid_request(
+            "A shared Provider connection cannot have a personal funding account",
+        ));
+    }
+    if mode != crate::state::OperatingMode::Internal
+        && (owner.is_some() || matches!(scope, Some(Internal | Personal)))
+    {
+        return Err(ApiError::invalid_request(UNSUPPORTED_CREDENTIAL_OWNER));
+    }
+    Ok(())
+}
+
+/// Legacy assignment endpoint retained for API compatibility.
 pub async fn assign_personal_owner(
     State(state): State<AppState>,
     Path(vendor_id): Path<Uuid>,
@@ -138,9 +156,7 @@ pub async fn assign_personal_owner(
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
     if state.operating_mode != crate::state::OperatingMode::Internal {
-        return Err(ApiError::invalid_request(
-            "Owner-funded API keys are available only in Internal use",
-        ));
+        return Err(ApiError::invalid_request(UNSUPPORTED_CREDENTIAL_OWNER));
     }
     if input.expected_revision < 1 {
         return Err(ApiError::invalid_request(
@@ -338,7 +354,7 @@ pub struct VendorFilter {
 ///           "type": "string",
 ///           "enum": ["commercial", "personal", "internal"],
 ///           "readOnly": true,
-///           "description": "Effective credential access scope. commercial is shared commercial supply; personal is restricted to its funding account; internal is an owner-funded credential shared with every organization while Internal use is active and restricted to its funding account in Resale."
+///           "description": "Saved credential scope. New shared credentials use commercial. Legacy personal and internal entries retain historical ownership and do not grant access to another customer."
 ///         },
 ///         "supplier": {
 ///           "type": [
@@ -411,12 +427,14 @@ pub struct VendorFilter {
 ///         },
 ///         "personal_organization_id": {
 ///           "type": "string", "format": "uuid",
-///           "description": "Internal use only: platform-administrator-selected account paying the Provider directly. Access scope is independent. Ownership is created atomically; routes remain owner-funded and do not require resale tariffs. Rejected in Resale mode."
+///           "deprecated": true,
+///           "description": "Legacy direct funding account. Omit this field. The shared Provider workflow rejects a non-null owner."
 ///         },
 ///         "access_scope": {
 ///           "type": "string",
 ///           "enum": ["personal", "internal"],
-///           "description": "Internal use only: explicit owner-funded credential access. personal restricts use to the funding account; internal shares the owner-funded credential with every organization while Internal use is active. Rejected in Resale mode, where connections are always shared commercial supply."
+///           "deprecated": true,
+///           "description": "Legacy owner access setting. Omit this field for shared Provider credentials."
 ///         },
 ///         "create_supplier": {
 ///           "type": "boolean",
@@ -591,21 +609,19 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let authorization = state.authorize_platform_headers(&headers).await?;
     let internal_mode = state.operating_mode == crate::state::OperatingMode::Internal;
-    if !internal_mode && (input.personal_organization_id.is_some() || input.access_scope.is_some())
-    {
-        return Err(ApiError::invalid_request(
-            "Owner-funded API keys are available only in Internal use",
-        ));
-    }
+    validate_credential_funding(
+        state.operating_mode,
+        input.personal_organization_id,
+        input.access_scope,
+    )?;
     let access_scope = match input.access_scope {
         Some(niu_storage::VendorAccessScope::Commercial) => {
             return Err(ApiError::invalid_request(
-                "Commercial supply is selected by omitting a funding account, not by access scope",
+                "Omit access_scope and personal_organization_id to create a shared Provider connection",
             ));
         }
         Some(scope) => scope,
-        // Preserve pre-scope behavior in Internal use only when the caller named
-        // a funding account. Do not silently bind Internal use to the current account.
+        // A legacy caller must name the owner before inferring personal scope.
         None if input.personal_organization_id.is_some() => {
             niu_storage::VendorAccessScope::Personal
         }
@@ -827,12 +843,12 @@ pub async fn update(
         match state.operating_mode {
             crate::state::OperatingMode::Internal if !directly_funded => {
                 return Err(ApiError::invalid_request(
-                    "Internal use cannot enable shared commercial credentials",
+                    "This installation cannot enable shared Provider credentials",
                 ));
             }
             crate::state::OperatingMode::Resale if directly_funded => {
                 return Err(ApiError::invalid_request(
-                    "Resale requires a commercial Provider connection",
+                    "Use a shared Provider connection for this account",
                 ));
             }
             _ => {}
@@ -936,7 +952,7 @@ pub async fn update(
 ///   "operation": {
 ///     "operationId": "listVendorModels",
 ///     "summary": "List model bindings for one Provider API-key configuration",
-///     "description": "Management reads include route eligibility in available, an owner_funded flag and the effective access_scope. Owner-funded routes use their funding account and are excluded from shared commercial supply and customer tariffs; personal scope restricts them to that account, while internal scope shares them with every organization on an Internal-use installation. Internal-scope and commercial routes honor their explicit public_catalog publication flag; personal routes remain private. Available does not establish upstream entitlement, service quality or commercial qualification. Requires installation administration or an explicitly granted platform administrator. These platform-only route prices are procurement configuration, not customer selling tariffs.",
+///     "description": "Platform administration only. Management reads include route eligibility in available and historical ownership metadata in owner_funded and access_scope. Shared routes honor public_catalog. Legacy account-owned credentials remain restricted. Availability does not establish upstream entitlement or service quality. The prices on this endpoint are procurement configuration. Customer prices are published separately.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []

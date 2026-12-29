@@ -77,7 +77,7 @@ Content type: `application/json`.
             "internal",
             "resale"
           ],
-          "description": "Deployment-wide NIU_OPERATING_MODE policy. Missing configuration defaults to internal; only explicit resale enables commercial operation. Read-only in the dashboard; independent of live/test payments and not an end-user BYOK grant."
+          "description": "Compatibility field. Current installations return resale for omitted or empty NIU_OPERATING_MODE and for the legacy internal and resale values. All use the same Provider, pricing and credit workflow. This value grants no funds or Provider access."
         },
         "roles": {
           "type": "object",

@@ -24955,11 +24955,11 @@ paths:
                         enum:
                           - internal
                           - resale
-                        description: Deployment-wide NIU_OPERATING_MODE policy. Missing configuration
-                          defaults to internal; only explicit resale enables
-                          commercial operation. Read-only in the dashboard;
-                          independent of live/test payments and not an end-user
-                          BYOK grant.
+                        description: Compatibility field. Current installations return resale for
+                          omitted or empty NIU_OPERATING_MODE and for the legacy
+                          internal and resale values. All use the same Provider,
+                          pricing and credit workflow. This value grants no
+                          funds or Provider access.
                       roles:
                         type: object
                         required:
@@ -29367,21 +29367,20 @@ paths:
       security:
         - {}
         - bearerAuth: []
-      description: Anonymous reads describe installation payment configuration only.
-        Internal-use deployments do not require payment setup; this never
-        authorizes shared commercial inference. Authenticated reads may select
-        an authorized company using organization; member sessions default to
-        their own company. An explicit funded, granted or approved-credit
-        arrangement in the platform currency permits that company to use
-        self-hosted workspace inference without a merchant. Empty accounts and
-        another company’s funds never qualify. This setup decision is separate
-        from per-request balance reservation; spending credits does not hide
-        history or settings. Authentication, administration, directory lookup,
-        non-spending workspace configuration (API keys, guardrails, limits,
-        routing, evaluations, events, billing/rate reads), model discovery,
-        saved history and funding recovery stay available while model invocation
-        and paid dispatch remain gated. No amounts, merchant credentials or
-        identities are returned.
+      description: Anonymous reads describe installation payment configuration only. A
+        merchant is optional for an organization with its own funding
+        arrangement. Authenticated reads may select an authorized company using
+        organization; member sessions default to their own company. An explicit
+        funded, granted or approved-credit arrangement in the platform currency
+        permits that company to use self-hosted workspace inference without a
+        merchant. Empty accounts and another company’s funds never qualify. This
+        setup decision is separate from per-request balance reservation;
+        spending credits does not hide history or settings. Authentication,
+        administration, directory lookup, non-spending workspace configuration
+        (API keys, guardrails, limits, routing, evaluations, events,
+        billing/rate reads), model discovery, saved history and funding recovery
+        stay available while model invocation and paid dispatch remain gated. No
+        amounts, merchant credentials or identities are returned.
       responses:
         "200":
           description: Current prerequisite state

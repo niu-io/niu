@@ -92,23 +92,19 @@ For a fixed schedule, send `settlement_quote` instead of `terms` on an active, s
 
 ## Cost evidence
 
-Track usage and Provider-based cost without charging the customer's Niu balance for owner-funded calls. Do not create customer tariffs, settlement liabilities, cash receipts or commercial revenue from this evidence.
+Use the published customer rate for each workspace charge and the request-bound purchase terms for procurement. Unlimited credit still produces a customer ledger entry. Preserve historical owner-funded usage as recorded. A catalog quote alone creates no customer tariff, settlement liability, cash receipt or commercial revenue.
 
 A Provider catalog quote is an advertised price, not an invoice. Record its source, currency, billing units and observation time. Where usable quantities and a matching quote exist, retain the price snapshot associated with the request and label the result as an estimate. Handle cached input, output, reasoning and other billed units according to that Provider's documented semantics. Unsupported or unpriced units leave coverage incomplete; missing prices are unknown rather than zero.
 
 A Provider-reported cost may be presented as reported cost only when the evidence identifies its scope and currency. Do not label an estimate as an actual charge, silently replace historical snapshots when prices change, mix currencies into one total, or treat incomplete subtotals as full coverage. Keep estimated and reported amounts separate to prevent double counting retries or attempts.
 
-An account may inspect its own owner-funded usage and expense evidence. This does not authorize access to platform procurement, other accounts' costs, Provider agreements or margins. Enforce ownership and serialization boundaries on the backend, including exports and agent APIs.
+Customer views expose customer usage and charges. Restrict Provider expenses, agreements, platform margins and other accounts’ records at the backend, including exports and agent APIs.
 
-## Optional commercial operation
+## Credit and access
 
-Commercial resale remains a separate workflow. An authorized platform administrator must enable an offer at its current agreed purchase rates; a connected key alone does not authorize resale or prove upstream access. Customer prices, workspace authorization, collection and settlement remain separate. Historical qualification reviews retain their original meaning and expiry. Do not migrate existing shared routes, invoices, prices or historical accounting into the default Internal use mode.
+Use the same Provider, standard price, customer, workspace and ledger flow for every deployment. Direct account assignment is a legacy operation. New onboarding must reject a requested direct funding account before saving, deduplicating or contacting the Provider. A saved credential alone cannot authorize service or prove upstream access. Preserve historical ownership, invoices, authorization revisions and their expiry.
 
-## Observed implementation boundary
-
-The 2026-11-01 implementation adds the prepared directory, key-first setup with atomic personal ownership, explicit idempotent private model import, and Internal use service eligibility without payment setup. Existing shared-creation defaults and commercial accounting remain compatible. This does not establish an actual upstream invoice or implement historical Provider-cost estimation. Staging deployment and live credentials remain separate acceptance evidence.
-
-Acceptance requires a fresh account with no configured Providers, preset selection and cancellation, ownership-safe save and uncertain-write recovery, model selection and pool use without resale setup, account isolation, usage/cost provenance, and unchanged commercial behavior. Inspect the actual desktop and narrow workflows and verify agent readback contracts before declaring this journey delivered.
+Verify the current offer, model and workspace grant. An approved credit line, noncash grant or funded balance can qualify the organization without an online payment integration. Recheck the current organization after a credit policy change or gift correction. Another organization’s funds never qualify it. Dispatch still reserves against the request’s own balance and limits. Verify admission, payment settlement and Provider reconciliation independently.
 
 Price-source evidence and unverified adapters are documented in [Provider price discovery](../reference/provider-price-discovery.md).
 

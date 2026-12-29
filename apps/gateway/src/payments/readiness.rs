@@ -188,8 +188,8 @@ async fn organization_has_funding(
     Ok(false)
 }
 
-/// Owner-funded models or company funding are alternatives to merchant setup, never a cross-tenant
-/// installation bypass. Callers must resolve and authorize the company first.
+/// Check funding on the authorized company only. Installation payment
+/// status is separate from this company's credit and per-request holds.
 pub(crate) async fn inspect_organization(
     state: &AppState,
     organization: Option<uuid::Uuid>,
@@ -211,7 +211,7 @@ pub(crate) struct ReadinessQuery {
 }
 
 /// ```openapi
-/// {"path":"/api/v1/payments/readiness","method":"get","operation":{"operationId":"getPaymentReadiness","summary":"Read deployment service and payment readiness","x-niu-implementation":"implemented","security":[{},{"bearerAuth":[]}],"description":"Anonymous reads describe installation payment configuration only. Internal-use deployments do not require payment setup; this never authorizes shared commercial inference. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace inference without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, non-spending workspace configuration (API keys, guardrails, limits, routing, evaluations, events, billing/rate reads), model discovery, saved history and funding recovery stay available while model invocation and paid dispatch remain gated. No amounts, merchant credentials or identities are returned.","responses":{"200":{"description":"Current prerequisite state","content":{"application/json":{"schema":{"type":"object","required":["data"],"properties":{"data":{"type":"object","required":["ready","reason"],"properties":{"ready":{"type":"boolean"},"reason":{"type":["string","null"],"enum":["currency_required","payment_setup_required",null]}}}}}}}},"500":{"description":"Readiness could not be established; clients must not assume readiness."},"401":{"description":"Requested authenticated scope has no valid session"},"403":{"description":"Company outside authorized scope"}},"parameters":[{"name":"organization","in":"query","required":false,"schema":{"type":"string","format":"uuid"},"description":"Authenticated company scope; installation credentials may select a company, members may only select their own."}]}}
+/// {"path":"/api/v1/payments/readiness","method":"get","operation":{"operationId":"getPaymentReadiness","summary":"Read deployment service and payment readiness","x-niu-implementation":"implemented","security":[{},{"bearerAuth":[]}],"description":"Anonymous reads describe installation payment configuration only. A merchant is optional for an organization with its own funding arrangement. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace inference without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, non-spending workspace configuration (API keys, guardrails, limits, routing, evaluations, events, billing/rate reads), model discovery, saved history and funding recovery stay available while model invocation and paid dispatch remain gated. No amounts, merchant credentials or identities are returned.","responses":{"200":{"description":"Current prerequisite state","content":{"application/json":{"schema":{"type":"object","required":["data"],"properties":{"data":{"type":"object","required":["ready","reason"],"properties":{"ready":{"type":"boolean"},"reason":{"type":["string","null"],"enum":["currency_required","payment_setup_required",null]}}}}}}}},"500":{"description":"Readiness could not be established; clients must not assume readiness."},"401":{"description":"Requested authenticated scope has no valid session"},"403":{"description":"Company outside authorized scope"}},"parameters":[{"name":"organization","in":"query","required":false,"schema":{"type":"string","format":"uuid"},"description":"Authenticated company scope; installation credentials may select a company, members may only select their own."}]}}
 /// ```
 pub(crate) async fn read(
     State(state): State<AppState>,
@@ -585,11 +585,8 @@ pub(crate) async fn gate(
         if state.operating_mode == crate::state::OperatingMode::Internal {
             return next.run(request).await;
         }
-        // Hot-path optimization for `/v1/*` inference: funded commercial
-        // organizations qualify immediately via cached auth + cached funding
-        // arrangement without paying a per-request `payment_readiness_facts`
-        // round-trip on every call. Unfunded or unauthenticated requests fall
-        // through to the authoritative live `inspect(&state)` gate below.
+        // A scoped funding lookup can skip the merchant query. Always
+        // read committed funding because any replica can withdraw credit.
         let mut cached_v1_auth = None;
         if path.starts_with("/v1") {
             let auth = if path == "/v1/messages" || path == "/v1/messages/count_tokens" {
@@ -1129,6 +1126,7 @@ mod tests {
         use http_body_util::BodyExt;
         use niu_storage::{OperatorAuditActor, OperatorRole, OperatorScope};
         use tower::ServiceExt;
+        let peer = niu_storage::Store::from_pool(pool.clone());
         let store = niu_storage::Store::from_pool(pool);
         store.configure_platform_currency("USD").await.unwrap();
         let funded = store
@@ -1274,6 +1272,11 @@ mod tests {
                 .unwrap()
                 .ready
         );
+        assert!(
+            peer.customer_has_funding_arrangement(other, "USD")
+                .await
+                .unwrap()
+        );
         store
             .correct_unused_customer_balance_grant(
                 other,
@@ -1294,6 +1297,12 @@ mod tests {
                 .unwrap()
                 .ready,
             "a wholly corrected grant is not a funding arrangement"
+        );
+        assert!(
+            !peer
+                .customer_has_funding_arrangement(other, "USD")
+                .await
+                .unwrap()
         );
         let app = crate::web::router(state.clone());
         // Credential inspection is maintenance, not spending. Installation

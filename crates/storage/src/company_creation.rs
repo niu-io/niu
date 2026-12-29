@@ -638,7 +638,6 @@ impl Store {
         crate::commit_tx(tx).await?;
         self.hot_cache.invalidate_auth_organization(org_id);
         self.hot_cache.invalidate_guardrail_organization(org_id);
-        self.hot_cache.invalidate_org_funding(org_id);
         Ok(Some(serde_json::json!({
             "organization_id": org_id,
             "slug": slug,

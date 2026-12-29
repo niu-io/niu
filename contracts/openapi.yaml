@@ -1966,8 +1966,9 @@ paths:
         schema: { type: string, format: uuid }
     put:
       operationId: assignPersonalCredentialOwner
-      summary: Assign a configured personal credential to its account
-      description: Installation administrator only. Ownership is immutable. Exact retries return success without another audit event. This does not activate Provider offers, grant funds or qualify commercial supply. Initial assignment rejects credentials with any model route pricing, including disabled mappings; explicitly clear those prices first. Ownership assignment and model publication serialize on the credential row.
+      deprecated: true
+      summary: Legacy direct account assignment
+      description: Legacy endpoint. Current installations reject direct ownership assignment with 400. Configure a shared Provider, publish standard prices and manage credit on each customer account.
       security: [{ adminBearerAuth: [] }]
       requestBody:
         required: true
@@ -2035,7 +2036,7 @@ paths:
                       operating_mode:
                         type: string
                         enum: [internal, resale]
-                        description: Deployment-wide NIU_OPERATING_MODE policy. Missing configuration defaults to internal; only explicit resale enables commercial operation. Read-only in the dashboard; independent of live/test payments and not an end-user BYOK grant.
+                        description: Compatibility field. Current installations return resale for omitted or empty NIU_OPERATING_MODE and for the legacy internal and resale values. All use the same Provider, pricing and credit workflow. This value grants no funds or Provider access.
                       roles:
                         type: object
                         required: [available, active, switchable]
