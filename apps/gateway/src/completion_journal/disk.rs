@@ -64,7 +64,11 @@ fn lock(_: &std::path::Path) -> Result<File, ()> {
 }
 
 impl Disk {
-    pub(super) fn open(dir: PathBuf, encoded: &str) -> Result<(Self, Vec<Uuid>), ()> {
+    pub(super) fn open(
+        dir: PathBuf,
+        encoded: &str,
+        initialize: bool,
+    ) -> Result<(Self, Vec<Uuid>), ()> {
         if env::var("NIU_VENDOR_ENCRYPTION_KEY").as_deref() == Ok(encoded) {
             return Err(());
         }
@@ -110,7 +114,7 @@ impl Disk {
             occupied: AtomicUsize::new(names.len()),
         };
         if !marked {
-            if !names.is_empty() {
+            if !initialize || !names.is_empty() {
                 return Err(());
             }
             disk.write(Uuid::nil(), KEY_CHECK.to_vec())?;
@@ -220,5 +224,42 @@ impl Disk {
         fs::remove_file(self.dir.join(Self::name(id))).map_err(|_| ())?;
         self.occupied.fetch_sub(1, Ordering::Relaxed);
         self.lock.sync_all().map_err(|_| ())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    fn key() -> String {
+        let mut bytes = [0; 32];
+        SystemRandom::new().fill(&mut bytes).unwrap();
+        STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn offline_recovery_requires_the_original_exclusively_owned_volume() {
+        let dir = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("niu-journal-{}", Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let secret = key();
+        assert!(Disk::open(dir.clone(), &secret, false).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let (writer, _) = Disk::open(dir.clone(), &secret, true).unwrap();
+        assert!(Disk::open(dir.clone(), &secret, false).is_err());
+        drop(writer);
+        let marker = dir.join(Disk::name(Uuid::nil()));
+        let original = fs::read(&marker).unwrap();
+        let other = key();
+        assert!(Disk::open(dir.clone(), &other, false).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), original);
+        let (owner, inventory) = Disk::open(dir.clone(), &secret, false).unwrap();
+        assert!(inventory.is_empty());
+        drop(owner);
+        fs::remove_file(marker).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

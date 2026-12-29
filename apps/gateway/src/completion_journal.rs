@@ -1,8 +1,10 @@
 //! Optional, local write-ahead records for terminal provider observations.
 //! No replay path can dispatch inference. Only database evidence can price it.
 mod disk;
+mod maintenance;
 use crate::admission::retry_completion_write;
 use disk::Disk;
+pub(crate) use maintenance::recover;
 use niu_storage::{GatewayCompletion, GatewayReceipt, ModalityTokenDetail, Store, StoreError};
 use std::{
     collections::VecDeque,
@@ -16,6 +18,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
+enum Outcome {
+    Retired,
+    Retry,
+    Review,
+    Unreadable,
+    CleanupUnconfirmed,
+}
+
 pub(crate) struct Journal {
     disk: Arc<Disk>,
     pending: Mutex<VecDeque<Uuid>>,
@@ -24,6 +34,10 @@ pub(crate) struct Journal {
 
 impl Journal {
     pub(crate) fn from_env() -> Result<Option<Arc<Self>>, &'static str> {
+        Self::open(true)
+    }
+
+    fn open(initialize: bool) -> Result<Option<Arc<Self>>, &'static str> {
         let settings = (
             env::var_os("NIU_COMPLETION_JOURNAL_DIR"),
             env::var_os("NIU_COMPLETION_JOURNAL_KEY"),
@@ -34,7 +48,7 @@ impl Journal {
             _ => return Err("Set both NIU_COMPLETION_JOURNAL_DIR and NIU_COMPLETION_JOURNAL_KEY"),
         };
         let key = key.to_str().ok_or("Invalid completion journal key")?;
-        let (disk, names) = Disk::open(dir.into(), key).map_err(|_| {
+        let (disk, names) = Disk::open(dir.into(), key, initialize).map_err(|_| {
             "Cannot open completion journal. Check the private directory, exclusive ownership and encryption key."
         })?;
         tracing::info!(pending = names.len(), "completion journal enabled");
@@ -103,36 +117,61 @@ impl Journal {
             tracing::error!(attempt_id = %observation.attempt_id, "completion journal unavailable or full, using the database writer without crash recovery");
             return false;
         };
-        self.commit(store, name, &receipt).await;
+        self.commit(store, name, &receipt, false).await;
         true
     }
 
-    async fn commit(&self, store: &Store, name: Uuid, receipt: &GatewayReceipt) {
+    async fn commit(
+        &self,
+        store: &Store,
+        name: Uuid,
+        receipt: &GatewayReceipt,
+        replay: bool,
+    ) -> Outcome {
         let Ok(_permit) = self.writers.acquire().await else {
-            return;
+            return Outcome::Retry;
         };
-        // Use the same limited row-contention policy as the normal writer.
-        // Reconnect attempts are bounded separately. Only a persisted receipt
-        // can be retried later, never a call to the Provider.
-        let result =
+        // Retry only work on an already dispatched attempt. A queued receipt
+        // also needs readback because a previous writer may have exited between
+        // recording usage and finishing the individual ledgers.
+        let mut result =
             retry_completion_write(receipt.attempt_id, || store.record_gateway_receipt(receipt))
                 .await;
+        if replay && result.is_ok() {
+            result = store.verify_recovered_receipt(receipt).await;
+        }
         match result {
             Ok(()) => {
                 let disk = self.disk.clone();
-                if !matches!(
+                if matches!(
                     task::spawn_blocking(move || disk.retire(name)).await,
                     Ok(Ok(()))
                 ) {
+                    Outcome::Retired
+                } else {
                     tracing::error!(record = %name, "durable completion journal cleanup needs review");
+                    Outcome::CleanupUnconfirmed
                 }
             }
             Err(StoreError::Database(_)) => {
                 self.queue().push_back(name);
                 tracing::warn!(record = %name, "completion retained for database recovery");
+                Outcome::Retry
             }
             Err(_) => {
-                tracing::error!(record = %name, "conflicting or invalid completion retained for operator review")
+                tracing::error!(record = %name, "conflicting, invalid or unsettled completion retained for operator review");
+                Outcome::Review
+            }
+        }
+    }
+
+    async fn replay(&self, store: &Store, name: Uuid) -> Outcome {
+        let disk = self.disk.clone();
+        match task::spawn_blocking(move || disk.load(name)).await {
+            Ok(Ok(receipt)) => self.commit(store, name, &receipt, true).await,
+            _ => {
+                tracing::error!(record = %name, "unreadable completion retained for operator review");
+                Outcome::Unreadable
             }
         }
     }
@@ -158,13 +197,7 @@ impl Journal {
                     let Some(name) = self.queue().pop_front() else {
                         break;
                     };
-                    let disk = self.disk.clone();
-                    match task::spawn_blocking(move || disk.load(name)).await {
-                        Ok(Ok(receipt)) => self.commit(&store, name, &receipt).await,
-                        _ => {
-                            tracing::error!(record = %name, "unreadable completion retained for operator review")
-                        }
-                    }
+                    self.replay(&store, name).await;
                 }
             }
         })

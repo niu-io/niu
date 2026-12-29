@@ -64,6 +64,43 @@ observation again. Invalid files or conflicting evidence stay on disk for
 operator review. The worker never resubmits inference, estimates quantities,
 or releases a hold on elapsed time alone.
 
+### Recover receipts without starting a server
+
+Stop the gateway that owns the volume. With the original
+`NIU_COMPLETION_JOURNAL_DIR`, `NIU_COMPLETION_JOURNAL_KEY` and
+`NIU_DATABASE_URL` in the process environment, run
+`niu-gateway --recover-completions`. Supply secrets through the same protected
+environment as the service. The command requires an existing, authenticated
+directory, exclusive ownership and the exact installed database schema. It
+does not initialize a new directory, migrate, listen for traffic, load
+Provider credentials or resubmit an inference request.
+
+Each run attempts the original inventory once. It stops starting new work
+after 60 seconds or the first database error. The current operation can finish
+after the deadline. Queued recovery, including recovery at startup, verifies
+the original terminal ID and usage and checks for the expected bound postings
+and closed reservations before retiring the file. Repeating a recovery uses
+the same database evidence, including after a lost commit acknowledgement.
+
+After preflight, stdout contains one JSON object. `found` is the original
+inventory, excluding the key check. The remaining counts partition that
+inventory.
+
+| Field | Meaning |
+| --- | --- |
+| `verified_and_removed` | The database readback matched and file removal was synced. Includes exact replays. |
+| `unreadable` | Authentication or decoding failed. Keep the file and the original key. |
+| `needs_review` | Scope, observations or postings were incomplete or conflicting. Keep the original evidence. |
+| `database_errors` | The database operation was inconclusive. Check connectivity and retry the same directory. |
+| `cleanup_unconfirmed` | Removal or directory sync failed. Inspect the volume before retrying. |
+| `unprocessed` | No operation started for these files. Run another pass after checking storage and database health. |
+
+An invalid setup exits before a report is written. A partial pass exits
+nonzero. Zero means the original inventory was empty or fully verified and
+removed. It says nothing about attempts for which a terminal observation
+never reached this volume. Retain the volume and key until the ledger review
+is complete.
+
 ### Operator checks and rollback
 
 - Monitor disk space, ownership, the pending file count, and log messages
