@@ -1127,6 +1127,10 @@ fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
             .layer(DefaultBodyLimit::max(16 * 1024)),
     )
     .route(
+        "/api/v1/workspaces/{workspace}/keys/lookup/{reference}",
+        get(crate::admin::workspace_aliases::lookup_key),
+    )
+    .route(
         "/api/v1/workspaces/{workspace}/keys/requests/{request}",
         get(crate::admin::workspace_aliases::key_request_status),
     )

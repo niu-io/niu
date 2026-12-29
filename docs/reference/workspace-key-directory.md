@@ -16,6 +16,20 @@ bounded read-only transaction initializer with transaction-local 250 ms lock and
 2 s statement limits. Timeout returns sanitized 503 rather than an empty or
 truncated successful response. Preserve known data when storage is unavailable.
 
+## Open a single key
+
+Use `GET /api/v1/workspaces/{workspace}/keys/lookup/{reference}` or
+`client.lookupWorkspaceKey(scope, reference)` to resolve a readable key link
+without reading any other keys. Pass the exact key slug. The response has a
+`data` field containing one masked key or `null` when the workspace is
+authorized but the key is absent. Revoked and expired records remain readable.
+Workspace inference keys do not grant this permission.
+
+A matching slug takes precedence over a lowercase hyphenated UUID from a
+legacy link. When the ID is already known, use `getWorkspaceKey` directly.
+The lookup rejects query parameters, including `reveal`. Only a separate
+write-authorized request by ID can reveal an active key secret.
+
 ## Current-input verification — 2026-10-12
 
 A stopped copy of the actual mixed-request history had nine retained keys.

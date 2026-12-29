@@ -41,7 +41,7 @@ Empty workspace Logs and Usage link writers directly to key creation when no key
 
 Customer and API key directories keep their primary creation action visibly labeled at every width. The key directory shows one creation action even when an active filter hides historical keys.
 
-Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation.
+Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation. The loader and detail view share one masked, workspace-scoped lookup for the exact readable link. Never download the directory to resolve a key, including on refresh, revoked or missing links. Keep reveal and replacement secrets separate from lookup data and discard them when the target changes.
 
 ## 2. Stable Dialog Frames & In-Control Loading
 

@@ -3590,6 +3590,12 @@ export class NiuAdminClient {
     return typeof scope === 'string' ? uuid(scope) : (uuid(scope.organizationId), uuid(scope.projectId));
   }
 
+  /** Resolve a readable key link in one workspace. The response never contains a secret. */
+  lookupWorkspaceKey(scope: TenantScope | string, reference: string, options?: RequestOptions): Promise<{ data: WorkspaceKeyDetail | null }> {
+    if (typeof reference !== 'string' || reference.length > 48) throw new TypeError('Use a workspace key slug');
+    return this.apiRequest(`/workspaces/${this.resolveWorkspaceId(scope)}/keys/lookup/${reviewSlug(reference)}`, undefined, options);
+  }
+
   /** Retrieve one workspace API key with its unified limits and 60s usage window. */
   getWorkspaceKey(scope: TenantScope | string, keyId: string, options?: RequestOptions): Promise<WorkspaceKeyDetail> {
     return this.apiRequest(`/workspaces/${this.resolveWorkspaceId(scope)}/keys/${uuid(keyId)}`, undefined, options);

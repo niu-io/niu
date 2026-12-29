@@ -1306,6 +1306,162 @@ pub async fn create_key(
 
 /// ```openapi
 /// {
+///   "path": "/api/v1/workspaces/{workspace}/keys/lookup/{reference}",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "lookupWorkspaceKey",
+///     "summary": "Look up a masked workspace API key by its readable link",
+///     "description": "Requires workspace read access. Resolves the exact workspace key slug, including a revoked or expired key. Accepts a canonical lowercase UUID from legacy links only if no slug matches. Returns null for a missing key in an authorized workspace. Does not accept query parameters or return secrets. Use the key ID endpoint for actions.",
+///     "x-niu-implementation": "implemented",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       },
+///       {
+///         "name": "reference",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+///           "maxLength": 48
+///         }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "One masked key or null",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": [
+///                 "data"
+///               ],
+///               "properties": {
+///                 "data": {
+///                   "oneOf": [
+///                     {
+///                       "$ref": "#/components/schemas/WorkspaceKeyDetail"
+///                     },
+///                     {
+///                       "type": "null"
+///                     }
+///                   ]
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid path, query or input. Framework parsing failures may be plain text.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ApiErrorResponse"
+///             }
+///           },
+///           "text/plain": {
+///             "schema": {
+///               "type": "string"
+///             }
+///           }
+///         }
+///       },
+///       "401": {
+///         "description": "Missing, expired or revoked management credential.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ApiErrorResponse"
+///             }
+///           }
+///         }
+///       },
+///       "403": {
+///         "description": "Insufficient management permission.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ApiErrorResponse"
+///             }
+///           }
+///         }
+///       },
+///       "404": {
+///         "description": "Workspace or key not found in the authorized scope.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ApiErrorResponse"
+///             }
+///           }
+///         }
+///       },
+///       "503": {
+///         "description": "Durable storage or required configuration is unavailable.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ApiErrorResponse"
+///             }
+///           }
+///         }
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn lookup_key(
+    State(state): State<AppState>,
+    Path((workspace, reference)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<
+    (
+        [(axum::http::header::HeaderName, &'static str); 1],
+        Json<Value>,
+    ),
+    ApiError,
+> {
+    let (_, scope) =
+        authorize_workspace(&state, &headers, workspace, AdminPermission::Read).await?;
+    if query.is_some()
+        || reference.len() > 48
+        || !reference.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+    {
+        return Err(ApiError::invalid_request("Invalid workspace key reference"));
+    }
+    let data = state
+        .store
+        .key_detail_by_reference(scope, &reference)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"data": data})),
+    ))
+}
+
+/// ```openapi
+/// {
 ///   "path": "/api/v1/workspaces/{workspace}/keys/{key}",
 ///   "method": "get",
 ///   "operation": {

@@ -10283,6 +10283,132 @@ Content type: `application/json`.
 }
 ```
 
+## Look up a masked workspace API key by its readable link
+
+`GET /api/v1/workspaces/{workspace}/keys/lookup/{reference}`
+
+Requires workspace read access. Resolves the exact workspace key slug, including a revoked or expired key. Accepts a canonical lowercase UUID from legacy links only if no slug matches. Returns null for a missing key in an authorized workspace. Does not accept query parameters or return secrets. Use the key ID endpoint for actions.
+
+Implementation: `implemented`. Operation: `lookupWorkspaceKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`reference` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+  "maxLength": 48
+}
+```
+
+### Responses
+
+HTTP 200: One masked key or null
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "oneOf": [
+        {
+          "$ref": "#/components/schemas/WorkspaceKeyDetail"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}
+```
+
+HTTP 400: Invalid path, query or input. Framework parsing failures may be plain text.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+Content type: `text/plain`.
+
+```json
+{
+  "type": "string"
+}
+```
+
+HTTP 401: Missing, expired or revoked management credential.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+HTTP 403: Insufficient management permission.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+HTTP 404: Workspace or key not found in the authorized scope.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
+HTTP 503: Durable storage or required configuration is unavailable.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ApiErrorResponse"
+}
+```
+
 ## Retrieve a workspace API key with its policies and usage window
 
 `GET /api/v1/workspaces/{workspace}/keys/{key}`

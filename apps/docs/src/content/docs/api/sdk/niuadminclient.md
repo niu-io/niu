@@ -1827,6 +1827,15 @@ setSupplierOfferActive(supplierId: string, offerId: string, active: boolean, opt
 }>;
 ```
 
+### lookupWorkspaceKey
+
+```typescript
+/** Resolve a readable key link in one workspace. The response never contains a secret. */
+lookupWorkspaceKey(scope: TenantScope | string, reference: string, options?: RequestOptions): Promise<{
+    data: WorkspaceKeyDetail | null;
+}>;
+```
+
 ### getWorkspaceKey
 
 ```typescript

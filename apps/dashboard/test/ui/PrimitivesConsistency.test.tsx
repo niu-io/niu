@@ -3,7 +3,7 @@ import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
 import { privacyPolicy, serviceTerms } from '@/features/policies/documents';
 import { policyUrl } from '@/features/policies/policies';
 import { tokenBand } from '@/features/retail-pricing/text-terms';
-import { workspaceKeyPagePath } from '@/features/keys/api';
+import { workspaceKeyDetailPath, workspaceKeyPagePath } from '@/features/keys/api';
 import * as apiClient from '@/lib/api-client';
 import { prefetchRouteData } from '@/shell/prefetch';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -266,6 +266,20 @@ describe('Shared UI primitives layout safeguards', () => {
     } finally {
       prefetch.mockRestore();
     }
+  });
+
+  it('resolves a key detail without fetching the directory or leaking path syntax', () => {
+    expect(workspaceKeyDetailPath('team', 'agent-2')).toBe('/api/v1/workspaces/team/keys/lookup/agent-2');
+    for (const value of ['', '..', 'a/b', 'agent?reveal=true', 'a#b', 'a'.repeat(49)]) {
+      expect(workspaceKeyDetailPath('team', value)).toBeNull();
+    }
+    const route = readFileSync(join(appDir, 'features/keys/detail-page.tsx'), 'utf8');
+    const detail = readFileSync(join(appDir, 'features/keys/components/KeyDetailView.tsx'), 'utf8');
+    expect(route).toContain('workspaceKeyDetailPath(workspace.id, params.keyId');
+    expect(route).toContain('loaderSnapshot.endpoint === endpoint');
+    expect(detail).toContain('cachedKeyGet<WorkspaceKeyLookup>(token, detailPath');
+    expect(detail).not.toMatch(/(?:cachedKeyGet|peekCachedKeyGet).*\(token, collectionPath/);
+    expect(detail).not.toContain('setRevealedSecret(result.token)');
   });
 
   it('keeps the key directory as a responsive list instead of a fixed-width table', () => {
