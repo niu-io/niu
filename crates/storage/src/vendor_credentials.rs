@@ -380,6 +380,8 @@ pub enum ProbeDispatchDecision {
     UncertainDoNotRetry { reserved_cost_nanos: i64 },
     /// A previous claim generation confirmed deterministic non-execution (e.g. 401/451/403/404).
     AlreadyFailed { http_status: Option<i32> },
+    /// The saved connection or model changed since review. No expense was reserved.
+    TargetChanged,
     /// Probe budget is not authorized or cap has been reached.
     BudgetExhausted,
 }
@@ -481,6 +483,7 @@ pub struct ActivateOnboardingModelInput<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnboardingActivationOutcome {
     Activated {
+        model_revision: i64,
         offer_id: Option<Uuid>,
         retail_status: &'static str,
     },
@@ -511,6 +514,8 @@ pub enum SwapAuthorization<'a> {
 
 pub struct UpsertModelReadinessInput<'a> {
     pub vendor_id: Uuid,
+    /// Active mapping only. A rotation stages a separate candidate credential.
+    pub expected_model_revision: Option<i64>,
     pub model_alias: &'a str,
     pub upstream_model: &'a str,
     pub vendor_revision: i64,
@@ -618,6 +623,39 @@ async fn check_probe_model(
         return Err(StoreError::Conflict);
     }
     Ok(())
+}
+
+/// Keep the metadata stable until the caller commits. A scoped onboarding
+/// job may be qualifying a sibling that is not yet a serving credential.
+async fn lock_probe_mapping(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: Uuid,
+    vendor_id: Uuid,
+    vendor_revision: i64,
+    alias: &str,
+    revision: i64,
+    upstream_model: &str,
+) -> Result<bool, StoreError> {
+    let row = sqlx::query(
+        "SELECT 1 FROM vendors v
+         JOIN vendor_models m ON m.alias = $3
+         JOIN vendor_onboarding_jobs j ON j.id = $6 AND j.vendor_id = v.id
+         WHERE v.id = $1 AND v.revision = $2 AND m.revision = $4 AND m.upstream_model = $5
+           AND (niu_vendor_serves_model(v.id, m.alias)
+             OR (j.job_kind IN ('connect', 'reverify')
+                 AND j.retail_publication_policy->'model_aliases' ? m.alias
+                 AND niu_vendor_matches_model_pool(v.id, m.alias)))
+         FOR SHARE OF v, m",
+    )
+    .bind(vendor_id)
+    .bind(vendor_revision)
+    .bind(alias)
+    .bind(revision)
+    .bind(upstream_model)
+    .bind(job_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.is_some())
 }
 
 /// Strictly verify an active worker lease fence inside an open transaction.
@@ -1538,6 +1576,26 @@ impl Store {
         &self,
         input: ReserveJobProbeInput<'_>,
     ) -> Result<ProbeDispatchDecision, StoreError> {
+        self.reserve_probe(input, None).await
+    }
+
+    /// A single approval can cover multiple HTTP calls. Check the reviewed
+    /// mapping for each new reservation, including protocol-specific slots
+    /// whose ledger alias differs from the saved model alias.
+    pub async fn reserve_model_probe_dispatch(
+        &self,
+        input: ReserveJobProbeInput<'_>,
+        alias: &str,
+        revision: i64,
+    ) -> Result<ProbeDispatchDecision, StoreError> {
+        self.reserve_probe(input, Some((alias, revision))).await
+    }
+
+    async fn reserve_probe(
+        &self,
+        input: ReserveJobProbeInput<'_>,
+        model: Option<(&str, i64)>,
+    ) -> Result<ProbeDispatchDecision, StoreError> {
         if input.reserved_bound_nanos < 0
             || input.currency.len() != 3
             || !input.currency.bytes().all(|b| b.is_ascii_uppercase())
@@ -1575,10 +1633,11 @@ impl Store {
             i64,
             Option<i64>,
             i64,
+            Option<String>,
         );
         let existing: Option<ExistingProbeRow> = sqlx::query_as(
             "SELECT probe_state, http_status, response_model, usage_json,
-                    reserved_cost_nanos, actual_cost_nanos, cost_nanos
+                    reserved_cost_nanos, actual_cost_nanos, cost_nanos, rate_snapshot->>'reviewed_model_revision'
              FROM vendor_onboarding_job_probes
              WHERE job_id = $1 AND model_alias = $2",
         )
@@ -1594,9 +1653,18 @@ impl Store {
             reserved_cost_nanos,
             actual_cost_nanos,
             cost_nanos,
+            original_revision,
         )) = existing
         {
             crate::commit_tx(tx).await?;
+            // Reclaiming a lease must never relabel old evidence with a
+            // mapping read by the new worker. Preserve the original expense.
+            if state == "confirmed_verified"
+                && let Some((_, revision)) = model
+                && original_revision.and_then(|s| s.parse::<i64>().ok()) != Some(revision)
+            {
+                return Ok(ProbeDispatchDecision::TargetChanged);
+            }
             return Ok(match state.as_str() {
                 "confirmed_verified" => ProbeDispatchDecision::ReuseVerified {
                     response_model,
@@ -1616,6 +1684,30 @@ impl Store {
                 "confirmed_not_executed" => ProbeDispatchDecision::AlreadyFailed { http_status },
                 _ => ProbeDispatchDecision::BudgetExhausted,
             });
+        }
+
+        // Replay a recorded outcome before this check. For new work, hold
+        // shared locks through the reservation and release them before HTTP.
+        let mut snapshot = input.rate_snapshot.clone();
+        if let Some((alias, revision)) = model {
+            if !lock_probe_mapping(
+                &mut tx,
+                input.job_id,
+                input.vendor_id,
+                input.vendor_revision,
+                alias,
+                revision,
+                input.upstream_model,
+            )
+            .await?
+            {
+                crate::commit_tx(tx).await?;
+                return Ok(ProbeDispatchDecision::TargetChanged);
+            }
+            snapshot
+                .as_object_mut()
+                .ok_or(StoreError::InvalidPrice)?
+                .insert("reviewed_model_revision".to_owned(), json!(revision));
         }
 
         // A template or price overrun invalidates the remaining paid dispatch
@@ -1657,7 +1749,7 @@ impl Store {
         .bind(input.claim_generation)
         .bind(input.currency)
         .bind(input.reserved_bound_nanos)
-        .bind(input.rate_snapshot)
+        .bind(&snapshot)
         .execute(&mut *tx)
         .await?;
 
@@ -1678,7 +1770,7 @@ impl Store {
         .bind(&probe_payer)
         .bind(input.currency)
         .bind(input.reserved_bound_nanos)
-        .bind(input.rate_snapshot)
+        .bind(&snapshot)
         .execute(&mut *tx)
         .await?;
 
@@ -1973,21 +2065,47 @@ impl Store {
     }
 
     /// Lease-fenced write to `vendor_model_readiness` so expired/superseded workers
-    /// cannot overwrite model discovery/pricing/probe evidence.
+    /// cannot overwrite model discovery/pricing/probe evidence. Returns false
+    /// if a saved mapping changed before a verified result could be published.
     pub async fn upsert_vendor_model_readiness_fenced(
         &self,
         job_id: Uuid,
         lease_owner: &str,
         claim_generation: i64,
         input: UpsertModelReadinessInput<'_>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
         // Serialize readiness writes with cancellation and revision reuse.
-        sqlx::query("SELECT id FROM vendor_onboarding_jobs WHERE id=$1 FOR SHARE")
-            .bind(job_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let rotation: bool = sqlx::query_scalar(
+            "SELECT job_kind='rotate_candidate' FROM vendor_onboarding_jobs
+             WHERE id=$1 AND vendor_id=$2 FOR SHARE",
+        )
+        .bind(job_id)
+        .bind(input.vendor_id)
+        .fetch_one(&mut *tx)
+        .await?;
         assert_active_job_lease(&mut tx, job_id, lease_owner, claim_generation).await?;
+        // This table also supplies public callable evidence independently of
+        // model health. Never give an old result a fresh verification timestamp.
+        if input.probe_status == "verified" && !rotation {
+            let Some(revision) = input.expected_model_revision else {
+                return Err(StoreError::Conflict);
+            };
+            if !lock_probe_mapping(
+                &mut tx,
+                job_id,
+                input.vendor_id,
+                input.vendor_revision,
+                input.model_alias,
+                revision,
+                input.upstream_model,
+            )
+            .await?
+            {
+                crate::commit_tx(tx).await?;
+                return Ok(false);
+            }
+        }
         // Reading prices or exhausting a batch budget is not a failed probe.
         // Keep the last execution evidence only for an identical commercial
         // schedule on the same credential revision and upstream model.
@@ -2016,7 +2134,8 @@ impl Store {
             .bind(input.next_check_after_seconds.map(|s| s.max(1) as f64))
             .execute(&mut *tx).await?;
             if refreshed.rows_affected() == 1 {
-                return crate::commit_tx(tx).await;
+                crate::commit_tx(tx).await?;
+                return Ok(true);
             }
         }
         sqlx::query(
@@ -2075,7 +2194,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         crate::commit_tx(tx).await?;
-        Ok(())
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3043,6 +3162,7 @@ impl Store {
                     }
                     self.commit_route_write(tx).await?;
                     return Ok(OnboardingActivationOutcome::Activated {
+                        model_revision: revision,
                         offer_id: Some(offer_id),
                         retail_status: "shared_route",
                     });
@@ -3060,6 +3180,9 @@ impl Store {
             });
         }
 
+        // A fenced activation can advance the model revision itself. Return
+        // that exact revision without another lookup after commit.
+        let mut activated_revision = live_model_rev;
         // 5. Personal/owner-funded vendor path: no commercial offer or retail price needed.
         let is_personal: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM personal_vendor_ownership WHERE vendor_id = $1)",
@@ -3112,7 +3235,7 @@ impl Store {
                 .await?;
             }
             if !model_currently_enabled {
-                let new_rev: i64 = sqlx::query_scalar(
+                activated_revision = sqlx::query_scalar(
                     "UPDATE vendor_models
                      SET enabled = TRUE, public_catalog = FALSE, revision = revision + 1, updated_at = now()
                      WHERE vendor_id = $1 AND alias = $2
@@ -3128,12 +3251,13 @@ impl Store {
                 )
                 .bind(input.vendor_id)
                 .bind(input.model_alias)
-                .bind(new_rev)
+                .bind(activated_revision)
                 .execute(&mut *tx)
                 .await?;
             }
             self.commit_route_write(tx).await?;
             return Ok(OnboardingActivationOutcome::Activated {
+                model_revision: activated_revision,
                 offer_id: None,
                 retail_status: "personal_route",
             });
@@ -3543,7 +3667,7 @@ impl Store {
 
         // 8a. Enable `vendor_models` route (required before `niu_guard_provider_offer_activation`).
         if !model_currently_enabled {
-            let new_mrev: i64 = sqlx::query_scalar(
+            activated_revision = sqlx::query_scalar(
                 "UPDATE vendor_models
                  SET enabled = TRUE, public_catalog = TRUE, revision = revision + 1, updated_at = now()
                  WHERE vendor_id = $1 AND alias = $2
@@ -3559,7 +3683,7 @@ impl Store {
             )
             .bind(input.vendor_id)
             .bind(input.model_alias)
-            .bind(new_mrev)
+            .bind(activated_revision)
             .execute(&mut *tx)
             .await?;
         }
@@ -3949,6 +4073,7 @@ impl Store {
         // Atomically commit route + offer + retail price + compiled routing registry generation!
         self.commit_route_write(tx).await?;
         Ok(OnboardingActivationOutcome::Activated {
+            model_revision: activated_revision,
             offer_id: Some(active_offer_id),
             retail_status,
         })

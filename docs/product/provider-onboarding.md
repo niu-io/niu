@@ -146,6 +146,8 @@ A probe reserves the request fee plus a token allowance in the authorized curren
 
 ### Read a verification result
 
+A model edit while a check is running can leave the new configuration awaiting verification. Niu keeps the expense for each request already sent. It skips any remaining requests for the changed route and checks both the connection and model revisions before publishing readiness. The health API returns `skipped_changed` with zero cost for a skipped target. A `409 protocol_apply_conflict` means the protocol checks ran but their results could not be applied. Review the recorded expenses and reopen the current model before authorizing another check.
+
 OpenAI-compatible chat probes and native Messages and Responses checks allow for up to 128 input tokens in their reservation, including the Provider's chat template. An OpenRouter Qwen3 check with optional reasoning requests a short visible reply and limits generation to 32 tokens including reasoning. It sends the template instruction and asks OpenRouter to disable reasoning on Chat and Responses. These instructions apply only to verification. Normal client requests keep their own choices.
 
 Provider-added input can exceed the allowance. A paid response can therefore cost more than its reservation. Niu records the actual cost even when a reply contains only reasoning, is from a different model or exceeds the token allowance. None of these replies qualifies the route. Missing settlement evidence leaves the expense pending reconciliation. If the actual cost exceeds the reservation, the job stops making paid requests and an automatic recovery grant that funded the overrun expires. Review the expense before starting a new job. Repeating the same idempotency key reads back the recorded result.

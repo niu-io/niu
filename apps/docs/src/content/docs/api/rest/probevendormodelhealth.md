@@ -204,6 +204,7 @@ Content type: `application/json`.
                   "skipped_unpriced",
                   "skipped_unbounded",
                   "skipped_budget_exhausted",
+                  "skipped_changed",
                   "skipped_retry_after_active",
                   "error"
                 ]

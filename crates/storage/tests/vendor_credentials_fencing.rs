@@ -260,6 +260,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             "worker-np",
             claimed_np.claim_generation,
             UpsertModelReadinessInput {
+                expected_model_revision: None,
                 vendor_id: current_vendor.id,
                 model_alias: "google/gemini-2.5-flash",
                 upstream_model: "gemini-2.5-flash",
@@ -408,6 +409,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             "worker-1",
             1,
             UpsertModelReadinessInput {
+                expected_model_revision: None,
                 vendor_id: current_vendor.id,
                 model_alias: "google/gemini-2.5-flash",
                 upstream_model: "gemini-2.5-flash",
@@ -987,6 +989,7 @@ async fn rotation_enforces_procurement_account_scope_and_trigger_safe_offer_reau
                 "worker-scope-1",
                 claimed1.claim_generation,
                 UpsertModelReadinessInput {
+                    expected_model_revision: None,
                     vendor_id: vendor.id,
                     model_alias: alias,
                     upstream_model: upstream,
@@ -1145,6 +1148,7 @@ async fn rotation_enforces_procurement_account_scope_and_trigger_safe_offer_reau
                 "worker-scope-2",
                 claimed2.claim_generation,
                 UpsertModelReadinessInput {
+                    expected_model_revision: None,
                     vendor_id: vendor.id,
                     model_alias: alias,
                     upstream_model: upstream,
@@ -1548,7 +1552,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         clean_res,
         OnboardingActivationOutcome::Activated {
             offer_id: Some(_),
-            retail_status: "auto_published"
+            retail_status: "auto_published",
+            ..
         }
     ));
     let clean_state: (bool, bool, bool) = sqlx::query_as(

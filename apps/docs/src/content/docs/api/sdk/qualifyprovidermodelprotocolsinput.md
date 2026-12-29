@@ -9,7 +9,7 @@ description: "Generated TypeScript declaration for QualifyProviderModelProtocols
 
 ```typescript
 export type QualifyProviderModelProtocolsInput = {
-    /** Credential revision. expected_revision refers to the saved model. */
+    /** Credential revision. expected_revision refers to the saved model. A protocol_apply_conflict means checks ran without applying the new capabilities. Review expenses before authorizing another job. */
     expected_vendor_revision?: number;
     probe_budget_currency?: 'USD' | 'CNY';
     alias: string;

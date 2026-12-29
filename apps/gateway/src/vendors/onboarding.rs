@@ -4574,6 +4574,23 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             continue;
         }
         discovered_aliases.insert(alias.clone());
+        let mut checked_revision = priced_mapping
+            .as_ref()
+            .filter(|m| m.alias == alias)
+            .map(|m| m.revision)
+            .or_else(|| model_revisions.get(&alias).copied())
+            .map(|rev| {
+                if resumed_paused_vendor && active_aliases.contains(&alias) {
+                    rev + 1
+                } else {
+                    rev
+                }
+            });
+        let changed_target = (
+            "catalog_changed",
+            "unknown",
+            "A model or connection changed. Review the current configuration before verifying again.",
+        );
 
         let matched_official = official_pricing_doc
             .as_ref()
@@ -4828,23 +4845,31 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     {
                         return;
                     }
-                    match state
-                        .store
-                        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-                            job_id: job.id,
-                            lease_owner: &lease_owner,
-                            claim_generation: claim_gen,
-                            vendor_id: vendor.id,
-                            provider_id: job.provider_id,
-                            vendor_revision: target_revision,
-                            model_alias: &alias,
-                            upstream_model: &entry.upstream_id,
-                            currency: &rates.currency,
-                            reserved_bound_nanos: bound_nanos,
-                            rate_snapshot: &rates.probe_snapshot(cap),
-                        })
-                        .await
-                    {
+                    let snapshot = rates.probe_snapshot(cap);
+                    let reservation = niu_storage::ReserveJobProbeInput {
+                        job_id: job.id,
+                        lease_owner: &lease_owner,
+                        claim_generation: claim_gen,
+                        vendor_id: vendor.id,
+                        provider_id: job.provider_id,
+                        vendor_revision: target_revision,
+                        model_alias: &alias,
+                        upstream_model: &entry.upstream_id,
+                        currency: &rates.currency,
+                        reserved_bound_nanos: bound_nanos,
+                        rate_snapshot: &snapshot,
+                    };
+                    let decision = if is_rotation {
+                        state.store.reserve_job_probe_dispatch(reservation).await
+                    } else if let Some(revision) = checked_revision {
+                        state
+                            .store
+                            .reserve_model_probe_dispatch(reservation, &alias, revision)
+                            .await
+                    } else {
+                        Ok(niu_storage::ProbeDispatchDecision::TargetChanged)
+                    };
+                    match decision {
                         Ok(niu_storage::ProbeDispatchDecision::DispatchNow) => {
                             let outcome = run_single_bounded_probe(
                                 state,
@@ -4988,7 +5013,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             ));
                             ("skipped_no_budget", None, None, None, 0)
                         }
-                        Err(niu_storage::StoreError::Conflict) => return, // Lease fenced/expired — abort worker!
+                        Ok(niu_storage::ProbeDispatchDecision::TargetChanged) => {
+                            skipped_limit = Some(changed_target);
+                            continue;
+                        }
+                        Err(niu_storage::StoreError::Conflict) => return, // Lease expired.
                         Err(err) => {
                             tracing::error!(
                                 job_id = %job.id,
@@ -5088,13 +5117,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                         vendor_id: vendor.id,
                         model_alias: &alias,
                         canonical_calling_alias: canonical_alias_opt,
-                        expected_model_revision: model_revisions.get(&alias).map(|rev| {
-                            if resumed_paused_vendor && active_aliases.contains(&alias) {
-                                rev + 1
-                            } else {
-                                *rev
-                            }
-                        }),
+                        expected_model_revision: checked_revision,
                         pricing_status,
                         resolved_agreement_id: rates.rate_snapshot["agreement_id"]
                             .as_str()
@@ -5117,9 +5140,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 .await
             {
                 Ok(niu_storage::OnboardingActivationOutcome::Activated {
+                    model_revision,
                     offer_id,
                     retail_status,
                 }) => {
+                    checked_revision = Some(model_revision);
                     activated_any_route = true;
                     callable_ready = true;
                     if is_paused_resume {
@@ -5194,12 +5219,16 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         if callable_ready {
             ready_count += 1;
         }
-        if !is_rotation && probe_status == "verified" {
+        if !is_rotation
+            && probe_status == "verified"
+            && let Some(revision) = checked_revision
+        {
             let _ = state
                 .store
                 .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                     vendor_id: vendor.id,
                     expected_vendor_revision: target_revision,
+                    expected_model_revision: revision,
                     model_alias: &alias,
                     expected_upstream_model: &entry.upstream_id,
                     http_status: probe_http_status,
@@ -5221,6 +5250,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 &lease_owner,
                 claim_gen,
                 niu_storage::UpsertModelReadinessInput {
+                    expected_model_revision: if is_rotation { None } else { checked_revision },
                     vendor_id: vendor.id,
                     model_alias: &alias,
                     upstream_model: &entry.upstream_id,
@@ -5246,7 +5276,13 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             )
             .await
         {
-            Ok(()) => {}
+            Ok(true) => {}
+            Ok(false) => {
+                verified_count -= 1;
+                ready_count -= i32::from(callable_ready);
+                verified_aliases.remove(&alias);
+                skipped_limit = Some(changed_target);
+            }
             Err(niu_storage::StoreError::Conflict) => {
                 return; // Lease fenced/expired — abort immediately!
             }
@@ -6075,23 +6111,27 @@ async fn execute_single_model_health_recovery(
 
     let decision = match state
         .store
-        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-            job_id: job.id,
-            lease_owner: &job_lease,
-            claim_generation: job.claim_generation,
-            vendor_id: row.vendor_id,
-            provider_id: job.provider_id,
-            vendor_revision: row.vendor_revision,
-            model_alias: &row.model_alias,
-            upstream_model: &row.upstream_model,
-            currency: &rates.currency,
-            reserved_bound_nanos: bound_nanos,
-            rate_snapshot: &rates.probe_snapshot(&cap),
-        })
+        .reserve_model_probe_dispatch(
+            niu_storage::ReserveJobProbeInput {
+                job_id: job.id,
+                lease_owner: &job_lease,
+                claim_generation: job.claim_generation,
+                vendor_id: row.vendor_id,
+                provider_id: job.provider_id,
+                vendor_revision: row.vendor_revision,
+                model_alias: &row.model_alias,
+                upstream_model: &row.upstream_model,
+                currency: &rates.currency,
+                reserved_bound_nanos: bound_nanos,
+                rate_snapshot: &rates.probe_snapshot(&cap),
+            },
+            &row.model_alias,
+            row.model_revision,
+        )
         .await
     {
-        Ok(d) => d,
-        Err(_) => {
+        Ok(d) if d != niu_storage::ProbeDispatchDecision::TargetChanged => d,
+        _ => {
             let _ = state
                 .store
                 .finish_protocol_qualification_job(
@@ -6219,6 +6259,7 @@ async fn execute_single_model_health_recovery(
             .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                 vendor_id: row.vendor_id,
                 expected_vendor_revision: row.vendor_revision,
+                expected_model_revision: row.model_revision,
                 model_alias: &row.model_alias,
                 expected_upstream_model: &row.upstream_model,
                 http_status: outcome.http_status,
@@ -6488,23 +6529,27 @@ async fn execute_single_vendor_cooldown_recovery(
 
     let decision = match state
         .store
-        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-            job_id: job.id,
-            lease_owner: &job_lease,
-            claim_generation: job.claim_generation,
-            vendor_id: row.vendor_id,
-            provider_id: job.provider_id,
-            vendor_revision: row.vendor_revision,
-            model_alias: &model.alias,
-            upstream_model: &model.upstream_model,
-            currency: &rates.currency,
-            reserved_bound_nanos: 0,
-            rate_snapshot: &rates.probe_snapshot(&cap),
-        })
+        .reserve_model_probe_dispatch(
+            niu_storage::ReserveJobProbeInput {
+                job_id: job.id,
+                lease_owner: &job_lease,
+                claim_generation: job.claim_generation,
+                vendor_id: row.vendor_id,
+                provider_id: job.provider_id,
+                vendor_revision: row.vendor_revision,
+                model_alias: &model.alias,
+                upstream_model: &model.upstream_model,
+                currency: &rates.currency,
+                reserved_bound_nanos: 0,
+                rate_snapshot: &rates.probe_snapshot(&cap),
+            },
+            &model.alias,
+            model.revision,
+        )
         .await
     {
-        Ok(d) => d,
-        Err(_) => {
+        Ok(d) if d != niu_storage::ProbeDispatchDecision::TargetChanged => d,
+        _ => {
             let _ = state
                 .store
                 .finish_protocol_qualification_job(
@@ -6629,6 +6674,7 @@ async fn execute_single_vendor_cooldown_recovery(
             .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                 vendor_id: row.vendor_id,
                 expected_vendor_revision: row.vendor_revision,
+                expected_model_revision: model.revision,
                 model_alias: &model.alias,
                 expected_upstream_model: &model.upstream_model,
                 http_status: outcome.http_status,

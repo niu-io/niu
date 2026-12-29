@@ -1,3 +1,4 @@
+import { ApiRequestError } from '@/lib/api-client';
 import { formatUserFacingError } from '@/lib/user-facing-error';
 import { formatExactNanos, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { alternateSources, inventory } from '../model-inventory';
@@ -136,6 +137,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
   const disabled = parentDisabled || qualifyingProtocols;
   const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
   const [protocolError, setProtocolError] = useState('');
+  const [protocolReviewExpired, setProtocolReviewExpired] = useState(false);
   const visibleCatalog = catalog
     .filter(item => !catalogQuery || `${item.name} ${item.id}`.toLowerCase().includes(catalogQuery.toLowerCase()))
     .slice(0, 12);
@@ -156,10 +158,11 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
     setCatalogOpen(false);
     setProtocolResult(current => current?.model_revision === model?.revision ? current : null);
     setProtocolError('');
+    setProtocolReviewExpired(false);
   }, [model?.alias, model?.revision, internalShared, adapter, renameDraft]);
 
   async function runProtocolQualification() {
-    if (!onQualifyProtocols || disabled || !unchanged || reviewFirst) return;
+    if (!onQualifyProtocols || disabled || !unchanged || reviewFirst || protocolReviewExpired) return;
     setSaveError('');
     setQualifyingProtocols(true);
     setProtocolError('');
@@ -167,6 +170,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
       const outcome = await onQualifyProtocols({probeCurrency,capNanos});
       setProtocolResult(outcome);
     } catch (err) {
+      if (err instanceof ApiRequestError && err.errorType === 'protocol_apply_conflict') setProtocolReviewExpired(true);
       setProtocolError(formatUserFacingError(err, uiT('Native protocol verification failed.', '原生协议实测失败。')));
     } finally {
       setQualifyingProtocols(false);
@@ -438,7 +442,7 @@ export default function ModelMappingForm({ apiBase, callableId, renameDraft, imp
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {budgetFields(disabled, 'protocol')}
-                <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => void runProtocolQualification()}>
+                <Button type="button" variant="outline" size="sm" disabled={disabled || protocolReviewExpired} onClick={() => void runProtocolQualification()}>
                   {qualifyingProtocols ? uiT('Verifying…', '验证中…') : uiT('Verify and save protocols', '验证并保存协议')}
                 </Button>
               </div>

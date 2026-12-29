@@ -414,6 +414,8 @@ A fixed charge per completed text request is a separate currency amount. Show it
 
 When opening a workspace model trial, respect an explicitly requested key. If a draft restores a key scoped to another model, reuse an authorized key from the current workspace before offering to create a new one.
 
+When a saved model or connection changes during an approved check, identify any skipped request and direct the operator to review the updated configuration. Show the cost of completed checks separately. If capabilities cannot be applied after a paid check, direct the operator to recorded expenses and disable the stale action until the model is reopened. Keep recovery explicit and preserve the original spending limit. Never retry a paid check automatically after an edit. The isolated-model action retains the saved model revision from the row the operator opened, including on a pooled credential. If the revision is unavailable, ask for a list refresh before enabling verification.
+
 After a key change, keep a direct path from the key to its paused models even if all probes succeeded. Let administrators correct text costs while a price remains paused. Saving a correction must preserve the pause and customer price. Show the revised rates before explicit activation, and authorize only the revision reviewed.
 
 Provider onboarding defaults to catalog and price discovery across presets, custom endpoints and additional keys. Enter submits the displayed action. Verification requires a visible spending limit and explicit authorization. Publishing a missing price and widening workspace access are separate decisions.

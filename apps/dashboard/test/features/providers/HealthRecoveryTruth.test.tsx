@@ -55,6 +55,35 @@ describe('ConnectionModelHealth evidence-only recovery & Retry-After gating', ()
     })]);
   });
 
+  it('keeps an isolated model review bound to the selected mapping, even on a pooled key', async () => {
+    const posts: Record<string, unknown>[] = [];
+    const onChanged = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return Response.json({ data: { results: [{ status: 'skipped_changed' }], probe_spent_nanos: 0 } });
+      }
+      return Response.json({ data: [{ model_alias: 'example', status: 'refused', active_unhealthy: true }] });
+    }));
+    const view = (revision?: number) => (
+      <ConnectionModelHealth token="admin" vendorId="peer" modelAlias="example"
+        expectedRevision={2} expectedModelRevision={revision} onChanged={onChanged} />
+    );
+    const panel = render(view());
+    const button = () => screen.getByRole('button', { name: 'Verify this model' }) as HTMLButtonElement;
+    await screen.findByText(/Refresh the model list/);
+    expect(button().disabled).toBe(true);
+    panel.rerender(view(7));
+    fireEvent.click(button());
+    fireEvent.click(screen.getByRole('button', { name: /Confirm verification/ }));
+    await screen.findByText(/Review the updated model/);
+    expect(posts).toEqual([expect.objectContaining({
+      aliases: ['example'], limit: 1, expected_revision: 2, expected_model_revision: 7,
+    })]);
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(button().disabled).toBe(true);
+  });
+
   it('blocks probing during active upstream Retry-After and never renders manual clear', async () => {
     vi.stubGlobal(
       'fetch',

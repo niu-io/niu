@@ -20,6 +20,7 @@ export type ProbeVendorModelHealthResult = {
     results: Array<{
         alias: string;
         upstream_model: string;
+        /** skipped_changed means this target changed before dispatch and incurred no charge. */
         status: string;
         http_status: number | null;
         duration_ms: number;

@@ -855,6 +855,7 @@ export type ProbeVendorModelHealthResult = {
   results: Array<{
     alias: string;
     upstream_model: string;
+    /** skipped_changed means this target changed before dispatch and incurred no charge. */
     status: string;
     http_status: number | null;
     duration_ms: number;
@@ -975,7 +976,7 @@ export type EPayConfigurationInput = {
 };
 export type NativeProtocolKind = 'messages' | 'responses';
 export type QualifyProviderModelProtocolsInput = {
-  /** Credential revision. expected_revision refers to the saved model. */
+  /** Credential revision. expected_revision refers to the saved model. A protocol_apply_conflict means checks ran without applying the new capabilities. Review expenses before authorizing another job. */
   expected_vendor_revision?: number;
   probe_budget_currency?: 'USD' | 'CNY';
   alias: string;

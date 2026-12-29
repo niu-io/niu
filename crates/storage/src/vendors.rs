@@ -1591,13 +1591,15 @@ impl Store {
     pub async fn update_vendor_model_native_protocols(
         &self,
         vendor_id: Uuid,
+        expected_vendor_revision: i64,
         alias: &str,
         capabilities: Value,
         expected_revision: Option<i64>,
     ) -> Result<VendorModelView, StoreError> {
         let mut transaction = self.begin_route_write().await?;
-        sqlx::query("SELECT id FROM vendors WHERE id=$1 FOR SHARE")
+        sqlx::query("SELECT id FROM vendors WHERE id=$1 AND revision=$2 FOR SHARE")
             .bind(vendor_id)
+            .bind(expected_vendor_revision)
             .fetch_optional(&mut *transaction)
             .await?
             .ok_or(StoreError::Conflict)?;

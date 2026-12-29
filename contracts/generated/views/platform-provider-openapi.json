@@ -29156,6 +29156,7 @@
                                   "skipped_unpriced",
                                   "skipped_unbounded",
                                   "skipped_budget_exhausted",
+                                  "skipped_changed",
                                   "skipped_retry_after_active",
                                   "error"
                                 ]
@@ -29577,7 +29578,7 @@
             "description": "Provider connection or model alias does not exist."
           },
           "409": {
-            "description": "Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key."
+            "description": "Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key. A protocol_apply_conflict means checks ran but the new capabilities were not saved. Review recorded expenses before another paid check."
           }
         },
         "x-niu-implementation": "implemented",

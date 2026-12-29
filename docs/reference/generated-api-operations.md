@@ -35336,6 +35336,7 @@ Content type: `application/json`.
                   "skipped_unpriced",
                   "skipped_unbounded",
                   "skipped_budget_exhausted",
+                  "skipped_changed",
                   "skipped_retry_after_active",
                   "error"
                 ]
@@ -35579,7 +35580,7 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection or model alias does not exist.
 
-HTTP 409: Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key.
+HTTP 409: Missing verified procurement pricing, changed credential or model revision, or conflicting idempotency key. A protocol_apply_conflict means checks ran but the new capabilities were not saved. Review recorded expenses before another paid check.
 
 ## Onboard a Provider credential with durable discovery and optional bounded verification
 
