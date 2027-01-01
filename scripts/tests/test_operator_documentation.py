@@ -1,4 +1,5 @@
 """Guard operator documentation against routes and paths that do not exist."""
+import ast
 import unittest
 from pathlib import Path
 
@@ -6,17 +7,36 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class OperatorDocumentationTest(unittest.TestCase):
-    def test_readme_self_hosted_grant_uses_the_registered_route(self):
+    def test_readme_first_request_uses_atomic_onboarding(self):
+        readme = (ROOT / "README.md").read_text()
+        script = "scripts/first-request.py"
+        self.assertIn(f"]({script})", readme)
+        self.assertIn(f"python3 {script} --model", readme)
+        source = (ROOT / script).read_text()
+        routes = (ROOT / "apps/gateway/src/web/routes.rs").read_text()
+        for route in ("/api/v1/admin/customers", "/api/v1/workspaces/{workspace}/keys"):
+            self.assertIn(f'"{route}"', routes)
+        self.assertIn("/api/v1/workspaces/{customer['workspace_id']}/keys", source)
+        onboard, = [
+            node for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "call" and node.args and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "/api/v1/admin/customers"
+        ]
+        body = ast.literal_eval(onboard.args[2])
+        self.assertIs(body["create_default_workspace"], True)
+        self.assertEqual(body["trial_credit_nanos"], "1000000000")
+        self.assertNotIn("currency", body)
+        self.assertEqual(ast.literal_eval(onboard.args[3]), "customer")
+        self.assertNotIn("/grants", source)
+
+    def test_no_legacy_or_duplicate_grant_for_first_request(self):
         readme = (ROOT / "README.md").read_text()
         self.assertNotIn("/balance/grants", readme)
-        self.assertIn(
-            '/api/v1/organizations/${ORG_ID:?Choose the evaluation company}/billing/accounts/USD/grants',
-            readme,
-        )
-        grant_body = readme.split('billing/accounts/USD/grants', 1)[1].split("\n\n", 1)[0]
-        self.assertIn('"amount_nanos"', grant_body)
-        # Currency is a path segment and the grant input denies unknown fields.
-        self.assertNotIn('"currency"', grant_body)
+        # The walkthrough already funds its workspace. A separate grant would
+        # double-fund it, even with an idempotency key on each transaction.
+        walkthrough = readme.split("### 2. Fund a customer", 1)[1].split("\n### ", 1)[0]
+        self.assertNotIn("/billing/accounts/", walkthrough)
 
     def test_ci_scope_document_uses_registered_health_paths(self):
         scope = (ROOT / "docs/reference/ci-verification-scope.md").read_text()

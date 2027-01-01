@@ -12,7 +12,7 @@ it('requires reloading a conflicting key before another edit', async () => {
       record={...record,name:'Other editor name',revision:2};
       return Response.json({error:{message:'Conflict'}},{status:409});
     }
-    return Response.json({data:[record]});
+    return Response.json({data:record});
   });
   vi.stubGlobal('fetch',fetcher);
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={['fast']} canWrite canConfigureSpending initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
@@ -34,7 +34,7 @@ it('requires reloading a conflicting key before another edit', async () => {
 });
 it('edits key metadata inside a dialog with its revision, preserves read facts, and restores focus on cancel', async () => {
   const record={id:'saved',revision:3,name:'Application key',allowed_models:['*'],expires_at_ms:Date.now()+86400000,revoked:false,expired:false};
-  const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>init?.method==='PATCH' ? Response.json({revision:4}) : Response.json({data:[record]}));
+  const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>init?.method==='PATCH' ? Response.json({revision:4}) : Response.json({data:record}));
   vi.stubGlobal('fetch',fetcher);
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={['fast']} canWrite canConfigureSpending initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   const user=userEvent.setup();
@@ -59,7 +59,7 @@ it('edits key metadata inside a dialog with its revision, preserves read facts, 
 });
 it('retries a failed key read without claiming the key is missing', async () => {
   let reads=0;
-  vi.stubGlobal('fetch',vi.fn(async () => ++reads===1 ? new Response('{}',{status:503}) : Response.json({data:[{id:'saved',name:'Application key',allowed_models:['*'],expires_at_ms:Date.now()+86400000,revoked:false,expired:false}]})));
+  vi.stubGlobal('fetch',vi.fn(async () => ++reads===1 ? new Response('{}',{status:503}) : Response.json({data:{id:'saved',name:'Application key',allowed_models:['*'],expires_at_ms:Date.now()+86400000,revoked:false,expired:false}})));
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={[]} canWrite={false} initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   const user=userEvent.setup();
   await screen.findByRole('button',{name:'Retry API key'});
@@ -77,7 +77,7 @@ it('hides stale key details and ignores a late revocation after changing scope',
   vi.stubGlobal('fetch',vi.fn((input:RequestInfo | URL,init?:RequestInit)=>{
     if(init?.method==='DELETE') return new Promise<Response>(resolve=>{finishRevoke=resolve;});
     if(String(input).includes('/workspaces/next/')) return new Promise<Response>(resolve=>{finishRead=resolve;});
-    return Promise.resolve(Response.json({data:[record('Previous workspace key')]}));
+    return Promise.resolve(Response.json({data:record('Previous workspace key')}));
   }));
   const view=(projectId:string)=><MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token={projectId} models={[]} canWrite canConfigureSpending={false} initialScope={{organizationId:'org',projectId}}/>}/></Routes></MemoryRouter>;
   const rendered=render(view('demo'));const user=userEvent.setup();
@@ -89,7 +89,7 @@ it('hides stale key details and ignores a late revocation after changing scope',
   expect(screen.queryByRole('heading',{name:'Previous workspace key'})).toBeNull();
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.queryByText('This key could not be found or accessed in this workspace.')).toBeNull();
-  finishRead(Response.json({data:[record('Current workspace key')]}));
+  finishRead(Response.json({data:record('Current workspace key')}));
   await screen.findByRole('heading',{name:'Current workspace key'});
   finishRevoke(new Response(null,{status:204}));
   await user.click(screen.getByRole('button',{name:'Revoke key'}));
@@ -99,13 +99,13 @@ it('hides stale key details and ignores a late revocation after changing scope',
 
 it('opens the edit dialog automatically when navigated with editKey intent', async () => {
   const record={id:'saved',slug:'saved',revision:1,name:'Application key',allowed_models:['*'],expires_at_ms:null,revoked:false,expired:false};
-  vi.stubGlobal('fetch',vi.fn(async () => Response.json({data:[record]})));
+  vi.stubGlobal('fetch',vi.fn(async () => Response.json({data:record})));
   render(<MemoryRouter initialEntries={[{pathname:'/workspaces/demo/keys/saved', state:{editKey:true}}]}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={['fast']} canWrite canConfigureSpending initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   expect(await screen.findByRole('dialog', { name: 'Edit key' })).toBeTruthy();
 });
 
 it('offers a neutral, workspace-scoped recovery when the key is absent', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({data: []})));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({data:null})));
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/missing']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="missing-test" models={[]} canWrite={false} initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   await screen.findByText('This key could not be found or accessed in this workspace.');
   expect(screen.getByRole('link', {name:'Return to keys'}).getAttribute('href')).toBe('/workspaces/demo/keys');
@@ -113,7 +113,7 @@ it('offers a neutral, workspace-scoped recovery when the key is absent', async (
 
 it('redirects an old key ID bookmark to its stable slug and edits by the API ID', async () => {
   const record={id:'00000000-0000-4000-8000-000000000123',slug:'production',revision:3,name:'Application key',allowed_models:['*'],expires_at_ms:null,revoked:false,expired:false};
-  const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>init?.method==='PATCH' ? Response.json({revision:4}) : Response.json({data:[record]}));
+  const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>init?.method==='PATCH' ? Response.json({revision:4}) : Response.json({data:record}));
   vi.stubGlobal('fetch',fetcher);
   const router=createMemoryRouter([{path:'/workspaces/:workspace/keys/:keyId',element:<KeyDetailView token="test" models={['fast']} canWrite initialScope={{organizationId:'org',projectId:'demo'}}/>}],{initialEntries:[`/workspaces/demo/keys/${record.id}?view=limits#settings`]});
   render(<RouterProvider router={router}/>);
@@ -130,7 +130,7 @@ it('rotates the key from the detail page and shows the replacement secret once',
   const record={id:'saved',slug:'saved',revision:1,name:'Application key',allowed_models:['*'],expires_at_ms:Date.now()+86400000,revoked:false,expired:false};
   const fetcher=vi.fn(async (input:RequestInfo|URL,init?:RequestInit) => String(input).endsWith('/rotate') && init?.method==='POST'
     ? Response.json({id:'saved',token:'new-secret-value',secret_available:true,key:record})
-    : Response.json({data:[record]}));
+    : Response.json({data:record}));
   vi.stubGlobal('fetch',fetcher);
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={['fast']} canWrite initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   const user=userEvent.setup();
@@ -138,7 +138,8 @@ it('rotates the key from the detail page and shows the replacement secret once',
   await user.click(screen.getByRole('button',{name:'Confirm rotate'}));
   const secret=await screen.findByLabelText('API key secret') as HTMLInputElement;
   expect(secret.value).toBe('new-secret-value');
-  expect(fetcher.mock.calls.some(([input,init])=>String(input).endsWith('/rotate')&&init?.method==='POST')).toBe(true);
+  const rotate = fetcher.mock.calls.find(([input,init]) => String(input).endsWith('/rotate') && init?.method === 'POST');
+  expect(new Headers(rotate?.[1]?.headers).get('idempotency-key')).toMatch(/^[0-9a-f-]{36}$/);
 });
 
 it('consolidates key policies into one editor and one history surface', async () => {
@@ -147,7 +148,7 @@ it('consolidates key policies into one editor and one history surface', async ()
     const path=String(input);
     if(path.endsWith('/guardrail'))return Response.json({data:{assignment_revision:1,policy_revision:null,mode:'active',policy:null}});
     if(path.endsWith('/guardrails/history'))return Response.json({data:[],next_cursor:null});
-    return Response.json({data:[record]});
+    return Response.json({data:record});
   }));
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/application']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={['fast']} canWrite canConfigureSpending initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   const user=userEvent.setup();
@@ -166,11 +167,11 @@ it('consolidates key policies into one editor and one history surface', async ()
 
 it('shows the exact approved model interfaces or management-only state', async () => {
   const base={id:'saved',name:'Agent key',allowed_models:['fast'],expires_at_ms:Date.now()+86400000,revoked:false,expired:false};
-  vi.stubGlobal('fetch',vi.fn(async () => Response.json({data:[{...base,invocation_allowed:true,invocation_protocols:['chat','embeddings']}]})));
+  vi.stubGlobal('fetch',vi.fn(async () => Response.json({data:{...base,invocation_allowed:true,invocation_protocols:['chat','embeddings']}})));
   const first=render(<MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test" models={['fast']} canWrite={false} initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   await screen.findByText('Allowed for Chat completions, Embeddings');
   first.unmount();
-  vi.stubGlobal('fetch',vi.fn(async () => Response.json({data:[{...base,invocation_allowed:false}]})));
+  vi.stubGlobal('fetch',vi.fn(async () => Response.json({data:{...base,invocation_allowed:false}})));
   render(<MemoryRouter initialEntries={['/workspaces/demo/keys/saved']}><Routes><Route path="/workspaces/:workspace/keys/:keyId" element={<KeyDetailView token="test-2" models={['fast']} canWrite={false} initialScope={{organizationId:'org',projectId:'demo'}}/>}/></Routes></MemoryRouter>);
   await screen.findByText('Blocked (management only)');
 });
@@ -182,7 +183,7 @@ it('reveals, hides, and repeatedly copies the API key secret on the detail page'
     if (String(input).includes('?reveal=true')) {
       return Response.json({ ...record, token: secretValue, token_preview: 'niu_abcd••••••••7890' });
     }
-    return Response.json({ data: [record] });
+    return Response.json({data:record});
   });
   vi.stubGlobal('fetch', fetcher);
 

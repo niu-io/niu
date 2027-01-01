@@ -165,6 +165,27 @@ Content type: `application/json`.
             ],
             "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
           },
+          "candidate_pricing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Distinct selling schedules of eligible candidate-priced routes. The first schedule belongs to the displayed representative. The selected candidate determines the actual price at admission.",
+            "properties": {
+              "basis": {
+                "const": "selected_candidate"
+              },
+              "billing_mode": {
+                "type": "string"
+              },
+              "schedules": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
           "customer_pricing": {
             "anyOf": [
               {

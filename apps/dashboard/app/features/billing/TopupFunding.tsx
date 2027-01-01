@@ -1,3 +1,4 @@
+import { PolicyLinks } from '@/features/policies/policies';
 import { CustomerBankDetails } from "./BankDetails";
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
@@ -551,6 +552,7 @@ export default function TopupFunding({
         )}
         <div className="grid gap-2"><Label>{t("Payment method")}</Label><DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" className="w-full justify-between font-normal" disabled={busy || !!intent.current} aria-label={t("Payment method")}><span>{method ? t(methodName(method)) : t("Choose a payment method")}</span><IconChevronDown size={16} aria-hidden="true" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]"><DropdownMenuRadioGroup value={method} onValueChange={setMethod}>{availability?.payment_methods.map(value => <DropdownMenuRadioItem key={value} value={value}>{t(methodName(value))}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu></div>
         {error && <Alert variant="destructive"><AlertDescription>{t(error)}</AlertDescription></Alert>}
+        <PolicyLinks funding />
         <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="ghost" data-settings-back disabled={busy} onClick={() => setOpen(false)}>{t("Close")}</Button>{intent.current ? <Button type="button" variant="outline" disabled={busy} onClick={() => { setOpen(false); setRevision(value => value + 1); }}>{busy ? t("Preparing checkout…") : t("Check saved top-ups")}</Button> : <Button type="submit" disabled={busy || !canCreate || !availability?.available || (effectiveBillingMode === 'credits' && !activeRule)}>{t("Continue")}</Button>}</div>
       </form>}
       {result && <Button variant="outline" data-settings-back disabled={busy} onClick={() => setOpen(false)}>{t("Back to payment orders", "返回充值订单")}</Button>}

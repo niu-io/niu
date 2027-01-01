@@ -34,20 +34,21 @@ async fn emitter(store: &Store, scope: TenantScope) -> (Uuid, Uuid) {
         )
         .await
         .unwrap();
+    let approved = ["events:read".into(), "events:write".into()];
     let auth = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &["events:read".into(), "events:write".into()],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &auth.user_code,
             scope,
             owner.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();

@@ -9,6 +9,8 @@ description: "Generated TypeScript declaration for ProbeVendorModelHealthInput"
 
 ```typescript
 export type ProbeVendorModelHealthInput = {
+    /** Revision of the one explicitly named model. expected_revision refers to the credential. */
+    expected_model_revision?: number;
     aliases?: string[];
     limit?: number;
     expected_revision?: number;

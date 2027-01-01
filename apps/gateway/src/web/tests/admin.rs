@@ -709,6 +709,50 @@ async fn readiness_and_liveness_do_not_require_credentials(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 #[ignore = "requires PostgreSQL"]
+async fn live_registry_reloads_a_publication_from_another_gateway(pool: PgPool) {
+    use crate::vendors::publication::{Compiler, live_snapshot, snapshot};
+
+    let mut state = test_state(None, pool.clone());
+    let compiler = Compiler::new(
+        state.config.models.clone(),
+        ["PROVIDER_KEY".to_owned()].into_iter().collect(),
+    )
+    .unwrap();
+    state.store = state.store.with_route_compiler(Arc::new(compiler));
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let held = snapshot(&state).await.unwrap().unwrap();
+    let initial = held.generation;
+
+    // Publish an equivalent immutable definition without notifying this process.
+    // A new generation still matters for admission and attempt attribution.
+    let next: i64 = sqlx::query_scalar(
+        "WITH peer AS (
+            INSERT INTO routing_registry_generations(static_identity, compiled, offer_revisions)
+            SELECT static_identity, compiled, offer_revisions
+            FROM routing_registry_generations WHERE generation = $1
+            RETURNING generation
+        )
+        UPDATE routing_registry_active a SET generation = peer.generation
+        FROM peer WHERE a.generation = $1 RETURNING a.generation",
+    )
+    .bind(initial)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_ne!(next, initial);
+    let fresh = live_snapshot(&state).await.unwrap().unwrap();
+    assert_eq!(fresh.published.generation, next);
+    assert_eq!(fresh.eligibility.generation, Some(next));
+    assert_eq!(snapshot(&state).await.unwrap().unwrap().generation, next);
+    assert_eq!(held.generation, initial);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
 async fn readiness_fault_injection_checks_schema_registry_and_encryption_while_liveness_stays_ok(
     pool: sqlx::PgPool,
 ) {

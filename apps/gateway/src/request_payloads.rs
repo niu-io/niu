@@ -130,6 +130,8 @@ pub(crate) fn remove_credentials(value: &mut Value) {
 
 fn remove_credentials_bounded(value: &mut Value, depth: usize) {
     if depth >= MAX_CREDENTIAL_SCRUB_DEPTH {
+        // Never persist the uninspected tail of a nested request.
+        *value = Value::Null;
         return;
     }
     match value {
@@ -170,29 +172,21 @@ pub(crate) enum PayloadCaptureMode {
 
 impl PayloadCaptureMode {
     pub(crate) fn from_env_value(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            None | Some("") | Some("true") | Some("1") | Some("on") | Some("default") => {
-                Self::DefaultOn
-            }
-            Some(v)
-                if v.eq_ignore_ascii_case("false")
-                    || v == "0"
-                    || v.eq_ignore_ascii_case("off")
-                    || v.eq_ignore_ascii_case("opt-in")
-                    || v.eq_ignore_ascii_case("opt_in") =>
-            {
-                Self::OptIn
-            }
-            Some(v) if v.eq_ignore_ascii_case("disabled") || v.eq_ignore_ascii_case("never") => {
-                Self::Disabled
-            }
-            Some(_) => Self::DefaultOn,
+        match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "true" | "1" | "on" | "default") => Self::DefaultOn,
+            Some("false" | "0" | "off" | "opt-in" | "opt_in") => Self::OptIn,
+            // Includes "disabled", "never" and unknown values. A typo must
+            // not enable retention, even when a caller asks to save a body.
+            Some(_) => Self::Disabled,
         }
     }
 
     pub(crate) fn from_env() -> Self {
-        let value = std::env::var("NIU_REQUEST_PAYLOAD_CAPTURE").ok();
-        Self::from_env_value(value.as_deref())
+        match std::env::var("NIU_REQUEST_PAYLOAD_CAPTURE") {
+            Ok(value) => Self::from_env_value(Some(&value)),
+            Err(std::env::VarError::NotPresent) => Self::from_env_value(None),
+            Err(std::env::VarError::NotUnicode(_)) => Self::Disabled,
+        }
     }
 }
 
@@ -428,6 +422,22 @@ mod tests {
         assert!(
             !payload_capture_enabled_with_mode(&opt_out, PayloadCaptureMode::DefaultOn).unwrap()
         );
+    }
+
+    #[test]
+    fn unrecognized_capture_policy_and_uninspected_tail_never_enable_retention() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-niu-log-payloads", HeaderValue::from_static("true"));
+        for value in ["disabled", " NEVER ", "disable", "opt-in-only"] {
+            let mode = PayloadCaptureMode::from_env_value(Some(value));
+            assert!(!payload_capture_enabled_with_mode(&headers, mode).unwrap());
+        }
+        let mut nested = serde_json::json!({"api_key": "should-be-absent"});
+        for _ in 0..=MAX_CREDENTIAL_SCRUB_DEPTH {
+            nested = Value::Array(vec![nested]);
+        }
+        remove_credentials(&mut nested);
+        assert!(!nested.to_string().contains("should-be-absent"));
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 ///     "x-niu-implementation": "implemented",
 ///     "x-niu-status": "Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, image/PDF blocks, and anthropic-beta forwarding.",
 ///     "summary": "Create a native Message, optionally streamed",
-///     "description": "**Route and version**\n\nRequires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.\n\n**Example anthropic-beta tokens**\n\n- `prompt-caching-2024-07-31`\n- `token-efficient-tools-2025-02-19`\n- `interleaved-thinking-2025-05-14`\n- `fine-grained-tool-streaming-2025-05-14`\n- `output-128k-2025-02-19`\n- `pdfs-2024-09-25`\n- `extended-cache-ttl-2025-04-11`\n\nThe gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.\n\n**Request content**\n\n- Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.\n- Sampling and metadata support `top_k` and `metadata.user_id`.\n- Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.\n- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.\n\n**Streaming**\n\nEach event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.",
+///     "description": "**Route and version**\n\nRequires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). A single dated `anthropic-version` is forwarded unchanged. Omission defaults to `2023-06-01`. The Provider determines which versions it supports.\n\n**Example anthropic-beta tokens**\n\n- `prompt-caching-2024-07-31`\n- `token-efficient-tools-2025-02-19`\n- `interleaved-thinking-2025-05-14`\n- `fine-grained-tool-streaming-2025-05-14`\n- `output-128k-2025-02-19`\n- `pdfs-2024-09-25`\n- `extended-cache-ttl-2025-04-11`\n\nThe gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.\n\n**Request content**\n\n- Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.\n- Sampling and metadata support `top_k` and `metadata.user_id`.\n- Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.\n- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.\n\n**Streaming**\n\nEach event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -35,9 +35,9 @@ use std::{sync::atomic::Ordering, time::Duration};
 ///         "in": "header",
 ///         "schema": {
 ///           "type": "string",
-///           "enum": [
-///             "2023-06-01"
-///           ]
+///           "format": "date",
+///           "default": "2023-06-01",
+///           "examples": ["2023-06-01", "2026-10-21"]
 ///         }
 ///       },
 ///       {
@@ -973,6 +973,14 @@ pub(in crate::web) async fn messages(
 ///         "niuApiKeyAuth": []
 ///       }
 ///     ],
+///     "parameters": [
+///       {
+///         "name": "anthropic-version",
+///         "in": "header",
+///         "description": "One API version date, forwarded for native token counts.",
+///         "schema": { "type": "string", "format": "date", "default": "2023-06-01" }
+///       }
+///     ],
 ///     "requestBody": {
 ///       "required": true,
 ///       "content": {
@@ -1053,6 +1061,28 @@ pub(in crate::web) async fn count_tokens(
     anthropic_error_response(response).await
 }
 
+/// Keep the caller's wire version on every native dispatch. Never send
+/// a comma-joined value or silently downgrade a newer SDK.
+fn messages_version(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let mut values = headers.get_all("anthropic-version").iter();
+    let Some(value) = values.next() else {
+        return Ok("2023-06-01");
+    };
+    let invalid = || ApiError::invalid_request("Expected one anthropic-version date (YYYY-MM-DD)");
+    let date = value.to_str().map_err(|_| invalid())?;
+    if values.next().is_some()
+        || date.len() != 10
+        || !date.bytes().enumerate().all(|(i, byte)| match i {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+        || crate::vendors::onboarding::parse_iso_utc_date_to_epoch(date).is_none()
+    {
+        return Err(invalid());
+    }
+    Ok(date)
+}
+
 async fn execute_count_tokens(
     state: &AppState,
     headers: &HeaderMap,
@@ -1062,15 +1092,7 @@ async fn execute_count_tokens(
     let principal = state
         .authorize_invocation_headers(headers, "messages")
         .await?;
-    if headers.get_all("anthropic-version").iter().count() > 1
-        || headers
-            .get("anthropic-version")
-            .is_some_and(|v| v != "2023-06-01")
-    {
-        return Err(ApiError::unsupported_message(
-            "Only Messages version 2023-06-01 is supported",
-        ));
-    }
+    let version = messages_version(headers)?;
     let (forward_betas, _) = parse_anthropic_betas(headers)?;
     let object = body
         .as_object()
@@ -1135,7 +1157,7 @@ async fn execute_count_tokens(
         let mut req = client
             .post(endpoint)
             .timeout(timeout)
-            .header("anthropic-version", "2023-06-01")
+            .header("anthropic-version", version)
             .header("accept", "application/json")
             .header("x-api-key", &resolved.api_key);
         if let Some(betas) = forward_betas.as_deref() {
@@ -1168,55 +1190,13 @@ async fn execute_count_tokens(
 }
 
 fn estimate_local_input_tokens(body: &Value) -> u64 {
-    const MEDIA_TOKEN_ESTIMATE: u64 = 1024;
-    fn walk(value: &Value, chars: &mut u64, media: &mut u64) {
-        match value {
-            Value::String(text) => {
-                if text.starts_with("data:") && text.contains(";base64,") {
-                    *media = media.saturating_add(1);
-                } else {
-                    *chars = chars.saturating_add(text.chars().count() as u64);
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    walk(item, chars, media);
-                }
-            }
-            Value::Object(map) => {
-                let kind = map.get("type").and_then(Value::as_str);
-                if matches!(kind, Some("image" | "document")) {
-                    if let Some(source) = map.get("source").and_then(Value::as_object)
-                        && source.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(text) = source.get("data").and_then(Value::as_str)
-                    {
-                        *chars = chars.saturating_add(text.chars().count() as u64);
-                    } else {
-                        *media = media.saturating_add(1);
-                    }
-                    return;
-                }
-                for (k, v) in map {
-                    if k == "cache_control" || k == "signature" {
-                        continue;
-                    }
-                    walk(v, chars, media);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut chars = 0u64;
-    let mut media = 0u64;
-    for field in ["system", "messages", "tools", "tool_choice"] {
-        if let Some(value) = body.get(field) {
-            walk(value, &mut chars, &mut media);
-        }
-    }
-    let text_tokens = chars.saturating_add(3) / 4;
-    text_tokens
-        .saturating_add(media.saturating_mul(MEDIA_TOKEN_ESTIMATE))
-        .max(1)
+    body.as_object().map_or(1, |object| {
+        crate::prompt_size::PromptSize::measure(
+            object,
+            crate::guardrails::input::Protocol::Messages,
+        )
+        .input_tokens() as u64
+    })
 }
 
 async fn execute(
@@ -1228,15 +1208,7 @@ async fn execute(
     let principal = state
         .authorize_invocation_headers(headers, "messages")
         .await?;
-    if headers.get_all("anthropic-version").iter().count() > 1
-        || headers
-            .get("anthropic-version")
-            .is_some_and(|v| v != "2023-06-01")
-    {
-        return Err(ApiError::unsupported_message(
-            "Only Messages version 2023-06-01 is supported",
-        ));
-    }
+    messages_version(headers)?;
     let (forward_betas, interleaved_thinking) = parse_anthropic_betas(headers)?;
     let traits = crate::routing_traits::extract(Protocol::Messages, &body);
     crate::routing_traits::require_supported(Protocol::Messages, &traits)?;
@@ -1307,6 +1279,7 @@ pub(super) async fn execute_messages_attempt(
         prefetched_guardrails,
         extra,
     } = request;
+    let version = messages_version(headers)?;
     let interleaved_thinking = extra.messages_interleaved_thinking;
     let forward_betas = extra.messages_betas.as_deref();
     let mut validated = validate(&body, interleaved_thinking)?;
@@ -1376,10 +1349,11 @@ pub(super) async fn execute_messages_attempt(
     let bound = validated.bound;
     if let Some(price) = &model.pricing
         && (bound > model.effective_max_output_tokens()
+            || price.max_input_tokens <= 0
             || validated.estimated_input_bound > price.max_input_tokens as usize)
     {
         return Err(ApiError::invalid_request(
-            "Messages request exceeds the priced route's conservative input or output bound",
+            "Messages request exceeds the route's estimated input or configured output limit",
         ));
     }
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
@@ -1425,7 +1399,7 @@ pub(super) async fn execute_messages_attempt(
     }
     let mut request = client
         .post(endpoint)
-        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-version", version)
         .header(
             "accept",
             if streaming {
@@ -1526,7 +1500,6 @@ pub(super) async fn execute_messages_attempt(
 const MAX_MESSAGES_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MESSAGES_PARTS: usize = 2048;
 const MAX_MESSAGES_STOP_SEQUENCES: usize = 64;
-const BOUNDED_MEDIA_TOKEN_ESTIMATE: usize = 1024;
 
 struct ValidatedMessagesRequest {
     bound: i64,
@@ -1615,51 +1588,12 @@ fn valid_document_block(part: &Value) -> bool {
     }
 }
 
-fn estimate_messages_input_bound(body: &Value) -> usize {
-    fn walk(value: &Value) -> usize {
-        match value {
-            Value::String(s) => {
-                if s.starts_with("data:") && s.contains(";base64,") {
-                    BOUNDED_MEDIA_TOKEN_ESTIMATE
-                } else {
-                    s.len()
-                }
-            }
-            Value::Array(items) => items
-                .iter()
-                .fold(0usize, |acc, item| acc.saturating_add(walk(item))),
-            Value::Object(map) => {
-                let kind = map.get("type").and_then(Value::as_str);
-                if matches!(kind, Some("image" | "document")) {
-                    if let Some(source) = map.get("source").and_then(Value::as_object)
-                        && source.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(data) = source.get("data").and_then(Value::as_str)
-                    {
-                        return data.len();
-                    }
-                    return BOUNDED_MEDIA_TOKEN_ESTIMATE;
-                }
-                map.values()
-                    .fold(0usize, |acc, v| acc.saturating_add(walk(v)))
-            }
-            _ => 0,
-        }
-    }
-    let mut total = 0usize;
-    for key in ["system", "messages", "tools", "tool_choice"] {
-        if let Some(v) = body.get(key) {
-            total = total.saturating_add(walk(v));
-        }
-    }
-    total
-}
-
 fn validate(
     body: &Value,
     interleaved_thinking: bool,
 ) -> Result<ValidatedMessagesRequest, ApiError> {
     let invalid = || ApiError::invalid_request("Unsupported or invalid Messages request");
-    let _object = body.as_object().ok_or_else(invalid)?;
+    let object = body.as_object().ok_or_else(invalid)?;
     if body
         .get("stream")
         .is_some_and(|v| !v.is_null() && !v.is_boolean())
@@ -1745,7 +1679,6 @@ fn validate(
         .and_then(Value::as_array)
         .filter(|m| !m.is_empty() && m.len() <= 8192)
         .ok_or_else(invalid)?;
-    let mut has_media = false;
     let mut has_image = false;
     for m in messages {
         if !m.is_object() || !matches!(m["role"].as_str(), Some("user" | "assistant")) {
@@ -1773,14 +1706,12 @@ fn validate(
                     if !crate::native_messages_tools::valid_image_block(part) {
                         return Err(invalid());
                     }
-                    has_media = true;
                     has_image = true;
                 }
                 Some("document") => {
                     if !valid_document_block(part) {
                         return Err(invalid());
                     }
-                    has_media = true;
                 }
                 Some("thinking") => {
                     if !part_obj.get("thinking").is_some_and(Value::is_string) {
@@ -1801,14 +1732,10 @@ fn validate(
                                     if !crate::native_messages_tools::valid_image_block(item) {
                                         return Err(invalid());
                                     }
-                                    has_media = true;
                                     has_image = true;
                                 }
-                                Some("document") => {
-                                    if !valid_document_block(item) {
-                                        return Err(invalid());
-                                    }
-                                    has_media = true;
+                                Some("document") if !valid_document_block(item) => {
+                                    return Err(invalid());
                                 }
                                 _ => {}
                             }
@@ -1849,19 +1776,17 @@ fn validate(
     {
         return Err(invalid());
     }
-    let Ok(serialized_len) =
-        crate::inference_schema::json_serialized_len_within(body, MAX_MESSAGES_BODY_BYTES)
-    else {
+    if crate::inference_schema::json_serialized_len_within(body, MAX_MESSAGES_BODY_BYTES).is_err() {
         return Err(ApiError::request_too_large());
     };
     let Ok(tools_requested) = crate::native_messages_tools::validate_tools(body) else {
         return Err(invalid());
     };
-    let estimated_input_bound = if has_media {
-        estimate_messages_input_bound(body)
-    } else {
-        serialized_len
-    };
+    let estimated_input_bound = crate::prompt_size::PromptSize::measure(
+        object,
+        crate::guardrails::input::Protocol::Messages,
+    )
+    .input_tokens();
     Ok(ValidatedMessagesRequest {
         bound,
         estimated_input_bound,
@@ -1892,6 +1817,34 @@ fn normalize(mut value: Value, public_model: &str) -> Result<ProviderResponse, A
     if !value.get("content").is_some_and(Value::is_array) {
         return Err(invalid());
     }
+    let (usage, token_categories) = messages_usage(&value);
+    let provider_model = provider_reported_model(&value);
+    let finish = niu_storage::RequestChoiceFinish {
+        index: 0,
+        reason: crate::streaming::messages::map_messages_finish_reason(&stop),
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("model".into(), json!(public_model));
+    }
+    crate::customer_response::sanitize(&mut value);
+    Ok(ProviderResponse {
+        finish_reasons: Some(vec![finish]),
+        token_categories,
+        provider_model,
+        response: buffered_json_response(value),
+        completed: true,
+        usage,
+    })
+}
+
+/// Both Messages passthrough and translated Chat requests require complete
+/// input/output evidence. Cache reads and writes are additional input tokens.
+pub(super) fn messages_usage(
+    value: &Value,
+) -> (
+    Option<(u64, u64)>,
+    Option<niu_storage::RequestTokenCategories>,
+) {
     let token = |key: &str| {
         value["usage"][key]
             .as_u64()
@@ -1922,21 +1875,65 @@ fn normalize(mut value: Value, public_model: &str) -> Result<ProviderResponse, A
             })
         }
     });
-    let provider_model = provider_reported_model(&value);
-    let finish = niu_storage::RequestChoiceFinish {
-        index: 0,
-        reason: crate::streaming::messages::map_messages_finish_reason(&stop),
-    };
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("model".into(), json!(public_model));
+    (usage, token_categories)
+}
+
+#[cfg(test)]
+mod wire_contract {
+    use super::{HeaderMap, HeaderValue, messages_usage, messages_version};
+    use serde_json::json;
+
+    #[test]
+    fn preserves_one_valid_version_including_the_sdk_default() {
+        let mut headers = HeaderMap::new();
+        assert!(matches!(messages_version(&headers), Ok("2023-06-01")));
+        let name = "anthropic-version";
+        for invalid in ["2025-02-29", "2026-10-21,2023-06-01", "2026-1-01"] {
+            headers.insert(name, HeaderValue::from_static(invalid));
+            assert!(messages_version(&headers).is_err());
+        }
+        headers.insert(name, HeaderValue::from_static("2026-10-21"));
+        assert!(matches!(messages_version(&headers), Ok("2026-10-21")));
+        headers.append(name, HeaderValue::from_static("2026-10-21"));
+        assert!(messages_version(&headers).is_err());
     }
-    crate::customer_response::sanitize(&mut value);
-    Ok(ProviderResponse {
-        finish_reasons: Some(vec![finish]),
-        token_categories,
-        provider_model,
-        response: buffered_json_response(value),
-        completed: true,
-        usage,
-    })
+
+    #[test]
+    fn missing_generation_evidence_does_not_turn_into_a_free_response() {
+        let mut receipt = json!({"usage": {"input_tokens": 12, "cache_read_input_tokens": 26}});
+        assert!(messages_usage(&receipt).0.is_none());
+        receipt["usage"]["output_tokens"] = json!(0);
+        assert_eq!(messages_usage(&receipt).0, Some((38, 0)));
+        receipt["usage"]["input_tokens"] = json!(null);
+        assert!(messages_usage(&receipt).0.is_none());
+    }
+
+    #[test]
+    fn admission_and_local_token_count_share_prompt_footprint() {
+        let large_b64 = "A".repeat(150_000);
+        let body = json!({
+            "model": "qwen/qwen3-0.6b",
+            "max_tokens": 128,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": large_b64}}
+                ]
+            }],
+            "tools": [{
+                "name": "edit_deck",
+                "description": "y".repeat(60_000),
+                "input_schema": {"type": "object"}
+            }]
+        });
+        let validated = super::validate(&body, false).unwrap();
+        let counted = super::estimate_local_input_tokens(&body);
+        assert_eq!(validated.estimated_input_bound as u64, counted);
+        assert!(
+            (21_000..22_000).contains(&validated.estimated_input_bound),
+            "expected ~20k schema tokens + 1024 image tokens, got {}",
+            validated.estimated_input_bound
+        );
+    }
 }

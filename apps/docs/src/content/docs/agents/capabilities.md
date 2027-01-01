@@ -10,9 +10,9 @@ Niu supplies trustworthy model inventory, customer pricing, request diagnostics,
 Installing MCP or completing `/connect` does not prove live authority or workspace readiness. Immediately run these read-only checks against `{ORIGIN}` (using `Authorization: Bearer <token>` or MCP equivalents):
 
 1. **`GET /v1/key` (alias: `GET /v1/auth/key`; MCP: `inspect_key`)** — Inspect granted scope and limits before taking any action:
-   - `invocation_allowed` (`boolean`): `true` by default on `/connect` grants (reviewers may disable it for discovery/management-only sessions).
+   - `invocation_allowed` (`boolean`) defaults to `false` on the browser approval screen. Only an explicit grant permits paid calls.
    - `invocation_protocols` (`string[]`): Exact permitted interfaces among `["chat", "responses", "messages", "content", "embeddings", "video", "decisions"]`.
-   - `allowed_models` (`string[]`): `["*"]` (all workspace models) by default on `/connect` and manual keys, or an explicit subset of model aliases.
+   - `allowed_models` (`string[]`) contains explicit model aliases or `["*"]` for current and future workspace models. Discovery-only keys can also carry this wildcard. Always check `invocation_allowed` and `invocation_protocols` independently.
    - `management_capabilities` (`string[]`): Granted subset of `pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`, `activity:read`.
    - `expires_at_ms` (`number | null`), `revoked` (`boolean`), `expired` (`boolean`).
    - `spending_limits` (including `remaining_nanos`, currency/interval windows), `unit_spending_limit`, `rate_limits` (`requests_per_minute`, `tokens_per_minute`, `max_concurrent_requests`, `active_requests`), `usage_window` (60s counters including `known_usage_requests` and `unknown_usage_requests`), and `allowed_cidrs`.
@@ -47,9 +47,9 @@ Installing MCP or completing `/connect` does not prove live authority or workspa
 | Manage workspace routing policies | `/v1/routing*` | `list_pools`, `get_pool`, `preview_pool`, `set_pool`, `get_pool_history`, `get_pool_selections` |
 | Manage task evaluations & run receipts | `/v1/evaluations*` | `fingerprint_evaluation_request`, `list_evaluations`, `get_evaluation`, `set_evaluation`, `list_evaluation_attempts`, `list_evaluation_runs`, `record_evaluation_run`, `get_evaluation_run`, `compare_evaluation_runs` |
 | Poll events, incidents & webhooks | `/v1/events*`, `/v1/incidents/{reference}` | `list_workspace_events`, `get_workspace_incident`, `list_event_subscriptions`, `get_event_subscription`, `set_event_subscription`, `get_event_subscription_history`, `get_event_deliveries`, `test_event_subscription` |
-| Execute model inference | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/...`, `/v1/embeddings`, `/v1/video/jobs` | `create_chat_completion`, `compare_models`, `create_response`, `create_message`, `generate_content`, `create_embeddings`, video/media tools |
+| Execute model inference | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/...`, `/v1/embeddings`, `/v1/images/generations`, `/v1/video/jobs` | `create_chat_completion`, `compare_models`, `create_response`, `create_message`, `generate_content`, `create_embeddings`, `create_image`, video/media tools |
 
-Only the default `core` toolset is exposed unless another toolset is requested. Hosted `/mcp` exposes `core` (9 tools) plus opt-in `native_protocols`, `video`, `pools`, `evaluations` and `events`; stdio `@niu-io/mcp` exposes a 14-tool `core` and additionally a `media` toolset. Routing, evaluation, event, native-protocol and media tools therefore require their toolset.
+Hosted `/mcp` and stdio `@niu-io/mcp` expose `core` by default. Both include `create_chat_completion`, `compare_models`, `generate_content`, `create_image` and basic routing tools. Stdio also offers local profile management. Discover the active tool list with `tools/list`. Request `native_protocols` for Responses, Messages or embeddings. Use `pools` for extended routing, `video`, `evaluations` and `events` for the corresponding optional operations and `media` for stdio media tools. Tool visibility never grants permission to spend or manage a workspace.
 
 ## 4. Operational recovery & human handoff
 

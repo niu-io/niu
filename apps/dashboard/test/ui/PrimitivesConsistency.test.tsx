@@ -1,7 +1,14 @@
+import { formatExactNanos } from '@/features/providers/use-probe-budget';
+import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
+import { privacyPolicy, serviceTerms } from '@/features/policies/documents';
+import { policyUrl } from '@/features/policies/policies';
 import { tokenBand } from '@/features/retail-pricing/text-terms';
+import { workspaceKeyDetailPath, workspaceKeyPagePath } from '@/features/keys/api';
+import * as apiClient from '@/lib/api-client';
+import { prefetchRouteData } from '@/shell/prefetch';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import PageHeader, { PageHeaderTabsTargetContext } from '@/components/PageHeader';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -23,6 +30,13 @@ function collectTsxFiles(dir: string): string[] {
 }
 
 describe('Shared UI primitives layout safeguards', () => {
+  it('keeps paid verification receipts precise down to one nanounit', () => {
+    expect(formatExactNanos(1)).toBe('0.000000001');
+    expect(formatExactNanos(17_070)).toBe('0.00001707');
+    expect(formatExactNanos(2_000_000)).toBe('0.002');
+    expect(formatExactNanos(0)).toBe('0');
+  });
+
   it('excludes a collapsed off-canvas sidebar from keyboard traversal', () => {
     const sidebar = readFileSync(resolve(process.cwd(), 'app/components/ui/sidebar.tsx'), 'utf8');
     expect(sidebar).toContain('inert={state === "collapsed" && collapsible === "offcanvas" || undefined}');
@@ -178,6 +192,19 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(skeletons).toContain('minmax(min(100%,352px),1fr)');
   });
 
+  it('keeps the developer mark, wrapping title and exact model ID together on catalog cards', () => {
+    const table = readFileSync(join(appDir, 'features/models/components/ModelTable.tsx'), 'utf8');
+    const css = readFileSync(join(appDir, 'features/models/models.css'), 'utf8');
+    const header = table.slice(table.indexOf('className="models-card-header"'), table.indexOf('className="models-card-modalities"'));
+    expect(header).toContain('<ProviderLogo provider={modelIdentity(model)}');
+    expect(header).toContain('<h2>');
+    expect(header).toContain('className="models-card-version"');
+    expect(header).toContain('<code className="models-card-id">{model.id}</code>');
+    expect(table.match(/className="models-card-id"/g)).toHaveLength(1);
+    expect(css).toMatch(/\.models-card-identity\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).not.toMatch(/\.models-card-(?:identity|title|id)\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
   it('uses distinct brand-tinted fallback surface tokens on AvatarFallback instead of bg-muted', () => {
     const { container } = render(
       <Avatar>
@@ -203,6 +230,14 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(css).toContain('[data-slot="breadcrumb-separator"].hidden + [data-slot="breadcrumb-item"]:last-child { max-width: 100%; }');
   });
 
+  it('preserves the workspace picker and section link in nested phone headers', () => {
+    const shell = readFileSync(join(appDir, 'shell/ShellHeader.tsx'), 'utf8');
+    const css = readFileSync(join(appDir, 'styles/surfaces.css'), 'utf8');
+    expect(shell).toContain('<BreadcrumbList data-workspace-trail');
+    expect(css).toContain('[data-workspace-trail]:has(> :nth-child(5))');
+    expect(css).toContain('> :first-child > a, > :nth-child(2) { display: none; }');
+  });
+
   it('keeps event setup methods in their action labels', () => {
     const events = readFileSync(join(appDir, 'features/event-subscriptions/page.tsx'), 'utf8');
     expect(events).not.toContain('You can use your coding agent or follow the API reference.');
@@ -218,6 +253,41 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(source).toContain("const filtered = category !== 'all' || Boolean(query.trim())");
     expect(source).toContain('filtered && <EmptyContent>');
     expect(source).toContain('searchInput.current?.focus()');
+  });
+
+  it('limits speculative key reads to the directory loader’s first page', () => {
+    const workspace = { id: 'team', slug: 'team', name: 'Team', organization_id: 'org', organization_name: 'Org' };
+    const session = {
+      token: 'session', authorityKey: 'scope', principalKey: 'member', session: null,
+      activeWorkspace: workspace, workspaces: [workspace], organizations: [],
+    };
+    const prefetch = vi.spyOn(apiClient, 'prefetchGet').mockImplementation(() => {});
+    try {
+      for (const path of ['/activity', '/generations', '/workspaces/team/usage', '/workspaces/team/executions', '/workspaces/team/keys/agent']) {
+        prefetchRouteData(path, '', session);
+      }
+      const keyReads = () => prefetch.mock.calls.map(([, path]) => path).filter(path => /\/keys(?:[/?]|$)/.test(path));
+      expect(keyReads()).toEqual([]);
+      prefetchRouteData('/workspaces/team/keys', '', session);
+      expect(keyReads()).toEqual(['/api/v1/workspaces/team/keys?limit=50']);
+      expect(workspaceKeyPagePath('team', 'inactive', 'next')).toBe('/api/v1/workspaces/team/keys?limit=50&status=inactive&after=next');
+    } finally {
+      prefetch.mockRestore();
+    }
+  });
+
+  it('resolves a key detail without fetching the directory or leaking path syntax', () => {
+    expect(workspaceKeyDetailPath('team', 'agent-2')).toBe('/api/v1/workspaces/team/keys/lookup/agent-2');
+    for (const value of ['', '..', 'a/b', 'agent?reveal=true', 'a#b', 'a'.repeat(49)]) {
+      expect(workspaceKeyDetailPath('team', value)).toBeNull();
+    }
+    const route = readFileSync(join(appDir, 'features/keys/detail-page.tsx'), 'utf8');
+    const detail = readFileSync(join(appDir, 'features/keys/components/KeyDetailView.tsx'), 'utf8');
+    expect(route).toContain('workspaceKeyDetailPath(workspace.id, params.keyId');
+    expect(route).toContain('loaderSnapshot.endpoint === endpoint');
+    expect(detail).toContain('cachedKeyGet<WorkspaceKeyLookup>(token, detailPath');
+    expect(detail).not.toMatch(/(?:cachedKeyGet|peekCachedKeyGet).*\(token, collectionPath/);
+    expect(detail).not.toContain('setRevealedSecret(result.token)');
   });
 
   it('keeps the key directory as a responsive list instead of a fixed-width table', () => {
@@ -584,7 +654,7 @@ describe('Shared UI primitives layout safeguards', () => {
 
     expect(modelsCss).toContain(':is(.page-content, .public-models-main):has(.models-empty)');
     expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"]:has(.models-empty),');
-    expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"] > .models-empty,');
+    expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"] > .models-empty');
     expect(modelsCss).toContain('.public-models-topbar { position: sticky;');
     expect(modelsCss).toContain('background: transparent; border-bottom: 1px solid transparent;');
     expect(modelsCss).toContain('.public-models-topbar[data-scrolled="true"]');
@@ -742,6 +812,7 @@ it('keeps wrapped TabsList height expandable, scopes .key-example headers off Ta
   const foundation = readFileSync(resolve('app/styles/foundation.css'), 'utf8');
   expect(foundation).toContain('.key-example > div:not([data-slot="tabs"])');
   expect(foundation).not.toContain('.key-example > div {');
+  expect(foundation).toMatch(/\.key-example pre \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
 
   const shell = readFileSync(resolve('app/styles/shell.css'), 'utf8');
   expect(shell).toContain('.dashboard-login-card > .dashboard-login-error { margin-bottom: 16px; }');
@@ -1517,8 +1588,11 @@ describe('Provider price sources', () => {
 it('applies theme-adaptive logo swirl watermarks to gray background canvases while keeping elevated work sheets and print output clean', () => {
   const motif = readFileSync(resolve(process.cwd(), 'app/assets/canvas-swirl-motif.svg'), 'utf8');
   expect(motif).toContain('id="niu-blades"');
-  expect(motif).toContain('id="soft-edge"');
-  expect(motif).not.toMatch(/(?:fill|stroke|stop-color)="#(?!000000"|ffffff")[^"]+"/i);
+  expect(motif).toContain('viewBox="73.5 57.5 1120 1120"');
+  expect(motif).not.toContain('scale(');
+  expect(motif.match(/<path\b/g)).toHaveLength(7);
+  expect(motif).toContain('fill="#000000"');
+  expect(motif).not.toMatch(/\bstroke\b|<(?:(?:radial|linear)Gradient|mask|circle|rect|line|use|style)\b|fill="none"/i);
 
   const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
   const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
@@ -1531,16 +1605,51 @@ it('applies theme-adaptive logo swirl watermarks to gray background canvases whi
   expect(foundation).toContain('@media not print');
   expect(foundation).toContain('.app-shell .route-error::before, .app-shell .route-error::after { content: none; }');
 
-  expect(shell).toContain('@media not print');
-  expect(shell).toContain('.dashboard-login::before, .dashboard-login::after');
-  expect(shell).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
+  expect(foundation).toContain(':is(.dashboard-login, .route-loading, .route-error)::before');
+  expect(foundation).toContain("mask: url('../assets/canvas-swirl-motif.svg') center / contain no-repeat");
+  expect(foundation).toContain('width: clamp(760px, 100vw, 1680px)');
+  expect(foundation).toContain('width: 164vw');
+  expect(shell).not.toContain('canvas-swirl-motif.svg');
 
   expect(surfaces).toContain('@media not print');
   expect(surfaces).toContain('.app-shell > [data-slot="sidebar"] [data-slot="sidebar-inner"]::before');
-  expect(surfaces).toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile::before');
+  expect(surfaces).toContain('  .niu-workspace-sidebar-mobile::before {');
+  expect(surfaces).not.toContain('[data-slot="sheet-content"].niu-workspace-sidebar-mobile');
   expect(surfaces).toContain("mask-image: url('../assets/canvas-swirl-motif.svg')");
 
   expect(models).toContain('@media not print');
   expect(models).toContain('.public-models-shell::before');
   expect(models).toContain("mask-image: url('../../assets/canvas-swirl-motif.svg')");
+});
+
+describe('Commercial surfaces', () => {
+  it('uses the configured name in each document and locale', () => {
+    for (const document of [privacyPolicy, serviceTerms]) {
+      for (const [zh, name] of [[true, '北岸工作室'], [false, 'North Shore Studio']] as const) {
+        const text = document(name, zh).flat().join('\n');
+        expect(text).toContain(name);
+        expect(text).not.toMatch(/牛元公司|Niu Ltd\./);
+      }
+    }
+    expect(policyUrl('https://legal.example/terms')).toBe('https://legal.example/terms');
+    for (const url of ['javascript:alert(1)', 'http://legal.example', 'https://guest@legal.example', 'https:///terms']) {
+      expect(policyUrl(url)).toBe('');
+    }
+  });
+
+  it('separates explicit zeros, inherited rates and incomplete prices', () => {
+    const rates = { prompt_rate: '107', completion_rate: '215', cached_prompt_rate_source: 'inherits_prompt' } as const;
+    expect(customerRate(rates, 'cached_prompt_rate')).toEqual({ amount: '107', inherited: 'input' });
+    expect(customerRate({ ...rates, cached_prompt_rate: '0' }, 'cached_prompt_rate')).toEqual({ amount: '0', inherited: null });
+    expect(customerRate(rates, 'cache_write_prompt_rate').amount).toBeNull();
+    const free = {
+      ...rates, prompt_rate: '0', completion_rate: '0', currency: 'USD', unit: 'nanounits_per_million_tokens',
+      reasoning_completion_rate_source: 'inherits_completion', cache_write_prompt_rate_source: 'inherits_prompt',
+      minimum_charge_nanos: '0', request_fee_nanos: '0',
+    } as const;
+    expect(isFreeTariff(free)).toBe(true);
+    expect(isFreeTariff({ ...free, request_fee_nanos: '1' })).toBe(false);
+    expect(isFreeTariff({ ...free, cached_prompt_rate_source: undefined })).toBe(false);
+    expect(isFreeTariff({ ...free, context_tiers: [{ ...rates, minimum_input_tokens: '2048' }] })).toBe(false);
+  });
 });

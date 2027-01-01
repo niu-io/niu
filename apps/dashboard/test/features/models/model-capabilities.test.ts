@@ -20,7 +20,9 @@ describe('catalog capabilities', () => {
       architecture: { modality: 'text->text', input_modalities: ['text'], output_modalities: ['text'] },
       capabilities: { chat_completions: false, generate_content: true, input_modalities: ['text'], output_modalities: ['text'] },
     };
-    expect(modelCapabilityTags(nativeGemini)).toEqual(['Text input', 'Text output']);
+    expect(modelCapabilityTags(nativeGemini)).toEqual(['Gemini GenerateContent', 'Text input', 'Text output']);
+    expect(matchesCapabilities(nativeGemini, { ...emptyCapabilities(), protocol: ['generateContent'] })).toBe(true);
+    expect(matchesCapabilities(nativeGemini, { ...emptyCapabilities(), protocol: ['chat'] })).toBe(false);
     expect(matchesCapabilities(nativeGemini, { ...emptyCapabilities(), input: ['text'], output: ['text'] })).toBe(true);
 
     const structuredChat = {

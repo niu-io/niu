@@ -1,11 +1,12 @@
 services:
   niu:
     build: .
-    image: ${NIU_IMAGE:-ghcr.io/niu-io/niu:v0.4.14}
+    image: ${NIU_IMAGE:-ghcr.io/niu-io/niu:v0.4.15}
     ports:
       - "${NIU_HOST_PORT:-2555}:2555"
     environment:
       NIU_CONFIG_FILE: /etc/niu/niu.toml
+      NIU_REQUEST_PAYLOAD_CAPTURE: ${NIU_REQUEST_PAYLOAD_CAPTURE:-default}
       NIU_AUTH_PUBLIC_ORIGIN: ${NIU_AUTH_PUBLIC_ORIGIN:-}
       NIU_DATABASE_URL: postgres://niu:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD to a URL-safe random password}@postgres:5432/niu
       NIU_ADMIN_TOKENS: ${NIU_ADMIN_TOKENS:?Set NIU_ADMIN_TOKENS to a separate 32-byte-or-longer token}
@@ -16,6 +17,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # HTTP drain, background workers, terminal evidence and writer flush.
+    stop_grace_period: 6m
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:2555/readyz"]

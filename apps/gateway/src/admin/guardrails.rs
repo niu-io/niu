@@ -15,6 +15,11 @@ async fn validate_policy(
     policy
         .validate_shape()
         .map_err(|_| ApiError::invalid_request(message))?;
+    if policy.requires_output_gate() {
+        return Err(ApiError::invalid_request(
+            "Mandatory output filtering cannot guarantee delivery of paid responses. Use input rules or an explicitly approved observe_only policy.",
+        ));
+    }
     // Recognized consent must never activate without exact-content inspection,
     // Provider handoff and atomic dispatch enforcement on the supported path.
     if !policy.media_detectors.is_empty() {

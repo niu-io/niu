@@ -62,9 +62,21 @@ Content type: `application/json`.
       "required": [
         "basic_default_mode",
         "metrics",
-        "filters"
+        "filters",
+        "stored_revision",
+        "applied_revision"
       ],
       "properties": {
+        "stored_revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "applied_revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
         "basic_default_mode": {
           "type": "string",
           "enum": [
@@ -85,6 +97,11 @@ Content type: `application/json`.
             "basic_default_mode"
           ],
           "properties": {
+            "revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
             "observed_events": {
               "type": "integer",
               "format": "int64",

@@ -117,6 +117,15 @@ pub enum PolicyValidationError {
 }
 
 impl PolicyDraft {
+    /// A mandatory whole-response gate can discard a paid completion. Keep it
+    /// available for previews, but reject activation and existing live bindings
+    /// before sending any content. Never weaken a required rule to observation.
+    pub fn requires_output_gate(&self) -> bool {
+        self.output.as_ref().is_some_and(|output| {
+            output.mode == OutputMode::BufferedFull && !output.rules.is_empty()
+        })
+    }
+
     pub fn validate(&self) -> Result<(), PolicyValidationError> {
         self.validate_shape()?;
         input::CompiledInputPolicy::compile(&self.input_rules)

@@ -23,7 +23,7 @@ impl Write for LimitedWriter<'_> {
     }
 }
 
-const TEXT_LIMIT: usize = 16 * 1024 * 1024;
+const TEXT_LIMIT: usize = crate::customer_response::MAX_STRUCTURED_RESPONSE_BYTES;
 const EVENT_LIMIT: usize = 32 * 1024 * 1024;
 type Inspection = dyn Fn(
         Result<Value, crate::guardrails::input::InspectionError>,
@@ -271,7 +271,7 @@ impl Collector {
             return self.observe_responses(v);
         }
         let obj = v.as_object().ok_or("unsupported output event")?;
-        if obj.keys().any(|k| {
+        if obj.iter().any(|(k, value)| {
             ![
                 "id",
                 "object",
@@ -285,6 +285,7 @@ impl Collector {
                 "citations",
             ]
             .contains(&k.as_str())
+                && !crate::guardrails::output::numeric_chat_timings(k, value)
         }) {
             return Err("unsupported output event");
         }

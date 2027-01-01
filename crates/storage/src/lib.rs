@@ -57,6 +57,8 @@ pub use customer_units::{
 };
 pub use niu_metered_cost::CreditConversion;
 pub use payment_verification::PaymentReadinessFacts;
+mod probe_receipts;
+pub use probe_receipts::{ProbeExpenseReceipt, ProbeReceiptUsage};
 mod vendor_credentials;
 pub use vendor_credentials::{
     ActivateOnboardingModelInput, BeginHealthProbeJobInput, BeginProtocolQualificationJobInput,
@@ -121,6 +123,8 @@ pub use encryption_rotation::{
 };
 pub use password_logins::is_valid_email_address;
 mod branding;
+mod service_policies;
+pub use service_policies::{PolicyAction, ServicePolicies, ServicePolicySettings};
 mod route_publication;
 pub use route_publication::{
     LiveRouteEligibility, RouteRegistryCompiler, RouteRegistryPublication,
@@ -153,6 +157,9 @@ mod accounting;
 mod background_work;
 mod balance_policy_history;
 mod balance_reservations;
+mod completion_connection;
+mod completion_receipt;
+pub use completion_receipt::GatewayReceipt;
 mod financial_recovery;
 mod financial_transactions;
 pub(crate) use financial_transactions::{commit_tx, rollback_tx};
@@ -426,6 +433,7 @@ type BrandingCache =
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
+    completion_connect_deadline: Option<tokio::time::Instant>,
     route_compiler: Option<std::sync::Arc<dyn RouteRegistryCompiler>>,
     branding_cache: BrandingCache,
     platform_currency_cache: std::sync::Arc<std::sync::OnceLock<String>>,
@@ -564,9 +572,9 @@ pub enum GatewayAdmissionStatus {
     AccountUnavailable,
 }
 
-/// Completion evidence for a previously committed gateway attempt. If this
-/// buffered write is lost on process failure, the durable attempt remains
-/// `may_have_executed` and therefore visibly unresolved.
+/// Completion evidence for a previously committed gateway attempt. Without
+/// a durable observation (in PostgreSQL or an enabled journal), a process
+/// failure can leave this attempt visibly unresolved as `may_have_executed`.
 #[derive(Clone)]
 pub struct GatewayCompletion {
     pub finish_reasons: Option<Vec<RequestChoiceFinish>>,
@@ -894,6 +902,7 @@ impl Store {
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             pool,
+            completion_connect_deadline: None,
             route_compiler: None,
             branding_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             platform_currency_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
@@ -1671,6 +1680,14 @@ impl Store {
         &self,
         completions: Vec<GatewayCompletion>,
     ) -> Result<(), StoreError> {
+        self.record_completions(completions, None).await
+    }
+
+    async fn record_completions(
+        &self,
+        completions: Vec<GatewayCompletion>,
+        receipt: Option<&GatewayReceipt>,
+    ) -> Result<(), StoreError> {
         const MAX_BATCH_SIZE: usize = 64;
         if completions.is_empty() || completions.len() > MAX_BATCH_SIZE {
             return Err(StoreError::InvalidGatewayAdmissionBatch);
@@ -1725,7 +1742,10 @@ impl Store {
             }));
         }
 
-        let mut tx = self.begin_bounded_recording().await?;
+        let mut tx = self.begin_completion_recording(attempt_ids[0]).await?;
+        if let Some(receipt) = receipt {
+            receipt.bind_metadata(&mut tx).await?;
+        }
         let updated: Vec<Uuid> = sqlx::query_scalar(
             r#"
                 WITH input AS MATERIALIZED (

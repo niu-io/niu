@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/connections/{id}/health"
 
 `POST /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). The reservation includes an allowance for Provider input templates and a bounded generation limit. Provider-reported actual costs are recorded in full. A cost above its reservation blocks further paid dispatches in this job. Replays with the same idempotency_key return durable results without resending upstream requests. Recovery requires usable output, a matching model, usage within the reservation and recorded settlement. The unhealthy count includes all probes that did not establish health. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 Operation: `probeVendorModelHealth`.
 
@@ -80,7 +80,13 @@ Location: **path**. **Required.**
     },
     "expected_revision": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Credential revision approved for this run."
+    },
+    "expected_model_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Pin a saved model revision before a paid check. Requires exactly one explicit alias."
     },
     "probe_budget_authorized": {
       "type": "boolean"
@@ -198,6 +204,7 @@ Content type: `application/json`.
                   "skipped_unpriced",
                   "skipped_unbounded",
                   "skipped_budget_exhausted",
+                  "skipped_changed",
                   "skipped_retry_after_active",
                   "error"
                 ]
@@ -264,7 +271,7 @@ Provider connection does not exist.
 
 ### HTTP 409
 
-Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running.
+Credential or model revision mismatch, idempotency key reused with different target or parameters, or probe job already running.
 
 ### HTTP 429
 
@@ -276,6 +283,6 @@ Credential decryption or storage unavailable.
 
 ## Behavior and supported scope
 
-Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a pre-dispatch reservation within probe_budget_cap_nanos (default 2000000 nanos = $0.002). The reservation includes an allowance for Provider input templates and a bounded generation limit. Provider-reported actual costs are recorded in full. A cost above its reservation blocks further paid dispatches in this job. Replays with the same idempotency_key return durable results without resending upstream requests. Recovery requires usable output, a matching model, usage within the reservation and recorded settlement. The unhealthy count includes all probes that did not establish health. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 **Supported scope:** implemented

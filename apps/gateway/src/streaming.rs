@@ -479,10 +479,11 @@ impl StreamAttempt {
 
     async fn complete_observation(self, observation: StreamCompletion) {
         let writes = self.diagnostic_writes.clone();
-        let _ = writes.spawn(self.persist_observation(observation)).await;
+        let task = writes.spawn(self.persist_observation(observation, true));
+        crate::admission::wait_for_completion(&writes, task).await;
     }
 
-    async fn persist_observation(self, observation: StreamCompletion) {
+    async fn persist_observation(self, observation: StreamCompletion, terminal: bool) {
         let StreamCompletion {
             usage,
             provider_model,
@@ -492,51 +493,28 @@ impl StreamAttempt {
             finish_reasons,
             invalid_output,
         } = observation;
-        if let Some(cid) = completion_id.as_deref()
-            && self
-                .store
-                .save_attempt_completion_id(self.scope, self.id, cid)
-                .await
-                .is_err()
-        {
-            tracing::warn!(attempt_id = %self.id, "stream completion_id could not be saved");
-        }
-        if !modality_details.is_empty()
-            && self
-                .store
-                .save_request_modality_token_details(self.id, &modality_details)
-                .await
-                .is_err()
-        {
-            tracing::warn!(attempt_id = %self.id, "stream modality token details could not be saved before settlement");
-        }
-        let result = if self.priced {
-            self.gateway_writes
-                .complete_priced(crate::admission::PricedGatewayCompletion {
-                    finish_reasons,
-                    scope: self.scope,
-                    attempt_id: self.id,
-                    usage,
-                    provider_model,
-                    token_categories,
-                })
-                .await
+        let source = if terminal && !invalid_output {
+            crate::admission::Observation::TerminalStream
         } else {
-            self.gateway_writes
-                .complete_unpriced(niu_storage::GatewayCompletion {
+            crate::admission::Observation::PartialStream
+        };
+        self.gateway_writes
+            .persist_observation(
+                &self.store,
+                niu_storage::GatewayCompletion {
                     finish_reasons,
                     scope: self.scope,
                     attempt_id: self.id,
                     usage,
                     provider_model,
                     token_categories,
-                })
-                .await
-        };
-        if result.is_err() {
-            tracing::error!(attempt_id = %self.id, priced = self.priced,
-                "stream completion writer is unavailable; durable execution and reservations remain unresolved");
-        }
+                },
+                completion_id,
+                modality_details,
+                self.priced,
+                source,
+            )
+            .await;
         if invalid_output {
             self.failures.fetch_add(1, Ordering::Relaxed);
             if self
@@ -569,6 +547,8 @@ impl StreamAttempt {
 /// tokens; otherwise record `ResponseStreamCancelled` so the unused reservation
 /// releases promptly without permanently freezing customer balance.
 struct PendingStreamAttempt {
+    _pending: tokio_util::task::task_tracker::TaskTrackerToken,
+    next_renewal: std::time::Instant,
     attempt: Option<StreamAttempt>,
     observed: Option<StreamCompletion>,
     observed_completion_id: Option<String>,
@@ -577,6 +557,8 @@ struct PendingStreamAttempt {
 impl PendingStreamAttempt {
     fn new(attempt: StreamAttempt) -> Self {
         Self {
+            _pending: attempt.diagnostic_writes.token(),
+            next_renewal: std::time::Instant::now() + std::time::Duration::from_secs(60),
             attempt: Some(attempt),
             observed: None,
             observed_completion_id: None,
@@ -602,7 +584,21 @@ impl PendingStreamAttempt {
         self.attempt.take().map(|ctx| (ctx, completion_id))
     }
 
+    // Called as each protocol processes incoming chunks. No timer renews a
+    // disconnected, abandoned or stalled stream.
     fn sync_completion_id(&mut self, completion_id: Option<&str>, conflicting: bool) {
+        let now = std::time::Instant::now();
+        if now >= self.next_renewal
+            && let Some(ctx) = &self.attempt
+        {
+            self.next_renewal = now + std::time::Duration::from_secs(60);
+            let (store, scope, id) = (ctx.store.clone(), ctx.scope, ctx.id);
+            ctx.diagnostic_writes.spawn(async move {
+                if store.record_stream_activity(scope, id).await.is_err() {
+                    tracing::warn!(attempt_id = %id, "stream activity renewal failed");
+                }
+            });
+        }
         if conflicting {
             self.conflicting_completion_id = true;
             self.observed_completion_id = None;
@@ -655,7 +651,7 @@ impl Drop for PendingStreamAttempt {
                 } else {
                     completion_id.or(observation.completion_id)
                 };
-                writes.spawn(context.persist_observation(observation));
+                writes.spawn(context.persist_observation(observation, false));
             } else {
                 writes.spawn(persist_stream_failure_inner(
                     context,
@@ -673,9 +669,8 @@ async fn persist_stream_failure(
     completion_id: Option<String>,
 ) {
     let writes = context.diagnostic_writes.clone();
-    let _ = writes
-        .spawn(persist_stream_failure_inner(context, kind, completion_id))
-        .await;
+    let task = writes.spawn(persist_stream_failure_inner(context, kind, completion_id));
+    crate::admission::wait_for_completion(&writes, task).await;
 }
 
 async fn persist_stream_failure_inner(
@@ -686,9 +681,7 @@ async fn persist_stream_failure_inner(
     // Preserve any verified real upstream completion_id already delivered
     // before mid-stream disconnect/failure without affecting failure billing.
     if let Some(cid) = completion_id.as_deref()
-        && context
-            .store
-            .save_attempt_completion_id(context.scope, context.id, cid)
+        && crate::admission::persist_completion_id(&context.store, context.scope, context.id, cid)
             .await
             .is_err()
     {
@@ -819,12 +812,9 @@ where
             ..Default::default()
         };
         let customer_tariff = match pending.attempt.as_ref() {
-            Some(ctx) if ctx.priced => ctx
-                .store
-                .attempt_customer_tariff(ctx.id)
-                .await
-                .ok()
-                .flatten(),
+            Some(ctx) if ctx.priced => {
+                crate::customer_response::response_tariff(&ctx.store, ctx.id).await
+            }
             _ => None,
         };
         let mut customer =
@@ -998,12 +988,8 @@ where
                 if let Some(ctx) = attempt.attempt.as_ref()
                     && ctx.priced
                 {
-                    let tariff = ctx
-                        .store
-                        .attempt_customer_tariff(ctx.id)
-                        .await
-                        .ok()
-                        .flatten();
+                    let tariff =
+                        crate::customer_response::response_tariff(&ctx.store, ctx.id).await;
                     customer_output.set_customer_tariff(tariff);
                 }
             }

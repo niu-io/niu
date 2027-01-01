@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.14
+  version: 0.4.15
   description: |
     Model inference and management APIs for Niu. Browse the resource groups in the sidebar,
     search by operation or path, and expand the request and response schemas for exact fields.
@@ -155,6 +155,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1currency'
   /api/v1/public/currency:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1public~1currency'
+  /api/v1/admin/policies:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1policies'
+  /api/v1/public/policies:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1public~1policies'
   /api/v1/admin/routing/{reference}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1routing~1{reference}'
   /api/v1/admin/routing/{reference}/history:
@@ -1962,8 +1966,9 @@ paths:
         schema: { type: string, format: uuid }
     put:
       operationId: assignPersonalCredentialOwner
-      summary: Assign a configured personal credential to its account
-      description: Installation administrator only. Ownership is immutable. Exact retries return success without another audit event. This does not activate Provider offers, grant funds or qualify commercial supply. Initial assignment rejects credentials with any model route pricing, including disabled mappings; explicitly clear those prices first. Ownership assignment and model publication serialize on the credential row.
+      deprecated: true
+      summary: Legacy direct account assignment
+      description: Legacy endpoint. Current installations reject direct ownership assignment with 400. Configure a shared Provider, publish standard prices and manage credit on each customer account.
       security: [{ adminBearerAuth: [] }]
       requestBody:
         required: true
@@ -2001,6 +2006,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1health'
   /api/v1/admin/providers/connections/{id}/recovery:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1recovery'
+  /api/v1/admin/providers/connections/{id}/expenses:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1expenses'
+  /api/v1/admin/providers/connections/{id}/expenses/{expense}/reconcile:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1expenses~1{expense}~1reconcile'
   /api/v1/admin/providers/connections/{id}/protocols:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1protocols'
   /api/v1/session:
@@ -2027,7 +2036,7 @@ paths:
                       operating_mode:
                         type: string
                         enum: [internal, resale]
-                        description: Deployment-wide NIU_OPERATING_MODE policy. Missing configuration defaults to internal; only explicit resale enables commercial operation. Read-only in the dashboard; independent of live/test payments and not an end-user BYOK grant.
+                        description: Compatibility field. Current installations return resale for omitted or empty NIU_OPERATING_MODE and for the legacy internal and resale values. All use the same Provider, pricing and credit workflow. This value grants no funds or Provider access.
                       roles:
                         type: object
                         required: [available, active, switchable]
@@ -2628,6 +2637,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1{key}'
   /api/v1/workspaces/{workspace}/keys/{key}/rotate:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1{key}~1rotate'
+  /api/v1/workspaces/{workspace}/keys/lookup/{reference}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1lookup~1{reference}'
   /api/v1/workspaces/{workspace}/keys/requests/{request}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1keys~1requests~1{request}'
   /api/v1/payments/readiness:

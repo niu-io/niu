@@ -4,6 +4,8 @@ import { IconCheck, IconCopy, IconTerminal2 } from '@tabler/icons-react';
 import type { GatewayAdmissionDenial } from '@niu-io/sdk/admin';
 import { Sheet, SheetContent, SheetHeader, SheetFooter, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { policyUrl, usePublicPolicies } from '@/features/policies/policies';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import ProviderLogo from '@/components/ProviderLogo';
 import { catalogTitle, modelIdentity } from '@/lib/providers';
@@ -59,6 +61,7 @@ export type GatewayRequest = {
   customer_charge_currency: string | null;
   customer_charge_nanos: string | null;
   customer_unit_charge?: UnitChargeDetail | null;
+  customer_hold_status?: 'active' | 'closed' | 'none';
   customer_charge_status: 'charged' | 'pending' | 'unpriced' | 'not_charged' | string;
   usage_confidence: string;
   prompt_tokens: string | null;
@@ -128,6 +131,38 @@ export function buildReplayCurl(requestPayload: unknown, modelAlias: string): st
 }
 
 /** Slide-over detail sheet showing timing, billing, guardrails, metadata, and captured request/response payloads. */
+function PendingCharge({ request }: { request: GatewayRequest }) {
+  const { t } = useUILocale();
+  const policies = usePublicPolicies();
+  const contact = policies?.published_revision ? policies.settings : null;
+  const support = policyUrl(contact?.support_url);
+  const email = contact?.email;
+  const hold = request.customer_hold_status;
+  return (
+    <Alert role="note" className="[overflow-wrap:anywhere]">
+      <AlertTitle>
+        {hold === 'active' ? t('Temporary hold active', '额度仍在预留中')
+          : hold === 'closed' ? t('Hold released', '预留已解除')
+          : hold === 'none' ? t('No hold recorded', '无预留记录')
+          : t('Hold status unavailable', '无法核实预留状态')}
+      </AlertTitle>
+      <AlertDescription className="grid gap-2">
+        <p>{t(
+          'The final charge is unknown. Check activity before retrying. A retry may incur an additional charge.',
+          '最终费用尚未确认。重试可能产生另一笔费用，请先核对请求记录。',
+        )}</p>
+        <p>{t('For help, share the request reference and time with the operator.', '如需协助，请向运营方提供请求编号和时间。')}{' '}
+          {support ? (
+            <a className="underline" href={support} rel="noopener noreferrer" target="_blank">{t('Contact support', '联系支持')}</a>
+          ) : email ? (
+            <a className="underline" href={`mailto:${encodeURIComponent(email).replace('%40', '@')}`}>{email}</a>
+          ) : policies !== undefined && t('No support contact is available here.', '此处暂无可用的支持联系方式。')}
+        </p>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 export default function GatewayRequestDetailSheet({
   selectedRequest,
   onClose,
@@ -200,6 +235,8 @@ export default function GatewayRequestDetailSheet({
       // Clipboard write may be blocked in non-secure contexts.
     }
   }
+  const reference = selectedRequest?.reference;
+  const readableReference = reference && /^run-[1-9][0-9]{0,18}$/.test(reference) ? reference : null;
   const replayCurl = selectedRequest && payload ? buildReplayCurl(payload.request, selectedRequest.model) : null;
   return <Sheet open={Boolean(selectedRequest)} onOpenChange={open => { if (!open) onClose(); }}>
     <SheetContent className="w-full gap-0 overflow-hidden sm:max-w-xl" onOpenAutoFocus={event => {
@@ -213,12 +250,20 @@ export default function GatewayRequestDetailSheet({
       {selectedRequest && <div ref={detailSheet} role="region" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto p-6 space-y-6 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2" aria-label={uiT("Request detail content")}>
         <div className="request-detail-metrics">
           <div><span>{requestDurationLabel(selectedRequest)}</span><strong>{requestLatency(selectedRequest)}</strong></div>
-          <div><span>{uiT("Customer charge")}</span><strong>{requestCharge(selectedRequest)}</strong>{selectedRequest.customer_unit_charge != null && BigInt(selectedRequest.customer_unit_charge.restored_atoms) > 0n && <small className="text-xs text-muted-foreground">{uiF("Refunded {0}", [formatUnitAtoms(selectedRequest.customer_unit_charge.restored_atoms, unitLabel(selectedRequest.customer_unit_charge), selectedRequest.customer_unit_charge.display_precision)])}</small>}{selectedRequest.customer_charge_status === 'pending' && <small className="text-xs text-muted-foreground">{uiT("Outcome or usage is unconfirmed; not counted as zero.", "结果或用量尚未确认，暂未结算也不记为零费用。")}</small>}</div>
+          <div><span>{uiT("Customer charge")}</span><strong>{requestCharge(selectedRequest)}</strong>{selectedRequest.customer_unit_charge != null && BigInt(selectedRequest.customer_unit_charge.restored_atoms) > 0n && <small className="text-xs text-muted-foreground">{uiF("Refunded {0}", [formatUnitAtoms(selectedRequest.customer_unit_charge.restored_atoms, unitLabel(selectedRequest.customer_unit_charge), selectedRequest.customer_unit_charge.display_precision)])}</small>}</div>
           {selectedRequest.request_kind !== 'video' && <>
           <div><span>{uiT("Input tokens")}</span><strong className="break-all">{selectedRequest.prompt_tokens == null ? '—' : BigInt(selectedRequest.prompt_tokens).toLocaleString(readUILocale())}</strong><small className="text-xs text-muted-foreground">{uiT("Cached:")}{" "}{selectedRequest.cached_input_tokens == null ? uiT("Unknown") : BigInt(selectedRequest.cached_input_tokens).toLocaleString(readUILocale())}</small></div>
           <div><span>{uiT("Output tokens")}</span><strong className="break-all">{selectedRequest.completion_tokens == null ? '—' : BigInt(selectedRequest.completion_tokens).toLocaleString(readUILocale())}</strong><small className="text-xs text-muted-foreground">{uiT("Reasoning:")}{" "}{selectedRequest.reasoning_output_tokens == null ? uiT("Unknown") : BigInt(selectedRequest.reasoning_output_tokens).toLocaleString(readUILocale())}</small></div>
           </>}
         </div>
+        {readableReference && <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground">{uiT('Request reference', '请求编号')}</span>
+          <span className="font-mono">{readableReference}</span>
+          <Button variant="ghost" size="icon-xs" type="button" aria-label={uiT('Copy request reference', '复制请求编号')} onClick={() => void copyText('reference', readableReference)}>
+            {copiedField === 'reference' ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}
+          </Button>
+        </div>}
+        {selectedRequest.customer_charge_status === 'pending' && <PendingCharge request={selectedRequest} />}
         {/* Admission refusals are request records, not saved video jobs. */}
         {selectedRequest.request_kind === 'video' && !selectedRequest.admission_denial && <div className="grid justify-items-start gap-2"><p className="text-sm text-muted-foreground">{uiT("Video generation is asynchronous. Inspect saved status, lifecycle timing and the original charge in Video.")}</p><Button asChild variant="outline"><Link to={`/generations?${new URLSearchParams({workspace:workspaceSegment,mode:'video',job:selectedRequest.attempt_id,...(selectedRequest.api_key_id ? {key:keyPublicSlug(selectedRequest.api_key_id) ?? selectedRequest.api_key_id}:{})})}`}>{uiT("Open video result")}</Link></Button></div>}
         {selectedRequest.request_kind !== 'video' && <RequestTiming timing={selectedRequest.timing} outputTokens={selectedRequest.completion_tokens} />}

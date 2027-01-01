@@ -359,7 +359,7 @@ pub enum StartCandidateRotationOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeDispatchDecision {
     /// No prior probe exists and budget has been atomically reserved; caller may dispatch HTTP once.
-    DispatchNow,
+    DispatchNow { expense_id: Uuid },
     /// A previous claim generation already verified this `(job_id, model_alias)` — reuse receipt!
     ReuseVerified {
         response_model: Option<String>,
@@ -380,6 +380,8 @@ pub enum ProbeDispatchDecision {
     UncertainDoNotRetry { reserved_cost_nanos: i64 },
     /// A previous claim generation confirmed deterministic non-execution (e.g. 401/451/403/404).
     AlreadyFailed { http_status: Option<i32> },
+    /// The saved connection or model changed since review. No expense was reserved.
+    TargetChanged,
     /// Probe budget is not authorized or cap has been reached.
     BudgetExhausted,
 }
@@ -481,6 +483,7 @@ pub struct ActivateOnboardingModelInput<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnboardingActivationOutcome {
     Activated {
+        model_revision: i64,
         offer_id: Option<Uuid>,
         retail_status: &'static str,
     },
@@ -511,6 +514,8 @@ pub enum SwapAuthorization<'a> {
 
 pub struct UpsertModelReadinessInput<'a> {
     pub vendor_id: Uuid,
+    /// Active mapping only. A rotation stages a separate candidate credential.
+    pub expected_model_revision: Option<i64>,
     pub model_alias: &'a str,
     pub upstream_model: &'a str,
     pub vendor_revision: i64,
@@ -593,6 +598,64 @@ async fn compute_same_last4_disambiguator(
     .fetch_one(&mut **tx)
     .await?;
     Ok(max_existing.unwrap_or(0).saturating_add(1))
+}
+
+/// Check the exact mapping read by the gateway under the job transaction.
+/// Existing jobs replay first, including a qualification that advanced its own revision.
+async fn check_probe_model(
+    tx: &mut Transaction<'_, Postgres>,
+    model: &crate::VendorModelView,
+    expected: i64,
+) -> Result<(), StoreError> {
+    if model.revision != expected {
+        return Err(StoreError::Conflict);
+    }
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT revision FROM vendor_models
+         WHERE vendor_id = $1 AND alias = $2 AND upstream_model = $3 FOR SHARE",
+    )
+    .bind(model.vendor_id)
+    .bind(&model.alias)
+    .bind(&model.upstream_model)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if found != Some(expected) {
+        return Err(StoreError::Conflict);
+    }
+    Ok(())
+}
+
+/// Keep the metadata stable until the caller commits. A scoped onboarding
+/// job may be qualifying a sibling that is not yet a serving credential.
+async fn lock_probe_mapping(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: Uuid,
+    vendor_id: Uuid,
+    vendor_revision: i64,
+    alias: &str,
+    revision: i64,
+    upstream_model: &str,
+) -> Result<bool, StoreError> {
+    let row = sqlx::query(
+        "SELECT 1 FROM vendors v
+         JOIN vendor_models m ON m.alias = $3
+         JOIN vendor_onboarding_jobs j ON j.id = $6 AND j.vendor_id = v.id
+         WHERE v.id = $1 AND v.revision = $2 AND m.revision = $4 AND m.upstream_model = $5
+           AND (niu_vendor_serves_model(v.id, m.alias)
+             OR (j.job_kind IN ('connect', 'reverify')
+                 AND j.retail_publication_policy->'model_aliases' ? m.alias
+                 AND niu_vendor_matches_model_pool(v.id, m.alias)))
+         FOR SHARE OF v, m",
+    )
+    .bind(vendor_id)
+    .bind(vendor_revision)
+    .bind(alias)
+    .bind(revision)
+    .bind(upstream_model)
+    .bind(job_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.is_some())
 }
 
 /// Strictly verify an active worker lease fence inside an open transaction.
@@ -759,6 +822,46 @@ pub(crate) fn text_retail_below_purchase_cost(
     false
 }
 
+pub(crate) async fn adjust_probe_budget(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: Uuid,
+    reserved_cost: i64,
+    final_budget_cost: i64,
+) -> Result<(), StoreError> {
+    if final_budget_cost > reserved_cost {
+        // Stop unattended retries under exactly the grant that funded this
+        // dispatch. Do not revoke a newer decision or hide the actual bill.
+        sqlx::query(
+            "UPDATE provider_rate_recovery r SET expires_at=clock_timestamp()
+                 FROM vendor_onboarding_jobs j
+                 WHERE j.id=$1 AND j.job_kind='auto_recovery' AND j.vendor_id=r.vendor_id
+                   AND r.version=(j.retail_publication_policy->>'recovery_version')::bigint
+                   AND r.expires_at > clock_timestamp()",
+        )
+        .bind(job_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // Reconcile reserved budget delta cleanly (refunding reserved bound on non-execution
+    // or settling exact delta between reserved bound and actual usage cost).
+    let delta = final_budget_cost - reserved_cost;
+    if delta != 0 {
+        sqlx::query(
+            "UPDATE vendor_onboarding_jobs
+                 SET probe_spent_nanos = GREATEST(0, probe_spent_nanos + $2),
+                     updated_at = clock_timestamp()
+                 WHERE id = $1",
+        )
+        .bind(job_id)
+        .bind(delta)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
 impl Store {
     /// Atomically onboard a provider credential OR return the existing duplicate
     /// credential within the same `(security_domain, adapter, api_base)` without
@@ -767,12 +870,23 @@ impl Store {
         &self,
         input: OnboardVendorCredentialInput<'_>,
     ) -> Result<OnboardVendorCredentialResult, StoreError> {
-        if input.probe_budget_cap_nanos < 0
-            || !matches!(input.probe_payer, "platform" | "owner_account")
+        let funding_matches = match input.personal_owner {
+            Some(owner) => {
+                input.access_scope != VendorAccessScope::Commercial
+                    && input.security_domain_key == format!("org:{owner}")
+                    && input.probe_payer == "owner_account"
+            }
+            None => {
+                input.access_scope == VendorAccessScope::Commercial
+                    && input.security_domain_key == "commercial"
+                    && input.probe_payer == "platform"
+            }
+        };
+        if !funding_matches
+            || input.probe_budget_cap_nanos < 0
             || !(0..10_000).contains(&input.auto_publish_retail_margin_bps)
             || (input.auto_publish_standard_price && !input.retail_publication_consent)
             || (input.auto_publish_standard_price && !input.probe_budget_authorized)
-            || input.security_domain_key.trim().is_empty()
         {
             return Err(StoreError::InvalidVendor);
         }
@@ -1513,6 +1627,26 @@ impl Store {
         &self,
         input: ReserveJobProbeInput<'_>,
     ) -> Result<ProbeDispatchDecision, StoreError> {
+        self.reserve_probe(input, None).await
+    }
+
+    /// A single approval can cover multiple HTTP calls. Check the reviewed
+    /// mapping for each new reservation, including protocol-specific slots
+    /// whose ledger alias differs from the saved model alias.
+    pub async fn reserve_model_probe_dispatch(
+        &self,
+        input: ReserveJobProbeInput<'_>,
+        alias: &str,
+        revision: i64,
+    ) -> Result<ProbeDispatchDecision, StoreError> {
+        self.reserve_probe(input, Some((alias, revision))).await
+    }
+
+    async fn reserve_probe(
+        &self,
+        input: ReserveJobProbeInput<'_>,
+        model: Option<(&str, i64)>,
+    ) -> Result<ProbeDispatchDecision, StoreError> {
         if input.reserved_bound_nanos < 0
             || input.currency.len() != 3
             || !input.currency.bytes().all(|b| b.is_ascii_uppercase())
@@ -1550,10 +1684,11 @@ impl Store {
             i64,
             Option<i64>,
             i64,
+            Option<String>,
         );
         let existing: Option<ExistingProbeRow> = sqlx::query_as(
             "SELECT probe_state, http_status, response_model, usage_json,
-                    reserved_cost_nanos, actual_cost_nanos, cost_nanos
+                    reserved_cost_nanos, actual_cost_nanos, cost_nanos, rate_snapshot->>'reviewed_model_revision'
              FROM vendor_onboarding_job_probes
              WHERE job_id = $1 AND model_alias = $2",
         )
@@ -1569,9 +1704,18 @@ impl Store {
             reserved_cost_nanos,
             actual_cost_nanos,
             cost_nanos,
+            original_revision,
         )) = existing
         {
             crate::commit_tx(tx).await?;
+            // Reclaiming a lease must never relabel old evidence with a
+            // mapping read by the new worker. Preserve the original expense.
+            if state == "confirmed_verified"
+                && let Some((_, revision)) = model
+                && original_revision.and_then(|s| s.parse::<i64>().ok()) != Some(revision)
+            {
+                return Ok(ProbeDispatchDecision::TargetChanged);
+            }
             return Ok(match state.as_str() {
                 "confirmed_verified" => ProbeDispatchDecision::ReuseVerified {
                     response_model,
@@ -1593,9 +1737,45 @@ impl Store {
             });
         }
 
+        // Replay a recorded outcome before this check. For new work, hold
+        // shared locks through the reservation and release them before HTTP.
+        let mut snapshot = input.rate_snapshot.clone();
+        if let Some((alias, revision)) = model {
+            if !lock_probe_mapping(
+                &mut tx,
+                input.job_id,
+                input.vendor_id,
+                input.vendor_revision,
+                alias,
+                revision,
+                input.upstream_model,
+            )
+            .await?
+            {
+                crate::commit_tx(tx).await?;
+                return Ok(ProbeDispatchDecision::TargetChanged);
+            }
+            snapshot
+                .as_object_mut()
+                .ok_or(StoreError::InvalidPrice)?
+                .insert("reviewed_model_revision".to_owned(), json!(revision));
+        }
+
+        // A template or price overrun invalidates the remaining paid dispatch
+        // assumptions for this authorization. The lease row is locked, and
+        // already recorded attempts above remain replayable without new spend.
         if !authorized
             || (input.reserved_bound_nanos > 0 && denomination != input.currency)
-            || spent_nanos.saturating_add(input.reserved_bound_nanos) > cap_nanos
+            || input.reserved_bound_nanos > cap_nanos - spent_nanos
+            || (input.reserved_bound_nanos > 0
+                && spent_nanos > 0
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM vendor_onboarding_job_probes
+                 WHERE job_id=$1 AND actual_cost_nanos > reserved_cost_nanos)",
+                )
+                .bind(input.job_id)
+                .fetch_one(&mut *tx)
+                .await?)
         {
             crate::commit_tx(tx).await?;
             return Ok(ProbeDispatchDecision::BudgetExhausted);
@@ -1604,6 +1784,13 @@ impl Store {
         if automatic && input.reserved_bound_nanos > 0 {
             crate::rate_recovery::reserve_rate_recovery(&mut tx, &input).await?;
         }
+        // Correlate the dispatch with a provider receipt using an opaque random
+        // reference. It contains no customer, credential or model identity.
+        let expense_id = Uuid::new_v4();
+        snapshot
+            .as_object_mut()
+            .ok_or(StoreError::InvalidPrice)?
+            .insert("client_request_id".to_owned(), json!(expense_id));
         // Persist `dispatched_uncertain` + platform probe expense reserve BEFORE any external HTTP call!
         sqlx::query(
             "INSERT INTO vendor_onboarding_job_probes (
@@ -1620,7 +1807,7 @@ impl Store {
         .bind(input.claim_generation)
         .bind(input.currency)
         .bind(input.reserved_bound_nanos)
-        .bind(input.rate_snapshot)
+        .bind(&snapshot)
         .execute(&mut *tx)
         .await?;
 
@@ -1631,7 +1818,7 @@ impl Store {
                 actual_cost_nanos, rate_snapshot, settlement_status
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, 'reconciliation_required')",
         )
-        .bind(Uuid::new_v4())
+        .bind(expense_id)
         .bind(input.job_id)
         .bind(input.vendor_id)
         .bind(input.provider_id)
@@ -1641,7 +1828,7 @@ impl Store {
         .bind(&probe_payer)
         .bind(input.currency)
         .bind(input.reserved_bound_nanos)
-        .bind(input.rate_snapshot)
+        .bind(&snapshot)
         .execute(&mut *tx)
         .await?;
 
@@ -1657,7 +1844,7 @@ impl Store {
         .await?;
 
         crate::commit_tx(tx).await?;
-        Ok(ProbeDispatchDecision::DispatchNow)
+        Ok(ProbeDispatchDecision::DispatchNow { expense_id })
     }
 
     /// Record the finalized outcome of a previously reserved probe under the
@@ -1722,6 +1909,12 @@ impl Store {
             }
         };
 
+        let recorded_state =
+            if input.new_state == "confirmed_verified" && final_budget_cost > reserved_cost {
+                "confirmed_unverified"
+            } else {
+                input.new_state
+            };
         sqlx::query(
             "UPDATE vendor_onboarding_job_probes
              SET probe_state = $3,
@@ -1735,7 +1928,7 @@ impl Store {
         )
         .bind(input.job_id)
         .bind(input.model_alias)
-        .bind(input.new_state)
+        .bind(recorded_state)
         .bind(input.http_status)
         .bind(input.response_model)
         .bind(input.usage_json)
@@ -1768,22 +1961,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
 
-        // Reconcile reserved budget delta cleanly (refunding reserved bound on non-execution
-        // or settling exact delta between reserved bound and actual usage cost).
-        let delta = final_budget_cost - reserved_cost;
-        if delta != 0 {
-            sqlx::query(
-                "UPDATE vendor_onboarding_jobs
-                 SET probe_spent_nanos = GREATEST(0, probe_spent_nanos + $2),
-                     updated_at = clock_timestamp()
-                 WHERE id = $1",
-            )
-            .bind(input.job_id)
-            .bind(delta)
-            .execute(&mut *tx)
-            .await?;
-        }
-
+        adjust_probe_budget(&mut tx, input.job_id, reserved_cost, final_budget_cost).await?;
         crate::commit_tx(tx).await?;
         Ok(())
     }
@@ -1915,21 +2093,47 @@ impl Store {
     }
 
     /// Lease-fenced write to `vendor_model_readiness` so expired/superseded workers
-    /// cannot overwrite model discovery/pricing/probe evidence.
+    /// cannot overwrite model discovery/pricing/probe evidence. Returns false
+    /// if a saved mapping changed before a verified result could be published.
     pub async fn upsert_vendor_model_readiness_fenced(
         &self,
         job_id: Uuid,
         lease_owner: &str,
         claim_generation: i64,
         input: UpsertModelReadinessInput<'_>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
         // Serialize readiness writes with cancellation and revision reuse.
-        sqlx::query("SELECT id FROM vendor_onboarding_jobs WHERE id=$1 FOR SHARE")
-            .bind(job_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let rotation: bool = sqlx::query_scalar(
+            "SELECT job_kind='rotate_candidate' FROM vendor_onboarding_jobs
+             WHERE id=$1 AND vendor_id=$2 FOR SHARE",
+        )
+        .bind(job_id)
+        .bind(input.vendor_id)
+        .fetch_one(&mut *tx)
+        .await?;
         assert_active_job_lease(&mut tx, job_id, lease_owner, claim_generation).await?;
+        // This table also supplies public callable evidence independently of
+        // model health. Never give an old result a fresh verification timestamp.
+        if input.probe_status == "verified" && !rotation {
+            let Some(revision) = input.expected_model_revision else {
+                return Err(StoreError::Conflict);
+            };
+            if !lock_probe_mapping(
+                &mut tx,
+                job_id,
+                input.vendor_id,
+                input.vendor_revision,
+                input.model_alias,
+                revision,
+                input.upstream_model,
+            )
+            .await?
+            {
+                crate::commit_tx(tx).await?;
+                return Ok(false);
+            }
+        }
         // Reading prices or exhausting a batch budget is not a failed probe.
         // Keep the last execution evidence only for an identical commercial
         // schedule on the same credential revision and upstream model.
@@ -1958,7 +2162,8 @@ impl Store {
             .bind(input.next_check_after_seconds.map(|s| s.max(1) as f64))
             .execute(&mut *tx).await?;
             if refreshed.rows_affected() == 1 {
-                return crate::commit_tx(tx).await;
+                crate::commit_tx(tx).await?;
+                return Ok(true);
             }
         }
         sqlx::query(
@@ -2017,7 +2222,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         crate::commit_tx(tx).await?;
-        Ok(())
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2985,6 +3190,7 @@ impl Store {
                     }
                     self.commit_route_write(tx).await?;
                     return Ok(OnboardingActivationOutcome::Activated {
+                        model_revision: revision,
                         offer_id: Some(offer_id),
                         retail_status: "shared_route",
                     });
@@ -3002,6 +3208,9 @@ impl Store {
             });
         }
 
+        // A fenced activation can advance the model revision itself. Return
+        // that exact revision without another lookup after commit.
+        let mut activated_revision = live_model_rev;
         // 5. Personal/owner-funded vendor path: no commercial offer or retail price needed.
         let is_personal: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM personal_vendor_ownership WHERE vendor_id = $1)",
@@ -3054,7 +3263,7 @@ impl Store {
                 .await?;
             }
             if !model_currently_enabled {
-                let new_rev: i64 = sqlx::query_scalar(
+                activated_revision = sqlx::query_scalar(
                     "UPDATE vendor_models
                      SET enabled = TRUE, public_catalog = FALSE, revision = revision + 1, updated_at = now()
                      WHERE vendor_id = $1 AND alias = $2
@@ -3070,12 +3279,13 @@ impl Store {
                 )
                 .bind(input.vendor_id)
                 .bind(input.model_alias)
-                .bind(new_rev)
+                .bind(activated_revision)
                 .execute(&mut *tx)
                 .await?;
             }
             self.commit_route_write(tx).await?;
             return Ok(OnboardingActivationOutcome::Activated {
+                model_revision: activated_revision,
                 offer_id: None,
                 retail_status: "personal_route",
             });
@@ -3485,7 +3695,7 @@ impl Store {
 
         // 8a. Enable `vendor_models` route (required before `niu_guard_provider_offer_activation`).
         if !model_currently_enabled {
-            let new_mrev: i64 = sqlx::query_scalar(
+            activated_revision = sqlx::query_scalar(
                 "UPDATE vendor_models
                  SET enabled = TRUE, public_catalog = TRUE, revision = revision + 1, updated_at = now()
                  WHERE vendor_id = $1 AND alias = $2
@@ -3501,7 +3711,7 @@ impl Store {
             )
             .bind(input.vendor_id)
             .bind(input.model_alias)
-            .bind(new_mrev)
+            .bind(activated_revision)
             .execute(&mut *tx)
             .await?;
         }
@@ -3891,6 +4101,7 @@ impl Store {
         // Atomically commit route + offer + retail price + compiled routing registry generation!
         self.commit_route_write(tx).await?;
         Ok(OnboardingActivationOutcome::Activated {
+            model_revision: activated_revision,
             offer_id: Some(active_offer_id),
             retail_status,
         })
@@ -5034,6 +5245,11 @@ impl Store {
                 .get("request_fingerprint")
                 .and_then(Value::as_str);
             if existing.job_kind != "protocol_qualification"
+                || existing.expected_vendor_revision != input.expected_vendor_revision
+                || existing
+                    .retail_publication_policy
+                    .get("expected_model_revision")
+                    .is_some_and(|value| value.as_i64() != input.expected_model_revision)
                 || stored_fp != Some(input.request_fingerprint)
                 || existing.probe_budget_currency != input.probe_budget_currency
                 || existing.probe_budget_cap_nanos != input.probe_budget_cap_nanos
@@ -5053,6 +5269,19 @@ impl Store {
         let Some(current_revision) = vendor_rev else {
             return Err(StoreError::Conflict);
         };
+        if current_revision != input.expected_vendor_revision
+            || input.model.vendor_id != input.vendor_id
+        {
+            return Err(StoreError::Conflict);
+        }
+        check_probe_model(
+            &mut tx,
+            input.model,
+            input
+                .expected_model_revision
+                .unwrap_or(input.model.revision),
+        )
+        .await?;
         let provider_id: Option<Uuid> = sqlx::query_scalar(
             "SELECT provider_id FROM vendor_supplier_ownership WHERE vendor_id = $1",
         )
@@ -5063,6 +5292,7 @@ impl Store {
         let policy_meta = json!({
             "request_fingerprint": input.request_fingerprint,
             "scope": "single_run_protocol_qualification",
+            "expected_model_revision": input.expected_model_revision,
         });
         let insert_query = format!(
             "INSERT INTO vendor_onboarding_jobs (
@@ -5281,6 +5511,10 @@ impl Store {
             return Err(StoreError::Conflict);
         }
 
+        if let Some((model, revision)) = input.expected_model {
+            check_probe_model(&mut tx, model, revision).await?;
+        }
+
         if input.job_kind == "auto_recovery" {
             let has_uncertain: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
@@ -5369,6 +5603,7 @@ impl Store {
 }
 
 pub struct BeginHealthProbeJobInput<'a> {
+    pub expected_model: Option<(&'a crate::VendorModelView, i64)>,
     pub vendor_id: Uuid,
     pub provider_id: Option<Uuid>,
     pub job_kind: &'a str,
@@ -5411,6 +5646,9 @@ fn probe_tiers(value: Value) -> Result<Vec<crate::ContextPriceTier>, StoreError>
 }
 
 pub struct BeginProtocolQualificationJobInput<'a> {
+    pub expected_vendor_revision: i64,
+    pub model: &'a crate::VendorModelView,
+    pub expected_model_revision: Option<i64>,
     pub vendor_id: Uuid,
     pub provider_id: Option<Uuid>,
     pub probe_budget_authorized: bool,

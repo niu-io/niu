@@ -1,3 +1,4 @@
+import { PolicyLinks } from '@/features/policies/policies';
 import ThemeMenu from '@/shell/ThemeMenu';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -589,6 +590,7 @@ export default function RegisterRoute() {
                 </p>
               )}
 
+              <PolicyLinks />
               <Button type="submit" className="dashboard-login-submit" disabled={submitting}>
                 {isOpenMode
                   ? submitting

@@ -28,7 +28,10 @@ WITH pending AS (
     SELECT b.attempt_id,a.organization_id,a.project_id,a.execution,a.usage_confidence
     FROM customer_unit_attempt_tariffs b JOIN attempts a ON a.id=b.attempt_id
     WHERE ($1::uuid IS NULL OR b.attempt_id>$1)
-      AND NOT EXISTS(SELECT 1 FROM customer_unit_resolutions r WHERE r.attempt_id=b.attempt_id)
+      AND (NOT EXISTS(SELECT 1 FROM customer_unit_resolutions r WHERE r.attempt_id=b.attempt_id)
+        OR (a.execution='confirmed_completed' AND a.usage_confidence='provider_reported'
+          AND EXISTS(SELECT 1 FROM customer_unit_resolutions r WHERE r.attempt_id=b.attempt_id AND r.kind='release')
+          AND NOT EXISTS(SELECT 1 FROM customer_unit_text_charges t WHERE t.attempt_id=b.attempt_id)))
 ), candidates AS MATERIALIZED (
     SELECT * FROM pending ORDER BY id LIMIT $2
 )

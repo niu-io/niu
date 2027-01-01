@@ -9,7 +9,7 @@ description: "POST /v1/messages"
 
 **Route and version**
 
-Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
+Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). A single dated `anthropic-version` is forwarded unchanged. Omission defaults to `2023-06-01`. The Provider determines which versions it supports.
 
 **Example anthropic-beta tokens**
 
@@ -82,8 +82,11 @@ Location: **header**. Optional.
 ```json
 {
   "type": "string",
-  "enum": [
-    "2023-06-01"
+  "format": "date",
+  "default": "2023-06-01",
+  "examples": [
+    "2023-06-01",
+    "2026-10-21"
   ]
 }
 ```
@@ -1028,7 +1031,7 @@ Response headers:
 
 **Route and version**
 
-Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
+Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). A single dated `anthropic-version` is forwarded unchanged. Omission defaults to `2023-06-01`. The Provider determines which versions it supports.
 
 **Example anthropic-beta tokens**
 

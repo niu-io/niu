@@ -1,3 +1,4 @@
+export type { ProviderProbeExpense, ProviderProbeReceipt, ProviderProbeReconciliation } from './admin.js';
 export type { GenerationsVideoIntentReference } from './generations-sessions.js';
 export type { ProviderServiceDescriptor, ProviderPriceEvidence, ProviderPriceVersion, ProviderCostEstimate, ProviderDiscovery, ProviderIntegration, ProviderIntegrationType, VendorCredentialIdentity, VendorOnboardingJob, VendorModelReadinessRecord, PlatformProbeExpenseRecord, OnboardProviderCredentialInput, OnboardProviderCredentialResult, ProviderCredentialOnboardingState, VerifyProviderCredentialInput, RotateProviderCredentialCandidateInput, ConfirmRotateProviderCredentialInput, ProviderCredentialPauseImpact, StructuredProcurementTerm, ParsedProcurementExpression, ProcurementAgreementRecord, UpsertProcurementAgreementInput, ProviderEarningBreakdownRecord, PlatformPricingHealthPendingSource, NativeProtocolKind, QualifyProviderModelProtocolsInput, NativeProtocolQualificationOutcome, QualifyProviderModelProtocolsResult, PlatformBankPaymentDetails, PlatformBankPaymentDetailsState, PlatformBankPaymentDetailsInput, CustomerBankPaymentDetails } from './admin.js';
 export type { CustomerUnitDefinition, CustomerUnitPurchaseRule, CustomerUnitConfiguration, CustomerUnitDefinitionInput, CustomerUnitPurchaseRuleInput } from './admin.js';
@@ -345,6 +346,7 @@ export type KeyIntrospection = {
 
 export type GenerationView = {
   id: string;
+  reference?: string;
   operation_id?: string;
   task_id?: string | null;
   model: string;
@@ -374,6 +376,7 @@ export type GenerationView = {
   } | null;
   customer_charge: {
     status: 'charged' | 'owner_funded' | 'pending' | 'unpriced' | 'not_charged';
+    hold_status?: 'active' | 'closed' | 'none';
     currency: string | null;
     amount_nanos: string | null;
   };
@@ -1438,11 +1441,20 @@ export class NiuClient {
     return this.request('/systemone', request, options);
   }
   /** Public branding projection; the regular client credential does not expand it. */
-  async getPublicBranding(options?: RequestOptions): Promise<import('./admin.js').BrandingConfiguration> {
+  getPublicBranding(options?: RequestOptions): Promise<import('./admin.js').BrandingConfiguration> {
+    return this.readPublicSetting('branding', options);
+  }
+
+  /** Public operator, links and payload retention mode. Revision 0 is an example. */
+  getPublicPolicies(options?: RequestOptions): Promise<import('./admin.js').ServicePolicyConfiguration> {
+    return this.readPublicSetting('policies', options);
+  }
+
+  private async readPublicSetting<T>(path: 'branding' | 'policies', options?: RequestOptions): Promise<T> {
     const base = this.baseURL.endsWith('/v1') ? `${this.baseURL.slice(0, -3)}/api/v1` : this.baseURL;
     const { signal, cleanup } = resolveRequestSignal(options?.signal, options?.timeoutMs ?? this.timeoutMs);
     try {
-      const response = await this.requestFetch(`${base}/public/branding`, {
+      const response = await this.requestFetch(`${base}/public/${path}`, {
         method: 'GET',
         headers: { accept: 'application/json' },
         signal,
@@ -1452,7 +1464,7 @@ export class NiuClient {
       if (!response.ok) {
         throw NiuAPIError.fromResponse(response, await readPayload(response));
       }
-      return await readPayload(response) as import('./admin.js').BrandingConfiguration;
+      return await readPayload(response) as T;
     } finally {
       cleanup();
     }
@@ -1820,6 +1832,7 @@ export class NiuClient {
       if (typeof options.logPayloads !== 'boolean') throw new TypeError('logPayloads must be a boolean');
       headers.set('x-niu-log-payloads', String(options.logPayloads));
     }
+    if (options.anthropicVersion !== undefined) headers.set('anthropic-version', options.anthropicVersion);
     if (options.anthropicBeta !== undefined) {
       const beta = Array.isArray(options.anthropicBeta)
         ? options.anthropicBeta.filter((v) => v.trim()).join(',')
@@ -1900,6 +1913,8 @@ export type RequestOptions = {
   onResponse?: (metadata: ResponseMetadata) => void;
   /** Override payload retention for this request. Metadata collection is unaffected. */
   logPayloads?: boolean;
+  /** Dated anthropic-version header for native Messages requests. Defaults to 2023-06-01 when omitted. */
+  anthropicVersion?: string;
   /** Optional safe capability beta flag(s) forwarded via anthropic-beta on /v1/messages. */
   anthropicBeta?: string | string[];
   /** Optional native TypeSafe opt-in forwarded via TypeSafe-Danger-Zone-Images on /v1/systemone. */
@@ -2259,6 +2274,7 @@ export type {
   RegistrationSubmissionResult,
 } from './auth.js';
 
+export type { ServicePolicySettings, ServicePolicyAction, ServicePolicyConfiguration } from './admin.js';
 export type { BrandingSettings, BrandingColorToken, BrandingConfiguration } from './admin.js';
 
 export type { PaymentIntegration } from './admin.js';

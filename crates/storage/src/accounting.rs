@@ -56,6 +56,8 @@ pub struct GatewayActivityEntry {
     pub admission_denial: Option<sqlx::types::Json<crate::GatewayAdmissionDenial>>,
     pub customer_charge_currency: Option<String>,
     pub customer_charge_nanos: Option<String>,
+    /// Effective reservation at read time. This is independent of final billing.
+    pub customer_hold_status: String,
     pub customer_unit_charge: Option<serde_json::Value>,
     pub customer_charge_status: String,
 }
@@ -492,6 +494,7 @@ impl Store {
         if trimmed.is_empty() || trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
             return Ok(());
         }
+        let mut connection = self.completion_id_connection(attempt).await?;
         sqlx::query(
             "UPDATE attempts \
              SET completion_id = $4 \
@@ -501,7 +504,7 @@ impl Store {
         .bind(scope.project_id)
         .bind(attempt)
         .bind(trimmed)
-        .execute(&self.pool)
+        .execute(&mut *connection)
         .await?;
         Ok(())
     }
@@ -646,6 +649,19 @@ impl Store {
                'restored_atoms', uc.restored_atoms::text, \
                'net_atoms', uc.net_atoms::text \
              ) END AS customer_unit_charge, \
+             COALESCE( \
+               (SELECT CASE WHEN r.released_at IS NOT NULL \
+                       OR niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, statement_timestamp()) \
+                       THEN 'closed' ELSE 'active' END \
+                FROM customer_balance_reservations r \
+                WHERE r.attempt_id=a.id AND r.organization_id=a.organization_id), \
+               (SELECT CASE WHEN EXISTS (SELECT 1 FROM customer_unit_resolutions s WHERE s.attempt_id=r.attempt_id) \
+                       THEN 'closed' ELSE 'active' END \
+                FROM customer_unit_reservations r \
+                WHERE r.attempt_id=a.id AND r.organization_id=a.organization_id AND r.project_id=a.project_id \
+                  AND EXISTS (SELECT 1 FROM customer_unit_reserved_ranges h WHERE h.attempt_id=r.attempt_id)), \
+               'none' \
+             ) AS customer_hold_status, \
              CASE WHEN customer_charge.attempt_id IS NOT NULL OR uc.attempt_id IS NOT NULL THEN 'charged' \
                WHEN a.dispatched_at IS NULL OR a.execution='confirmed_not_executed' OR niu_attempt_failed_zero_cost(a.id) THEN 'not_charged' \
                WHEN EXISTS (SELECT 1 FROM personal_attempt_routes personal WHERE personal.attempt_id=a.id) THEN 'owner_funded' \
@@ -1122,7 +1138,7 @@ impl Store {
         let accrual = self.accrue_gateway_ledgers(&[id]).await;
         let cost = async {
             if usage.is_some() {
-                let reserved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cost_reservations WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3 AND state='held')")
+                let reserved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cost_reservations WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3 AND state IN ('held','released'))")
                     .bind(scope.organization_id).bind(scope.project_id).bind(id).fetch_one(&self.pool).await?;
                 if reserved {
                     self.settle_cost(scope, id).await?;
@@ -1130,6 +1146,24 @@ impl Store {
             }
             Ok(())
         }.await;
+        accrual.and(cost)
+    }
+
+    /// Record one authenticated gateway observation, including its lookup ID,
+    /// in one transaction. Only the original database bindings determine price,
+    /// account and settlement. The exact same observation can safely resume
+    /// after an ambiguous commit or an interruption between ledger phases.
+    pub async fn record_gateway_receipt(
+        &self,
+        receipt: &crate::GatewayReceipt,
+    ) -> Result<(), StoreError> {
+        let completion = receipt.completion();
+        let scope = completion.scope;
+        let ids = [completion.attempt_id];
+        self.record_completions(vec![completion], Some(receipt))
+            .await?;
+        let accrual = self.accrue_gateway_ledgers(&ids).await;
+        let cost = self.settle_gateway_batch(scope, &ids).await;
         accrual.and(cost)
     }
 
@@ -1244,7 +1278,7 @@ impl Store {
             return Err(StoreError::Conflict);
         }
 
-        let candidates: Vec<GatewaySettlementCandidate> = sqlx::query_as("SELECT a.id AS attempt_id, r.price_revision_id, r.reserved_nanos, r.prompt_bound, r.completion_bound, p.currency, p.api_prompt_rate, p.api_completion_rate, p.cash_prompt_rate, p.cash_completion_rate, a.prompt_tokens, a.completion_tokens FROM attempts a JOIN cost_reservations r ON r.organization_id=a.organization_id AND r.project_id=a.project_id AND r.attempt_id=a.id AND r.state='held' JOIN price_revisions p ON p.organization_id=r.organization_id AND p.project_id=r.project_id AND p.id=r.price_revision_id WHERE a.organization_id=$1 AND a.project_id=$2 AND a.id=ANY($3) AND a.execution='confirmed_completed' AND a.usage_confidence='provider_reported' ORDER BY a.id FOR UPDATE OF r")
+        let candidates: Vec<GatewaySettlementCandidate> = sqlx::query_as("SELECT a.id AS attempt_id, r.price_revision_id, CASE WHEN r.state='held' THEN r.reserved_nanos ELSE 0 END AS reserved_nanos, r.prompt_bound, r.completion_bound, p.currency, p.api_prompt_rate, p.api_completion_rate, p.cash_prompt_rate, p.cash_completion_rate, a.prompt_tokens, a.completion_tokens FROM attempts a JOIN cost_reservations r ON r.organization_id=a.organization_id AND r.project_id=a.project_id AND r.attempt_id=a.id AND r.state IN ('held','released') JOIN price_revisions p ON p.organization_id=r.organization_id AND p.project_id=r.project_id AND p.id=r.price_revision_id WHERE a.organization_id=$1 AND a.project_id=$2 AND a.id=ANY($3) AND a.execution='confirmed_completed' AND a.usage_confidence='provider_reported' ORDER BY a.id FOR UPDATE OF r")
             .bind(scope.organization_id).bind(scope.project_id).bind(attempt_ids)
             .fetch_all(&mut *tx).await?;
         if candidates.is_empty() {
@@ -1317,7 +1351,7 @@ impl Store {
         });
         insert.build().execute(&mut *tx).await?;
 
-        let reservations_updated = sqlx::query("UPDATE cost_reservations SET state='settled' WHERE organization_id=$1 AND project_id=$2 AND attempt_id=ANY($3) AND state='held'")
+        let reservations_updated = sqlx::query("UPDATE cost_reservations SET state='settled' WHERE organization_id=$1 AND project_id=$2 AND attempt_id=ANY($3) AND state IN ('held','released')")
             .bind(scope.organization_id).bind(scope.project_id).bind(&settled_ids)
             .execute(&mut *tx).await?.rows_affected();
         let attempts_updated = sqlx::query("UPDATE attempts SET settlement='settled' WHERE organization_id=$1 AND project_id=$2 AND id=ANY($3) AND execution='confirmed_completed' AND usage_confidence='provider_reported'")
@@ -1838,7 +1872,9 @@ impl Store {
         {
             return Err(StoreError::Unresolved);
         }
-        let reservation = sqlx::query("SELECT r.price_revision_id, r.reserved_nanos, r.prompt_bound, r.completion_bound, p.currency, p.api_prompt_rate, p.api_completion_rate, p.cash_prompt_rate, p.cash_completion_rate FROM cost_reservations r JOIN price_revisions p ON p.id=r.price_revision_id WHERE r.attempt_id=$1 AND r.state='held'")
+        // Released capacity has already been subtracted. Late provider usage
+        // still incurs the cost fixed at admission, exactly once under the attempt lock.
+        let reservation = sqlx::query("SELECT r.price_revision_id, CASE WHEN r.state='held' THEN r.reserved_nanos ELSE 0 END AS reserved_nanos, r.prompt_bound, r.completion_bound, p.currency, p.api_prompt_rate, p.api_completion_rate, p.cash_prompt_rate, p.cash_completion_rate FROM cost_reservations r JOIN price_revisions p ON p.id=r.price_revision_id WHERE r.attempt_id=$1 AND r.state IN ('held','released')")
             .bind(id).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
         let prompt: i64 = attempt.get("prompt_tokens");
         let completion: i64 = attempt.get("completion_tokens");

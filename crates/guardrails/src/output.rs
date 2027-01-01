@@ -7,6 +7,15 @@ use serde_json::Value;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OUTPUT_PATHS: usize = 65_536;
 
+/// Non-text timing counters from OpenAI-compatible inference servers may
+/// change on every chunk. Do not treat arbitrary nested text as metadata.
+pub fn numeric_chat_timings(key: &str, value: &Value) -> bool {
+    key == "timings"
+        && value
+            .as_object()
+            .is_some_and(|fields| fields.values().all(Value::is_number))
+}
+
 /// Inspect every supported output field (text, visible reasoning, tool-call
 /// arguments, annotations, citations) against original text before redacting
 /// any, without withholding valid tool-calling, thinking, or media-annotated
@@ -98,7 +107,10 @@ pub fn inspect(
             return Err(InspectionError::UnsupportedContent);
         }
     };
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+    if object.iter().any(|(key, value)| {
+        !allowed.contains(&key.as_str())
+            && !(protocol == Protocol::Chat && numeric_chat_timings(key, value))
+    }) {
         return Err(InspectionError::UnsupportedContent);
     }
     let mut paths = Vec::new();

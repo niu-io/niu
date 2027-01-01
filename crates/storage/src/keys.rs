@@ -895,6 +895,21 @@ impl Store {
             .fetch_optional(&self.pool).await?.ok_or(StoreError::Unauthorized)
     }
 
+    /// Resolve a readable key link inside the authorized workspace. Slugs are
+    /// immutable and unique per project, including for revoked keys. Some are
+    /// also valid UUIDs, so prefer the canonical link to a legacy ID fallback.
+    pub async fn key_detail_by_reference(
+        &self,
+        scope: TenantScope,
+        reference: &str,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let legacy_id = Uuid::parse_str(reference)
+            .ok()
+            .filter(|id| id.hyphenated().to_string() == reference);
+        self.single_key_detail(scope, legacy_id, Some(reference))
+            .await
+    }
+
     /// Unified console key detail view combining metadata, spending limits,
     /// rate/concurrency limits, token window, and IP policy.
     pub async fn key_detail(
@@ -902,19 +917,33 @@ impl Store {
         scope: TenantScope,
         id: Uuid,
     ) -> Result<Option<serde_json::Value>, StoreError> {
+        self.single_key_detail(scope, Some(id), None).await
+    }
+
+    async fn single_key_detail(
+        &self,
+        scope: TenantScope,
+        id: Option<Uuid>,
+        slug: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let mut snapshot = self.begin_bounded_financial_snapshot().await?;
         let key: Option<KeyView> = sqlx::query_as(
-            "SELECT k.id,k.slug,k.revision,k.name,k.allowed_models,k.invocation_allowed,k.invocation_protocols,CASE WHEN isfinite(k.expires_at) THEN floor(extract(epoch FROM k.expires_at)*1000)::bigint END AS expires_at_ms,(SELECT floor(extract(epoch FROM a.dispatched_at)*1000)::bigint FROM attempts a WHERE a.organization_id=k.organization_id AND a.project_id=k.project_id AND a.api_key_id=k.id AND a.dispatched_at IS NOT NULL ORDER BY a.dispatched_at DESC LIMIT 1) AS last_used_at_ms,k.revoked_at IS NOT NULL AS revoked,k.expires_at <= transaction_timestamp() AS expired FROM api_keys k WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=$3",
+            "SELECT k.id,k.slug,k.revision,k.name,k.allowed_models,k.invocation_allowed,k.invocation_protocols,CASE WHEN isfinite(k.expires_at) THEN floor(extract(epoch FROM k.expires_at)*1000)::bigint END AS expires_at_ms,(SELECT floor(extract(epoch FROM a.dispatched_at)*1000)::bigint FROM attempts a WHERE a.organization_id=k.organization_id AND a.project_id=k.project_id AND a.api_key_id=k.id AND a.dispatched_at IS NOT NULL ORDER BY a.dispatched_at DESC LIMIT 1) AS last_used_at_ms,k.revoked_at IS NOT NULL AS revoked,k.expires_at <= transaction_timestamp() AS expired FROM api_keys k WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=COALESCE(
+                (SELECT id FROM api_keys WHERE organization_id=$1 AND project_id=$2 AND slug=$4),
+                $3::uuid
+            )",
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(slug)
+        .fetch_optional(&mut *snapshot)
         .await?;
         let Some(key) = key else {
+            crate::commit_tx(snapshot).await?;
             return Ok(None);
         };
-        Ok(self
-            .enrich_key_views(scope, vec![key])
+        Ok(Self::enrich_key_snapshot(scope, vec![key], snapshot)
             .await?
             .into_iter()
             .next())
@@ -928,8 +957,16 @@ impl Store {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
+        let snapshot = self.begin_bounded_financial_snapshot().await?;
+        Self::enrich_key_snapshot(scope, keys, snapshot).await
+    }
+
+    async fn enrich_key_snapshot(
+        scope: TenantScope,
+        keys: Vec<KeyView>,
+        mut snapshot: sqlx::Transaction<'static, sqlx::Postgres>,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
         let key_ids: Vec<Uuid> = keys.iter().map(|k| k.id).collect();
-        let mut snapshot = self.begin_bounded_financial_snapshot().await?;
         let rows = sqlx::query(
             "WITH as_of AS (
                 SELECT statement_timestamp() AS ts
@@ -1108,7 +1145,7 @@ impl Store {
                 WHERE a.dispatched_at IS NOT NULL
                   AND a.execution='may_have_executed'
                   AND a.completed_at IS NULL
-                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                  AND niu_text_active(a.id, a.dispatched_at, as_of.ts)
                   AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id)
                 GROUP BY k.spending_root_id
             ),
@@ -1165,7 +1202,7 @@ impl Store {
                                               a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
                                       END
                                   ) IS NULL
-                                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                                  AND niu_text_active(a.id, a.dispatched_at, as_of.ts)
                               )
                               OR COALESCE(
                                   a.completed_at,

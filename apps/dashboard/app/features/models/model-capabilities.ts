@@ -1,7 +1,12 @@
 import type { Model } from '@/shell/dashboard-context';
+import { modelProtocolSupport } from './generation-capabilities';
 
 // Tags describe explicit catalog metadata, never guesses from a model's name.
 export const capabilityGroups = [
+  { id: 'protocol', label: 'Supported APIs', options: [
+    ['chat', 'Chat Completions'], ['responses', 'Responses API'], ['messages', 'Messages API'],
+    ['generateContent', 'Gemini GenerateContent'], ['images', 'Image generation'], ['embeddings', 'Embeddings'],
+  ] },
   { id: 'input', label: 'Input modalities', options: [
     ['text', 'Text'], ['image', 'Image'], ['file', 'File'], ['audio', 'Audio'], ['video', 'Video'],
   ] },
@@ -17,13 +22,17 @@ export const capabilityGroups = [
 
 export type CapabilityGroup = typeof capabilityGroups[number]['id'];
 export type CapabilitySelection = Record<CapabilityGroup, string[]>;
-export const emptyCapabilities = (): CapabilitySelection => ({ input: [], output: [], features: [] });
+export const emptyCapabilities = (): CapabilitySelection => ({ protocol: [], input: [], output: [], features: [] });
 
 function nonEmptyStrings(values?: string[] | null): string[] | null {
   return values && values.length > 0 ? values : null;
 }
 
 export function capabilityValues(model: Model, group: CapabilityGroup): string[] {
+  if (group === 'protocol') {
+    const support = modelProtocolSupport(model);
+    return capabilityGroups[0].options.filter(([key]) => support[key]).map(([key]) => key);
+  }
   if (group === 'input') {
     return (
       nonEmptyStrings(model.catalog?.input_modalities) ??
@@ -82,8 +91,13 @@ export function matchesCapabilities(model: Model, selected: CapabilitySelection)
   });
 }
 
-export function modelCapabilityTags(model: Model): string[] {
-  return capabilityGroups.flatMap(group => group.options
-    .filter(([value]) => capabilityValues(model, group.id).includes(value))
-    .map(([, label]) => group.id === 'features' ? label : `${label} ${group.id}`));
+// A group heading already identifies the direction. Standalone tags include it.
+export function modelCapabilityTags(model: Model, group?: CapabilityGroup): string[] {
+  return capabilityGroups.flatMap(({ id, options }) => {
+    if (group && group !== id) return [];
+    const values = capabilityValues(model, id);
+    return options
+      .filter(([value]) => values.includes(value))
+      .map(([, label]) => group || id === 'features' || id === 'protocol' ? label : `${label} ${id}`);
+  });
 }

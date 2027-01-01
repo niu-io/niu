@@ -1208,6 +1208,20 @@ generations(scope: TenantScope | WorkspaceScope): {
 };
 ```
 
+### getServicePolicies
+
+```typescript
+/** Platform only. A private draft may be newer than the published revision. */
+getServicePolicies(options?: RequestOptions): Promise<ServicePolicyConfiguration>;
+```
+
+### saveServicePolicies
+
+```typescript
+/** Publishing confirms this edition and the operator details for public display. */
+saveServicePolicies(current: Pick<ServicePolicyConfiguration['data'], 'revision' | 'edition'>, settings: ServicePolicySettings, action: ServicePolicyAction, options?: RequestOptions): Promise<ServicePolicyConfiguration>;
+```
+
 ### getBranding
 
 ```typescript
@@ -1810,6 +1824,15 @@ setSupplierOfferActive(supplierId: string, offerId: string, active: boolean, opt
     data: {
         active: boolean;
     };
+}>;
+```
+
+### lookupWorkspaceKey
+
+```typescript
+/** Resolve a readable key link in one workspace. The response never contains a secret. */
+lookupWorkspaceKey(scope: TenantScope | string, reference: string, options?: RequestOptions): Promise<{
+    data: WorkspaceKeyDetail | null;
 }>;
 ```
 
@@ -3226,6 +3249,28 @@ probeVendorModelHealth(vendorId: string, input: ProbeVendorModelHealthInput, opt
 }>;
 ```
 
+### listProviderProbeExpenses
+
+```typescript
+/** Private platform accounting. Follow next_before for older expenses. */
+listProviderProbeExpenses(connectionId: string, query?: {
+    status?: 'pending' | 'reconciled';
+    before?: string;
+}, options?: RequestOptions): Promise<{
+    data: ProviderProbeExpense[];
+    next_before: string | null;
+}>;
+```
+
+### reconcileProviderProbeExpense
+
+```typescript
+/** Record a confirmed Provider receipt. Never resends a probe or changes route eligibility. */
+reconcileProviderProbeExpense(connectionId: string, expenseId: string, receipt: ProviderProbeReceipt, options?: RequestOptions): Promise<{
+    data: ProviderProbeReconciliation;
+}>;
+```
+
 ### listProviderConnectionIncidents
 
 ```typescript
@@ -4248,6 +4293,7 @@ configureAssetManagement(configurationId: string, input: AssetManagementConfigur
 ### assignPersonalCredentialOwner
 
 ```typescript
+/** @deprecated Current installations reject assignment. Use account credit policies. */
 assignPersonalCredentialOwner(configurationId: string, organizationId: string, expectedRevision: number, options?: RequestOptions): Promise<{
     assigned: boolean;
 }>;

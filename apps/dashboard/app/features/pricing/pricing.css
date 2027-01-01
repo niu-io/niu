@@ -113,8 +113,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 220px;
-  max-width: 380px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .public-pricing-model-meta {
@@ -129,6 +129,27 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
+}
+
+.public-pricing-table-wrap [data-slot="table"] {
+  table-layout: fixed;
+}
+
+.public-pricing-table-wrap th:first-child {
+  width: 27%;
+}
+
+.public-pricing-capabilities {
+  width: 22%;
+}
+
+.public-pricing-context {
+  width: 10%;
+}
+
+.public-pricing-rate-label {
+  display: none;
 }
 
 .public-pricing-model-link {
@@ -137,9 +158,8 @@
   font-size: 13.5px;
   line-height: 1.35;
   text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .public-pricing-model-link:hover {
@@ -152,9 +172,8 @@
   font-size: 11.5px;
   line-height: 1.35;
   color: var(--muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .public-pricing-caps {
@@ -162,7 +181,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  min-width: 120px;
+  min-width: 0;
 }
 
 .public-pricing-cap-badge {
@@ -175,7 +194,8 @@
 .public-pricing-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .public-pricing-footnote {
@@ -216,8 +236,8 @@
   }
 
   .public-pricing-model-cell {
-    min-width: 190px;
-    max-width: none;
+    min-width: 0;
+    max-width: 100%;
     gap: 8px;
   }
 
@@ -227,19 +247,72 @@
     flex-basis: 28px;
     border-radius: 7px;
   }
+}
 
-  .public-pricing-table-wrap th,
+/* Keep the same accessible table and one copy of every price. On a compact
+   surface put identity, capabilities and the labelled amounts on separate lines. */
+@media (max-width: 1023px) {
+  .public-pricing-table-wrap [data-slot="table-header"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .public-pricing-table-wrap [data-slot="table-body"],
+  .public-pricing-table-wrap [data-slot="table"] {
+    display: block;
+  }
+
+  .public-pricing-table-wrap tbody tr {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px 16px;
+    padding-block: 18px;
+  }
+
   .public-pricing-table-wrap td {
-    padding-inline: 6px;
+    width: auto;
+    padding: 0;
+    min-width: 0;
+    text-align: left;
   }
 
-  .public-pricing-table-wrap th:first-child,
-  .public-pricing-table-wrap td:first-child {
-    padding-left: 0;
+  .public-pricing-table-wrap td:first-child,
+  .public-pricing-table-wrap .public-pricing-capabilities {
+    grid-column: span 2;
   }
 
-  .public-pricing-table-wrap th:last-child,
-  .public-pricing-table-wrap td:last-child {
-    padding-right: 0;
+  .public-pricing-rate-label {
+    display: block;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+}
+
+@media (max-width: 639px) {
+  .public-pricing-table-wrap tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .public-pricing-table-wrap td:first-child,
+  .public-pricing-table-wrap .public-pricing-capabilities {
+    grid-column: 1;
+  }
+
+  .public-pricing-table-wrap .public-pricing-num {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: baseline;
+    text-align: right;
+  }
+
+  .public-pricing-table-wrap .public-pricing-capabilities:has(.public-pricing-caps:empty) {
+    display: none;
   }
 }

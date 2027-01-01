@@ -245,6 +245,15 @@ impl Store {
             sqlx::query("INSERT INTO customer_unit_text_charges(attempt_id,revision,charged_atoms,usage) VALUES($1,$2,$3,$4)")
                 .bind(attempt).bind(revision).bind(amount).bind(usage).execute(&mut **tx).await?;
         }
+        // A timed-out reservation's original lot ranges may already have
+        // been spent by another attempt. Preserve the exact immutable tariff
+        // liability without mutating a release or occupying those ranges twice.
+        let released:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM customer_unit_resolutions WHERE attempt_id=$1 AND kind='release')")
+            .bind(attempt).fetch_one(&mut **tx).await?;
+        if released {
+            // The billing owner commits recorded liabilities on this error.
+            return Err(StoreError::BudgetExceeded);
+        }
         let maximum: i64 = sqlx::query_scalar(
             "SELECT maximum_atoms FROM customer_unit_reservations WHERE attempt_id=$1",
         )

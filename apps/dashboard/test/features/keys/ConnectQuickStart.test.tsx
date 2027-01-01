@@ -1,117 +1,100 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ConnectQuickStart from '@/features/keys/components/ConnectQuickStart';
+import { quickStartForKey, quickStartForModel } from '@/features/keys/quick-start';
+import type { Model } from '@/shell/dashboard-context';
+
+const baseUrl = 'https://niu.io/v1';
+const model: Model = {
+  id: 'lab/sample',
+  public_catalog: true,
+  callable: true,
+  capabilities: { chat_completions: true, messages: true, generate_content: true, responses: true },
+};
+const key = {
+  id: 'one', name: 'Scoped', token: 'do-not-copy', revoked: false, expired: false,
+  expires_at_ms: null, invocation_allowed: true, allowed_models: [model.id], invocation_protocols: ['content'],
+};
+const panel = () => screen.getByRole('tabpanel').textContent ?? '';
+const tabs = () => screen.getAllByRole('tab').map(tab => tab.textContent);
 
 describe('ConnectQuickStart', () => {
-  it('renders tabbed coding-agent and native SDK snippets (including OpenAI JS & Python) and copies the active snippet', async () => {
+  it('limits copied SDK examples to the exact callable model and protocol grant', async () => {
     const user = userEvent.setup();
-    render(
-      <ConnectQuickStart
-        apiKey="niu_test_secret_123"
-        baseUrl="https://niu.io/v1"
-        model="google/gemini-2.5-pro"
-      />,
-    );
-
-    expect(within(screen.getByRole('tabpanel')).getByText(/ANTHROPIC_BASE_URL="https:\/\/niu\.io"/)).toBeTruthy();
-    expect(within(screen.getByRole('tabpanel')).getByText(/ANTHROPIC_API_KEY="niu_test_secret_123"/)).toBeTruthy();
-
-    await user.click(screen.getByRole('tab', { name: 'OpenAI Python' }));
-    expect(within(screen.getByRole('tabpanel')).getByText(/from openai import OpenAI/)).toBeTruthy();
-    expect(within(screen.getByRole('tabpanel')).getByText(/base_url="https:\/\/niu\.io\/v1"/)).toBeTruthy();
-    expect(within(screen.getByRole('tabpanel')).getByText(/model="google\/gemini-2\.5-pro"/)).toBeTruthy();
-
-    await user.click(screen.getByRole('tab', { name: 'OpenAI JS' }));
-    expect(within(screen.getByRole('tabpanel')).getByText(/import OpenAI from 'openai'/)).toBeTruthy();
-
-    await user.click(screen.getByRole('tab', { name: 'Anthropic' }));
-    expect(within(screen.getByRole('tabpanel')).getByText(/import Anthropic from '@anthropic-ai\/sdk'/)).toBeTruthy();
-
-    await user.click(screen.getByRole('tab', { name: 'cURL' }));
-    expect(within(screen.getByRole('tabpanel')).getByText(/https:\/\/niu\.io\/v1\/chat\/completions/)).toBeTruthy();
-
+    const example = quickStartForKey([{ ...model, id: 'other' }, model], key);
+    render(<ConnectQuickStart baseUrl={baseUrl} example={example} />);
+    expect(tabs()).toEqual(['cURL', 'Gemini']);
+    expect(panel()).toContain('https://niu.io/v1beta/models/lab/sample:generateContent');
+    expect(panel()).toMatch(/x-goog-api-key: \$\{NIU_API_KEY:\?Set NIU_API_KEY\}/);
+    expect(panel()).toContain('"contents":[{"role":"user","parts":[{"text":"Hello"}]}]');
     await user.click(screen.getByRole('tab', { name: 'Gemini' }));
-    const geminiPanel = screen.getByRole('tabpanel');
-    expect(within(geminiPanel).getByText(/GoogleGenAI/)).toBeTruthy();
-    expect(within(geminiPanel).getByText(/baseUrl: 'https:\/\/niu\.io'/)).toBeTruthy();
-    expect(within(geminiPanel).getByText(/model: 'google\/gemini-2\.5-pro'/)).toBeTruthy();
-
+    expect(panel()).toContain("apiVersion: 'v1beta'");
+    expect(panel()).toContain('baseUrl: "https://niu.io"');
+    expect(panel()).toContain('model: "lab/sample"');
     await user.click(screen.getByRole('button', { name: 'Copy' }));
     const copied = await navigator.clipboard.readText();
-    expect(copied).toContain("model: 'google/gemini-2.5-pro'");
-    expect(copied).toContain("apiKey: 'niu_test_secret_123'");
+    expect(copied).toContain('process.env.NIU_API_KEY');
+    expect(copied).not.toContain(key.token);
   });
 
-  it('uses an env placeholder when no raw secret is supplied', async () => {
+  it('uses the environment in every SDK and maps Responses to Codex', async () => {
     const user = userEvent.setup();
-    render(<ConnectQuickStart baseUrl="https://niu.io/v1" />);
-    await user.click(screen.getByRole('tab', { name: 'Codex' }));
-    expect(within(screen.getByRole('tabpanel')).getByText(/OPENAI_API_KEY="\$NIU_API_KEY"/)).toBeTruthy();
+    render(<ConnectQuickStart baseUrl={baseUrl} example={quickStartForModel(model)} />);
+    expect(panel()).toContain('/v1/chat/completions');
+    const expected = [
+      ['OpenAI Python', 'os.environ["NIU_API_KEY"]'],
+      ['OpenAI JS', 'client.chat.completions.create'],
+      ['Anthropic', 'client.messages.create'],
+      ['Claude Code', 'ANTHROPIC_API_KEY'],
+      ['Codex', 'wire_api="responses"'],
+    ];
+    for (const [name, snippet] of expected) {
+      await user.click(screen.getByRole('tab', { name }));
+      expect(panel()).toContain(snippet);
+      if (name === 'Codex') {
+        expect(panel()).toContain('web_search="disabled"');
+        expect(panel()).toContain('env_key="NIU_API_KEY"');
+      }
+      expect(panel()).toContain('NIU_API_KEY');
+      expect(panel()).toContain(model.id);
+    }
   });
 
-  it('emits valid POST /v1/video/jobs JSON with content array instead of invalid prompt field', async () => {
+  it('keeps the suggested output within the effective route limit', async () => {
     const user = userEvent.setup();
-    render(
-      <ConnectQuickStart
-        kind="video"
-        baseUrl="https://niu.io/v1"
-        model="fastrouter/seedance"
-      />,
-    );
-    const curl = screen.getByRole('tabpanel').textContent ?? '';
-    expect(curl).toContain('https://niu.io/v1/video/jobs');
-    expect(curl).toContain('"content":[{"type":"text","text":"A calm mountain lake at sunrise"}]');
-    expect(curl).not.toContain('"prompt"');
-
-    await user.click(screen.getByRole('tab', { name: 'Python' }));
-    const py = screen.getByRole('tabpanel').textContent ?? '';
-    expect(py).toContain('"content": [{"type": "text", "text": "A calm mountain lake at sunrise"}]');
-    expect(py).not.toContain('"prompt"');
-  });
-
-  it('filters tabs and emits native Gemini /v1beta/models/:generateContent cURL and GoogleGenAI SDK when restricted to Gemini', async () => {
-    const user = userEvent.setup();
-    render(
-      <ConnectQuickStart
-        baseUrl="https://staging.niu.io/v1"
-        model="google/gemini-4-neon"
-        defaultTab="curl"
-        preferExactModel
-        targets={['curl', 'gemini']}
-        curlProtocol="gemini"
-      />,
-    );
-
-    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['cURL', 'Gemini']);
-    expect(screen.queryByRole('tab', { name: 'OpenAI JS' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: 'Anthropic' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: 'Claude Code' })).toBeNull();
-
-    const curl = screen.getByRole('tabpanel').textContent ?? '';
-    expect(curl).toContain('https://staging.niu.io/v1beta/models/google/gemini-4-neon:generateContent');
-    expect(curl).toContain('-H "x-goog-api-key: $NIU_API_KEY"');
-    expect(curl).toContain('"contents":[{"role":"user","parts":[{"text":"Hello"}]}]');
-    expect(curl).not.toContain('/chat/completions');
-
+    const route = { ...model, max_output_tokens: 32, catalog: { max_completion_tokens: 8192 } };
+    render(<ConnectQuickStart baseUrl={baseUrl} example={quickStartForModel(route)} />);
+    expect(panel()).toContain('"max_tokens":32');
+    await user.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    expect(panel()).toContain('CLAUDE_CODE_MAX_OUTPUT_TOKENS=32');
     await user.click(screen.getByRole('tab', { name: 'Gemini' }));
-    const sdk = screen.getByRole('tabpanel').textContent ?? '';
-    expect(sdk).toContain("import { GoogleGenAI } from '@google/genai'");
-    expect(sdk).toContain("baseUrl: 'https://staging.niu.io'");
-    expect(sdk).toContain("model: 'google/gemini-4-neon'");
+    expect(panel()).toContain('maxOutputTokens: 32');
   });
 
-  it('keeps all 8 standard tabs for generic workspace key setup when no targets filter is supplied', () => {
-    render(<ConnectQuickStart baseUrl="https://niu.io/v1" />);
-    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
-      'cURL',
-      'OpenAI JS',
-      'OpenAI Python',
-      'Anthropic',
-      'Gemini',
-      'Claude Code',
-      'Codex',
-      'Cursor',
-    ]);
+  it('offers discovery alone when permission or model readiness is missing', () => {
+    expect(quickStartForKey([model], { ...key, invocation_allowed: false })).toBeNull();
+    expect(quickStartForKey([model], { ...key, revoked: true })).toBeNull();
+    expect(quickStartForKey([model], { ...key, expired: true })).toBeNull();
+    expect(quickStartForKey([model], { ...key, invocation_protocols: [] })).toBeNull();
+    expect(quickStartForKey([model], { ...key, allowed_models: ['other'] })).toBeNull();
+    expect(quickStartForModel({ ...model, callable: false })).toBeNull();
+    expect(quickStartForModel({ ...model, capabilities: { output_modalities: ['text'] } })).toBeNull();
+    render(<ConnectQuickStart baseUrl={baseUrl} example={null} />);
+    expect(tabs()).toEqual(['cURL']);
+    expect(panel()).toContain('/v1/models');
+    expect(panel()).not.toContain(' -d ');
+  });
+
+  it('keeps existing video requests on the content-array wire format', async () => {
+    const user = userEvent.setup();
+    const video = { ...model, capabilities: { video: true } };
+    render(<ConnectQuickStart baseUrl={baseUrl} example={quickStartForModel(video)} />);
+    for (const name of ['cURL', 'JavaScript', 'Python']) {
+      await user.click(screen.getByRole('tab', { name }));
+      expect(panel()).toContain('/v1/video/jobs');
+      expect(panel()).toContain('"content":[{"type":"text"');
+      expect(panel()).not.toContain('"prompt"');
+    }
   });
 });

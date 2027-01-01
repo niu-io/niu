@@ -53,10 +53,13 @@ const MAX_CATALOG_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 const JOB_LEASE_SECONDS: i64 = 120;
 
-/// Verified upstream token caps for a bounded onboarding probe.
-/// Paid probes are ONLY dispatched when the upstream protocol & model enforce
-/// a verifiable hard cap on BOTH visible output and thinking/reasoning tokens
-/// (never guessing a fixed constant like 256 reasoning tokens).
+/// Chat templates and routing instructions count as input even for a one-line
+/// probe. Unlike the generation limit, this is a reservation allowance. Check
+/// reported usage before accepting evidence, including on compatible proxies.
+pub(super) const TEMPLATED_PROBE_INPUT_TOKENS: i64 = 128;
+
+/// Reserve an input allowance and enforce a combined upstream generation
+/// limit for visible and reasoning tokens. Never guess a thinking budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProbeHardCap {
     pub(crate) max_prompt_tokens: i64,
@@ -231,8 +234,8 @@ fn resolve_actor(auth: &crate::state::AdminAuthorization) -> niu_storage::Operat
 ///               "retail_publication_consent": { "type": "boolean" },
 ///               "auto_publish_retail_margin_bps": { "type": ["integer", "null"], "minimum": 0, "maximum": 9999 },
 ///               "idempotency_key": { "type": ["string", "null"], "format": "uuid" },
-///               "personal_organization_id": { "type": ["string", "null"], "format": "uuid" },
-///               "access_scope": { "type": ["string", "null"] }
+///               "personal_organization_id": { "type": ["string", "null"], "format": "uuid", "deprecated": true, "description": "Omit for shared Providers. A non-null owner is rejected before discovery or storage." },
+///               "access_scope": { "type": ["string", "null"], "enum": ["commercial", null], "description": "Omit or set commercial for a shared Provider connection. Legacy direct account scopes are rejected." }
 ///             }
 ///           }
 ///         }
@@ -287,7 +290,7 @@ fn resolve_actor(auth: &crate::state::AdminAuthorization) -> niu_storage::Operat
 ///           }
 ///         }
 ///       },
-///       "400": { "description": "Invalid preset, API key, consent, or endpoint settings" },
+///       "400": { "description": "Invalid ownership, preset, API key, consent or endpoint settings" },
 ///       "401": { "description": "Authentication required" },
 ///       "403": { "description": "Platform administration required" },
 ///       "409": { "description": "Conflicting provider or credential state" }
@@ -303,6 +306,23 @@ pub async fn onboard(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let authorization = state.authorize_platform_headers(&headers).await?;
     let actor = resolve_actor(&authorization);
+    super::api::validate_credential_funding(
+        state.operating_mode,
+        input.personal_organization_id,
+        input.access_scope,
+    )?;
+    if input.personal_organization_id.is_none()
+        && matches!(
+            input.access_scope,
+            Some(
+                niu_storage::VendorAccessScope::Personal | niu_storage::VendorAccessScope::Internal
+            )
+        )
+    {
+        return Err(ApiError::invalid_request(
+            "A legacy direct credential needs its funding account",
+        ));
+    }
 
     let normalized_secret = CredentialCipher::normalize_credential_secret(&input.api_key)
         .map_err(|_| ApiError::invalid_request("Provide a valid non-empty Provider API key"))?;
@@ -407,28 +427,13 @@ pub async fn onboard(
         make_model(&adapter, &api_base, "validation", json!({}), None)?,
     )?;
 
-    let internal_mode = state.operating_mode == crate::state::OperatingMode::Internal;
-    let access_scope = match input.access_scope {
-        Some(niu_storage::VendorAccessScope::Commercial) => {
-            niu_storage::VendorAccessScope::Commercial
-        }
-        Some(scope) if internal_mode => scope,
-        Some(_) => {
-            return Err(ApiError::invalid_request(
-                "Owner-funded API keys are available only in Internal use",
-            ));
-        }
-        None if input.personal_organization_id.is_some() && internal_mode => {
-            niu_storage::VendorAccessScope::Personal
-        }
-        None => niu_storage::VendorAccessScope::Commercial,
-    };
-    let personal_owner = match access_scope {
-        niu_storage::VendorAccessScope::Commercial => None,
-        niu_storage::VendorAccessScope::Personal | niu_storage::VendorAccessScope::Internal => {
-            input.personal_organization_id
-        }
-    };
+    // Validation above guarantees that an explicit owner is never dropped.
+    let personal_owner = input.personal_organization_id;
+    let access_scope = input.access_scope.unwrap_or(if personal_owner.is_some() {
+        niu_storage::VendorAccessScope::Personal
+    } else {
+        niu_storage::VendorAccessScope::Commercial
+    });
     let security_domain_key = match personal_owner {
         Some(org) => format!("org:{org}"),
         None => "commercial".to_owned(),
@@ -2188,7 +2193,7 @@ fn decimal_amount_to_nanos_per_1m(amount: &str, per_units: u64) -> Option<i64> {
     i64::try_from(numerator / denominator).ok()
 }
 
-fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
+pub(crate) fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
     let date_part = iso.trim().get(..10)?;
     let mut parts = date_part.split('-');
     let year: i64 = parts.next()?.parse().ok()?;
@@ -2245,7 +2250,7 @@ struct ExtractedProbeUsage {
 /// upper bound on BOTH visible output and thinking/reasoning tokens, with a
 /// verifiable token unit and budget-matching currency.
 /// Returns `None` for models with mandatory/uncapped reasoning tokens, non-token
-/// pricing, non-chat models, or currency mismatch — preventing any surprise overrun!
+/// pricing, non-chat models, or currency mismatch.
 pub(crate) fn verifiable_probe_hard_cap(
     adapter: &str,
     api_base: &str,
@@ -2405,7 +2410,7 @@ pub(crate) fn verifiable_probe_hard_cap(
                     96
                 };
                 return Some(ProbeHardCap {
-                    max_prompt_tokens: 64,
+                    max_prompt_tokens: TEMPLATED_PROBE_INPUT_TOKENS,
                     max_output_tokens,
                     max_thinking_tokens: 0,
                     gemini_disable_thinking: false,
@@ -2413,7 +2418,7 @@ pub(crate) fn verifiable_probe_hard_cap(
                 });
             }
             // OpenAI-compatible endpoints: skip reasoning models whose reasoning tokens
-            // are not strictly bounded by `max_tokens: 8` across third-party gateways.
+            // are not strictly bounded by `max_tokens` across third-party gateways.
             let is_reasoning_model = lower.starts_with("o1")
                 || lower.starts_with("o3")
                 || lower.starts_with("o4")
@@ -2426,8 +2431,12 @@ pub(crate) fn verifiable_probe_hard_cap(
                 return None;
             }
             Some(ProbeHardCap {
-                max_prompt_tokens: 64,
-                max_output_tokens: 8,
+                max_prompt_tokens: TEMPLATED_PROBE_INPUT_TOKENS,
+                max_output_tokens: if openrouter_qwen(adapter, api_base, &lower) {
+                    32
+                } else {
+                    8
+                },
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
                 text_only_modality: false,
@@ -2795,8 +2804,15 @@ impl VerifiedProbeRates {
             .unwrap_or_default()
     }
 
-    /// Exact conservative pre-dispatch upper bound in currency nanounits using
-    /// ONLY a verified upstream `ProbeHardCap` (never a magic constant).
+    pub(super) fn probe_snapshot(&self, cap: &ProbeHardCap) -> Value {
+        let mut snapshot = self.rate_snapshot.clone();
+        snapshot["bound_input_tokens"] = json!(cap.max_prompt_tokens);
+        snapshot["bound_output_tokens"] = json!(cap.max_output_tokens);
+        snapshot["bound_thinking_tokens"] = json!(cap.max_thinking_tokens);
+        snapshot
+    }
+
+    /// Cost of the reserved token envelope at the highest applicable rates.
     pub(crate) fn conservative_probe_bound_nanos(&self, cap: &ProbeHardCap) -> Option<i64> {
         let mut max_prompt = self
             .prompt_rate_per_1m_nanos
@@ -3076,8 +3092,40 @@ fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUs
     }
 }
 
+pub(super) fn visible_text(part: &Value) -> bool {
+    part.get("thought").and_then(Value::as_bool) != Some(true)
+        && !matches!(
+            part["type"].as_str(),
+            Some("thinking" | "reasoning" | "thinking_delta")
+        )
+        && part
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
+fn non_empty_reasoning_value(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Array(items)) => items.iter().any(|item| match item {
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Object(map) => ["text", "summary", "reasoning", "thinking"]
+                .iter()
+                .any(|k| {
+                    map.get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                }),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 /// Verify that a 2xx probe response actually returned non-empty protocol-specific
-/// generation output. Empty candidates/choices/parts never verify.
+/// generation output (visible text, tool calls, or reasoning tokens emitted by
+/// reasoning models under tight probe token caps). Empty candidates/choices/parts
+/// never verify.
 fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
     match adapter {
         "gemini" => parsed
@@ -3089,10 +3137,13 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
                         .and_then(Value::as_array)
                         .is_some_and(|parts| {
                             parts.iter().any(|part| {
-                                part.get("text")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|t| !t.trim().is_empty())
-                                    || part.get("functionCall").is_some()
+                                visible_text(part)
+                                    || (part.get("thought").and_then(Value::as_bool) == Some(true)
+                                        && part
+                                            .get("text")
+                                            .and_then(Value::as_str)
+                                            .is_some_and(|text| !text.trim().is_empty()))
+                                    || part.get("functionCall").is_some_and(Value::is_object)
                             })
                         })
                 })
@@ -3102,9 +3153,11 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|blocks| {
                 blocks.iter().any(|b| {
-                    b.get("text")
-                        .and_then(Value::as_str)
-                        .is_some_and(|t| !t.trim().is_empty())
+                    visible_text(b)
+                        || (b.get("type").and_then(Value::as_str) == Some("thinking")
+                            && b.get("thinking")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty()))
                         || b.get("type").and_then(Value::as_str) == Some("tool_use")
                 })
             }),
@@ -3121,12 +3174,17 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
                     let has_parts = msg
                         .and_then(|m| m.get("content"))
                         .and_then(Value::as_array)
-                        .is_some_and(|arr| !arr.is_empty());
+                        .is_some_and(|arr| arr.iter().any(visible_text));
                     let has_tools = msg
                         .and_then(|m| m.get("tool_calls"))
                         .and_then(Value::as_array)
                         .is_some_and(|arr| !arr.is_empty());
-                    has_text || has_parts || has_tools
+                    let has_reasoning = msg.is_some_and(|m| {
+                        non_empty_reasoning_value(m.get("reasoning"))
+                            || non_empty_reasoning_value(m.get("reasoning_content"))
+                            || non_empty_reasoning_value(m.get("reasoning_details"))
+                    });
+                    has_text || has_parts || has_tools || has_reasoning
                 })
             }),
     }
@@ -3158,7 +3216,10 @@ fn snapshot_suffix(s: &str) -> bool {
 }
 
 /// A pinned ID must match exactly. Do not accept a different model variant.
-fn response_model_matches_probed(upstream_model: &str, response_model: Option<&str>) -> bool {
+pub(super) fn response_model_matches_probed(
+    upstream_model: &str,
+    response_model: Option<&str>,
+) -> bool {
     let Some(reported_raw) = response_model.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
@@ -3332,8 +3393,105 @@ fn build_systemone_probe_payload(upstream_model: &str) -> Value {
     })
 }
 
+fn qwen3(model: &str) -> bool {
+    model
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("qwen3"))
+}
+
+pub(super) fn probe_instruction(model: &str) -> &'static str {
+    if qwen3(model) {
+        "Reply with OK. /no_think"
+    } else {
+        "Reply with OK."
+    }
+}
+
+pub(super) fn openrouter_qwen(adapter: &str, api_base: &str, model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    qwen3(&lower)
+        && !lower.contains("thinking")
+        && !lower.contains("instruct")
+        && !lower.contains("coder")
+        && (adapter == "openrouter" || public_rates::host(api_base) == "openrouter.ai")
+}
+
+fn chat_probe_body(adapter: &str, api_base: &str, model: &str, cap: &ProbeHardCap) -> Value {
+    let disable_reasoning = !cap.text_only_modality && openrouter_qwen(adapter, api_base, model);
+    let prompt = probe_instruction(model);
+    let mut body = json!({
+        "model": model,
+        "max_tokens": cap.max_output_tokens,
+        "messages": [{"role": "user", "content": prompt}]
+    });
+    if cap.text_only_modality {
+        body["modalities"] = json!(["text"]);
+    } else if disable_reasoning {
+        // Some endpoints honor only the template suffix, others only the API field.
+        // Neither is the spending limit. Keep the explicit output cap as well.
+        body["reasoning"] = json!({"enabled": false});
+    }
+    body
+}
+
+impl ProbeHardCap {
+    pub(super) fn covers(
+        &self,
+        prompt: Option<i64>,
+        completion: Option<i64>,
+        actual: Option<i64>,
+        reserved: i64,
+    ) -> bool {
+        prompt.is_some_and(|n| (0..=self.max_prompt_tokens).contains(&n))
+            && completion.is_some_and(|n| {
+                (0..=self
+                    .max_output_tokens
+                    .saturating_add(self.max_thinking_tokens))
+                    .contains(&n)
+            })
+            && actual.is_some_and(|n| (0..=reserved).contains(&n))
+    }
+
+    fn check_evidence(&self, mut result: ProbeOutcome, rates: &VerifiedProbeRates) -> ProbeOutcome {
+        // An upstream overrun is a real expense, but cannot authorize a route.
+        if result.ledger_state == "confirmed_verified"
+            && !rates
+                .conservative_probe_bound_nanos(self)
+                .is_some_and(|bound| {
+                    self.covers(
+                        result.prompt_tokens,
+                        result.completion_tokens,
+                        result.actual_cost_nanos,
+                        bound,
+                    )
+                })
+        {
+            result.ledger_state = "confirmed_unverified";
+            result.readiness_status = "capability_unconfirmed";
+        }
+        result
+    }
+}
+
+/// Probe responses are internal evidence. Never buffer an unbounded body to
+/// check its size after the fact. A partial response cannot settle the reserve.
+pub(super) async fn read_probe_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
+    const MAX_BYTES: usize = 256 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_single_bounded_probe(
     state: &AppState,
+    expense_id: Uuid,
     adapter: &str,
     api_base: &str,
     api_key: &str,
@@ -3432,20 +3590,17 @@ pub(crate) async fn run_single_bounded_probe(
                 }
                 client.post(&endpoint).bearer_auth(api_key).json(&body)
             }
-            _ => {
-                let mut body = json!({
-                    "model": upstream_model,
-                    "max_tokens": cap.max_output_tokens,
-                    "messages": [{"role": "user", "content": if upstream_model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase().starts_with("qwen3") {"Reply with OK. /no_think"} else {"Reply with OK."}}]
-                });
-                if cap.text_only_modality {
-                    body["modalities"] = json!(["text"]);
-                }
-                client.post(&endpoint).bearer_auth(api_key).json(&body)
-            }
+            _ => client
+                .post(&endpoint)
+                .bearer_auth(api_key)
+                .json(&chat_probe_body(adapter, api_base, upstream_model, cap)),
         }
     };
-    let resp = match req.send().await {
+    let resp = match req
+        .header("X-Client-Request-Id", expense_id.to_string())
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(err) => {
             // Connection-refused never executed; post-send timeout stays dispatched_uncertain
@@ -3521,8 +3676,8 @@ pub(crate) async fn run_single_bounded_probe(
             reasoning_tokens: None,
         };
     }
-    let body_bytes = resp.bytes().await.ok();
-    if systemone {
+    let body_bytes = read_probe_body(resp).await;
+    let outcome = if systemone {
         let parsed = body_bytes
             .as_deref()
             .and_then(|b| serde_json::from_slice::<Value>(b).ok());
@@ -3542,7 +3697,7 @@ pub(crate) async fn run_single_bounded_probe(
                 reasoning_tokens: None,
             };
         };
-        return match crate::providers::adapters::typesafe::verify_systemone_response(
+        match crate::providers::adapters::typesafe::verify_systemone_response(
             status_code,
             &parsed,
             &[("is_ok", "noul")],
@@ -3660,15 +3815,17 @@ pub(crate) async fn run_single_bounded_probe(
                     reasoning_tokens: None,
                 }
             }
-        };
-    }
-    evaluate_probe_2xx_response(
-        adapter,
-        upstream_model,
-        status_code,
-        body_bytes.as_deref(),
-        rates,
-    )
+        }
+    } else {
+        evaluate_probe_2xx_response(
+            adapter,
+            upstream_model,
+            status_code,
+            body_bytes.as_deref(),
+            rates,
+        )
+    };
+    cap.check_evidence(outcome, rates)
 }
 
 fn agreement_target(
@@ -4460,6 +4617,23 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             continue;
         }
         discovered_aliases.insert(alias.clone());
+        let mut checked_revision = priced_mapping
+            .as_ref()
+            .filter(|m| m.alias == alias)
+            .map(|m| m.revision)
+            .or_else(|| model_revisions.get(&alias).copied())
+            .map(|rev| {
+                if resumed_paused_vendor && active_aliases.contains(&alias) {
+                    rev + 1
+                } else {
+                    rev
+                }
+            });
+        let changed_target = (
+            "catalog_changed",
+            "unknown",
+            "A model or connection changed. Review the current configuration before verifying again.",
+        );
 
         let matched_official = official_pricing_doc
             .as_ref()
@@ -4714,26 +4888,35 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     {
                         return;
                     }
-                    match state
-                        .store
-                        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-                            job_id: job.id,
-                            lease_owner: &lease_owner,
-                            claim_generation: claim_gen,
-                            vendor_id: vendor.id,
-                            provider_id: job.provider_id,
-                            vendor_revision: target_revision,
-                            model_alias: &alias,
-                            upstream_model: &entry.upstream_id,
-                            currency: &rates.currency,
-                            reserved_bound_nanos: bound_nanos,
-                            rate_snapshot: &rates.rate_snapshot,
-                        })
-                        .await
-                    {
-                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow) => {
+                    let snapshot = rates.probe_snapshot(cap);
+                    let reservation = niu_storage::ReserveJobProbeInput {
+                        job_id: job.id,
+                        lease_owner: &lease_owner,
+                        claim_generation: claim_gen,
+                        vendor_id: vendor.id,
+                        provider_id: job.provider_id,
+                        vendor_revision: target_revision,
+                        model_alias: &alias,
+                        upstream_model: &entry.upstream_id,
+                        currency: &rates.currency,
+                        reserved_bound_nanos: bound_nanos,
+                        rate_snapshot: &snapshot,
+                    };
+                    let decision = if is_rotation {
+                        state.store.reserve_job_probe_dispatch(reservation).await
+                    } else if let Some(revision) = checked_revision {
+                        state
+                            .store
+                            .reserve_model_probe_dispatch(reservation, &alias, revision)
+                            .await
+                    } else {
+                        Ok(niu_storage::ProbeDispatchDecision::TargetChanged)
+                    };
+                    match decision {
+                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow { expense_id }) => {
                             let outcome = run_single_bounded_probe(
                                 state,
+                                expense_id,
                                 &vendor.adapter,
                                 &vendor.api_base,
                                 &api_key,
@@ -4874,7 +5057,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             ));
                             ("skipped_no_budget", None, None, None, 0)
                         }
-                        Err(niu_storage::StoreError::Conflict) => return, // Lease fenced/expired — abort worker!
+                        Ok(niu_storage::ProbeDispatchDecision::TargetChanged) => {
+                            skipped_limit = Some(changed_target);
+                            continue;
+                        }
+                        Err(niu_storage::StoreError::Conflict) => return, // Lease expired.
                         Err(err) => {
                             tracing::error!(
                                 job_id = %job.id,
@@ -4974,13 +5161,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                         vendor_id: vendor.id,
                         model_alias: &alias,
                         canonical_calling_alias: canonical_alias_opt,
-                        expected_model_revision: model_revisions.get(&alias).map(|rev| {
-                            if resumed_paused_vendor && active_aliases.contains(&alias) {
-                                rev + 1
-                            } else {
-                                *rev
-                            }
-                        }),
+                        expected_model_revision: checked_revision,
                         pricing_status,
                         resolved_agreement_id: rates.rate_snapshot["agreement_id"]
                             .as_str()
@@ -5003,9 +5184,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 .await
             {
                 Ok(niu_storage::OnboardingActivationOutcome::Activated {
+                    model_revision,
                     offer_id,
                     retail_status,
                 }) => {
+                    checked_revision = Some(model_revision);
                     activated_any_route = true;
                     callable_ready = true;
                     if is_paused_resume {
@@ -5080,12 +5263,16 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         if callable_ready {
             ready_count += 1;
         }
-        if !is_rotation && probe_status == "verified" {
+        if !is_rotation
+            && probe_status == "verified"
+            && let Some(revision) = checked_revision
+        {
             let _ = state
                 .store
                 .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                     vendor_id: vendor.id,
                     expected_vendor_revision: target_revision,
+                    expected_model_revision: revision,
                     model_alias: &alias,
                     expected_upstream_model: &entry.upstream_id,
                     http_status: probe_http_status,
@@ -5107,6 +5294,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 &lease_owner,
                 claim_gen,
                 niu_storage::UpsertModelReadinessInput {
+                    expected_model_revision: if is_rotation { None } else { checked_revision },
                     vendor_id: vendor.id,
                     model_alias: &alias,
                     upstream_model: &entry.upstream_id,
@@ -5132,7 +5320,13 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             )
             .await
         {
-            Ok(()) => {}
+            Ok(true) => {}
+            Ok(false) => {
+                verified_count -= 1;
+                ready_count -= i32::from(callable_ready);
+                verified_aliases.remove(&alias);
+                skipped_limit = Some(changed_target);
+            }
             Err(niu_storage::StoreError::Conflict) => {
                 return; // Lease fenced/expired — abort immediately!
             }
@@ -5920,6 +6114,7 @@ async fn execute_single_model_health_recovery(
         row.vendor_id, row.vendor_revision, row.model_alias
     );
     let input = niu_storage::BeginHealthProbeJobInput {
+        expected_model: None,
         vendor_id: row.vendor_id,
         provider_id: pricing.provider_id,
         job_kind: "auto_recovery",
@@ -5960,23 +6155,27 @@ async fn execute_single_model_health_recovery(
 
     let decision = match state
         .store
-        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-            job_id: job.id,
-            lease_owner: &job_lease,
-            claim_generation: job.claim_generation,
-            vendor_id: row.vendor_id,
-            provider_id: job.provider_id,
-            vendor_revision: row.vendor_revision,
-            model_alias: &row.model_alias,
-            upstream_model: &row.upstream_model,
-            currency: &rates.currency,
-            reserved_bound_nanos: bound_nanos,
-            rate_snapshot: &rates.rate_snapshot,
-        })
+        .reserve_model_probe_dispatch(
+            niu_storage::ReserveJobProbeInput {
+                job_id: job.id,
+                lease_owner: &job_lease,
+                claim_generation: job.claim_generation,
+                vendor_id: row.vendor_id,
+                provider_id: job.provider_id,
+                vendor_revision: row.vendor_revision,
+                model_alias: &row.model_alias,
+                upstream_model: &row.upstream_model,
+                currency: &rates.currency,
+                reserved_bound_nanos: bound_nanos,
+                rate_snapshot: &rates.probe_snapshot(&cap),
+            },
+            &row.model_alias,
+            row.model_revision,
+        )
         .await
     {
-        Ok(d) => d,
-        Err(_) => {
+        Ok(d) if d != niu_storage::ProbeDispatchDecision::TargetChanged => d,
+        _ => {
             let _ = state
                 .store
                 .finish_protocol_qualification_job(
@@ -6006,7 +6205,7 @@ async fn execute_single_model_health_recovery(
         }
     };
 
-    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         let _ = state
             .store
             .finish_protocol_qualification_job(
@@ -6031,10 +6230,11 @@ async fn execute_single_model_health_recovery(
             )
             .await;
         return false;
-    }
+    };
 
     let outcome = run_single_bounded_probe(
         state,
+        expense_id,
         &row.adapter,
         &row.api_base,
         &api_key,
@@ -6044,7 +6244,7 @@ async fn execute_single_model_health_recovery(
     )
     .await;
 
-    let _ = state
+    if let Err(error) = state
         .store
         .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
             job_id: job.id,
@@ -6061,7 +6261,11 @@ async fn execute_single_model_health_recovery(
             completion_tokens: outcome.completion_tokens,
             reasoning_tokens: outcome.reasoning_tokens,
         })
-        .await;
+        .await
+    {
+        tracing::warn!(%error, job_id = %job.id, "Could not settle recovery probe");
+        return false;
+    }
 
     let _ = state
         .store
@@ -6100,6 +6304,7 @@ async fn execute_single_model_health_recovery(
             .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                 vendor_id: row.vendor_id,
                 expected_vendor_revision: row.vendor_revision,
+                expected_model_revision: row.model_revision,
                 model_alias: &row.model_alias,
                 expected_upstream_model: &row.upstream_model,
                 http_status: outcome.http_status,
@@ -6336,6 +6541,7 @@ async fn execute_single_vendor_cooldown_recovery(
     let job = match state
         .store
         .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            expected_model: None,
             vendor_id: row.vendor_id,
             provider_id: pricing.provider_id,
             job_kind: "auto_recovery",
@@ -6368,23 +6574,27 @@ async fn execute_single_vendor_cooldown_recovery(
 
     let decision = match state
         .store
-        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-            job_id: job.id,
-            lease_owner: &job_lease,
-            claim_generation: job.claim_generation,
-            vendor_id: row.vendor_id,
-            provider_id: job.provider_id,
-            vendor_revision: row.vendor_revision,
-            model_alias: &model.alias,
-            upstream_model: &model.upstream_model,
-            currency: &rates.currency,
-            reserved_bound_nanos: 0,
-            rate_snapshot: &rates.rate_snapshot,
-        })
+        .reserve_model_probe_dispatch(
+            niu_storage::ReserveJobProbeInput {
+                job_id: job.id,
+                lease_owner: &job_lease,
+                claim_generation: job.claim_generation,
+                vendor_id: row.vendor_id,
+                provider_id: job.provider_id,
+                vendor_revision: row.vendor_revision,
+                model_alias: &model.alias,
+                upstream_model: &model.upstream_model,
+                currency: &rates.currency,
+                reserved_bound_nanos: 0,
+                rate_snapshot: &rates.probe_snapshot(&cap),
+            },
+            &model.alias,
+            model.revision,
+        )
         .await
     {
-        Ok(d) => d,
-        Err(_) => {
+        Ok(d) if d != niu_storage::ProbeDispatchDecision::TargetChanged => d,
+        _ => {
             let _ = state
                 .store
                 .finish_protocol_qualification_job(
@@ -6412,7 +6622,7 @@ async fn execute_single_vendor_cooldown_recovery(
         }
     };
 
-    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+    let niu_storage::ProbeDispatchDecision::DispatchNow { expense_id } = decision else {
         let _ = state
             .store
             .finish_protocol_qualification_job(
@@ -6436,10 +6646,11 @@ async fn execute_single_vendor_cooldown_recovery(
             )
             .await;
         return false;
-    }
+    };
 
     let outcome = run_single_bounded_probe(
         state,
+        expense_id,
         &row.adapter,
         &row.api_base,
         &api_key,
@@ -6449,7 +6660,7 @@ async fn execute_single_vendor_cooldown_recovery(
     )
     .await;
 
-    let _ = state
+    if let Err(error) = state
         .store
         .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
             job_id: job.id,
@@ -6466,7 +6677,11 @@ async fn execute_single_vendor_cooldown_recovery(
             completion_tokens: outcome.completion_tokens,
             reasoning_tokens: outcome.reasoning_tokens,
         })
-        .await;
+        .await
+    {
+        tracing::warn!(%error, job_id = %job.id, "Could not settle recovery probe");
+        return false;
+    }
 
     let _ = state
         .store
@@ -6505,6 +6720,7 @@ async fn execute_single_vendor_cooldown_recovery(
             .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
                 vendor_id: row.vendor_id,
                 expected_vendor_revision: row.vendor_revision,
+                expected_model_revision: model.revision,
                 model_alias: &model.alias,
                 expected_upstream_model: &model.upstream_model,
                 http_status: outcome.http_status,
@@ -6634,6 +6850,21 @@ pub(crate) fn spawn_due_rechecks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_credentials_never_discard_owner_intent() {
+        use super::super::api::validate_credential_funding;
+        use crate::state::OperatingMode::Resale;
+        use niu_storage::VendorAccessScope::{Commercial, Internal, Personal};
+
+        for scope in [None, Some(Commercial), Some(Personal), Some(Internal)] {
+            assert!(validate_credential_funding(Resale, Some(Uuid::new_v4()), scope).is_err());
+            assert_eq!(
+                validate_credential_funding(Resale, None, scope).is_ok(),
+                matches!(scope, None | Some(Commercial))
+            );
+        }
+    }
 
     #[test]
     fn agreement_verification_requires_one_unambiguous_served_model() {
@@ -6957,6 +7188,62 @@ mod tests {
     }
 
     #[test]
+    fn templated_probe_limits_cover_reasoning_and_preserve_actual_overruns() {
+        let model = "qwen/qwen3.8-flash";
+        let base = "https://openrouter.ai/api/v1";
+        let rates = VerifiedProbeRates::from_official_price_entry(&json!({
+            "model": model,
+            "rates": [
+                {"condition": "paid_standard", "meter": "input_tokens", "amount": "1", "currency": "USD", "per_units": 1000000, "unit": "token"},
+                {"condition": "paid_standard", "meter": "output_tokens", "amount": "2", "currency": "USD", "per_units": 1000000, "unit": "token"}
+            ]
+        })).unwrap();
+        let cap = verifiable_probe_hard_cap("openrouter", base, model, &rates, "USD").unwrap();
+        let reserved = rates.conservative_probe_bound_nanos(&cap).unwrap();
+        assert_eq!(reserved, 192_000);
+        assert_eq!(rates.probe_snapshot(&cap)["bound_input_tokens"], 128);
+        let payload = chat_probe_body("openrouter", base, model, &cap);
+        assert_eq!(payload["max_tokens"], cap.max_output_tokens);
+        assert_eq!(payload["reasoning"]["enabled"], false);
+        assert!(
+            payload["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("/no_think")
+        );
+        assert!(
+            chat_probe_body("openai", "https://api.example.org/v1", model, &cap)
+                .get("reasoning")
+                .is_none()
+        );
+        assert!(
+            verifiable_probe_hard_cap("openrouter", base, "qwen/qwen3-thinking", &rates, "USD")
+                .is_none()
+        );
+        assert!(cap.covers(Some(69), Some(8), Some(85_000), reserved));
+        assert!(!cap.covers(Some(129), Some(1), Some(131_000), reserved));
+        assert!(!cap.covers(Some(1), Some(33), Some(67_000), reserved));
+        assert!(!cap.covers(Some(1), Some(1), None, reserved));
+        assert!(!cap.covers(Some(1), Some(1), Some(reserved + 1), reserved));
+        let body = json!({
+            "model":model,
+            "choices":[{"message":{"role":"assistant","content":"OK"}}],
+            "usage":{"prompt_tokens":256,"completion_tokens":2}
+        });
+        let outcome = evaluate_probe_2xx_response(
+            "openrouter",
+            model,
+            200,
+            Some(body.to_string().as_bytes()),
+            &rates,
+        );
+        let outcome = cap.check_evidence(outcome, &rates);
+        assert_eq!(outcome.ledger_state, "confirmed_unverified");
+        assert_eq!(outcome.readiness_status, "capability_unconfirmed");
+        assert_eq!(outcome.actual_cost_nanos, Some(260_000));
+    }
+
+    #[test]
     fn probe_2xx_strictly_distinguishes_uncertain_capability_unconfirmed_and_verified() {
         let entry = json!({
             "model": "gemini-2.5-flash",
@@ -7119,5 +7406,119 @@ mod tests {
         assert!(compiled.supports_structured_output);
         assert_eq!(compiled.effective_max_output_tokens(), 65_536);
         assert!(validate_model("google/gemini-4-neon", compiled).is_ok());
+    }
+
+    #[test]
+    fn probe_2xx_accepts_non_empty_reasoning_output_across_adapters() {
+        let entry = json!({
+            "model": "qwen/qwen3.8-flash",
+            "rates": [
+                {"condition": "paid_standard", "meter": "input_tokens", "amount": "0.10", "currency": "USD", "per_units": 1000000, "unit": "token"},
+                {"condition": "paid_standard", "meter": "output_tokens", "amount": "0.40", "currency": "USD", "per_units": 1000000, "unit": "token"}
+            ]
+        });
+        let rates = VerifiedProbeRates::from_official_price_entry(&entry).unwrap();
+
+        // OpenRouter/OpenAI reasoning-only response (`content: ""`, non-empty `reasoning`)
+        let or_reasoning = json!({
+            "model": "qwen/qwen3.8-flash",
+            "choices": [{"message": {"role": "assistant", "content": "", "reasoning": "Thinking step..."}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4}
+        })
+        .to_string();
+        let res_or = evaluate_probe_2xx_response(
+            "openrouter",
+            "qwen/qwen3.8-flash",
+            200,
+            Some(or_reasoning.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_or.ledger_state, "confirmed_verified");
+        assert_eq!(res_or.readiness_status, "verified");
+
+        // OpenAI-compatible `reasoning_content` (DeepSeek/GLM style)
+        let ds_reasoning = json!({
+            "model": "deepseek/deepseek-v4-flash",
+            "choices": [{"message": {"role": "assistant", "content": null, "reasoning_content": "Let me reply OK."}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+        .to_string();
+        let res_ds = evaluate_probe_2xx_response(
+            "openrouter",
+            "deepseek/deepseek-v4-flash",
+            200,
+            Some(ds_reasoning.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_ds.ledger_state, "confirmed_verified");
+        assert_eq!(res_ds.readiness_status, "verified");
+
+        // OpenRouter `reasoning_details` array
+        let details_reasoning = json!({
+            "model": "z-ai/glm-5.3",
+            "choices": [{"message": {"role": "assistant", "content": "", "reasoning_details": [{"type": "reasoning.text", "text": "Step 1"}]}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3}
+        })
+        .to_string();
+        let res_details = evaluate_probe_2xx_response(
+            "openrouter",
+            "z-ai/glm-5.3",
+            200,
+            Some(details_reasoning.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_details.ledger_state, "confirmed_verified");
+        assert_eq!(res_details.readiness_status, "verified");
+
+        // Anthropic thinking-only block
+        let ant_thinking = json!({
+            "model": "claude-sonnet-5",
+            "content": [{"type": "thinking", "thinking": "Evaluating probe"}],
+            "usage": {"input_tokens": 10, "output_tokens": 4}
+        })
+        .to_string();
+        let res_ant = evaluate_probe_2xx_response(
+            "anthropic",
+            "claude-sonnet-5",
+            200,
+            Some(ant_thinking.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_ant.ledger_state, "confirmed_verified");
+        assert_eq!(res_ant.readiness_status, "verified");
+
+        // Gemini thought-only part
+        let gem_thought = json!({
+            "modelVersion": "gemini-2.5-flash-001",
+            "candidates": [{"content": {"parts": [{"thought": true, "text": "Quick thought"}]}}],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 2, "thoughtsTokenCount": 2}
+        })
+        .to_string();
+        let res_gem = evaluate_probe_2xx_response(
+            "gemini",
+            "gemini-2.5-flash",
+            200,
+            Some(gem_thought.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_gem.ledger_state, "confirmed_verified");
+        assert_eq!(res_gem.readiness_status, "verified");
+
+        // Truly empty content + empty reasoning still fails as capability_unconfirmed
+        let empty = json!({
+            "model": "qwen/qwen3.8-flash",
+            "choices": [{"message": {"role": "assistant", "content": "  ", "reasoning": ""}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 0}
+        })
+        .to_string();
+        let res_empty = evaluate_probe_2xx_response(
+            "openrouter",
+            "qwen/qwen3.8-flash",
+            200,
+            Some(empty.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_empty.ledger_state, "confirmed_unverified");
+        assert_eq!(res_empty.readiness_status, "capability_unconfirmed");
     }
 }

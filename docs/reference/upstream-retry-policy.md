@@ -17,39 +17,25 @@ This policy applies to callers using the shared client. It does not establish
 the retry behavior of every native adapter or third-party dependency, nor does
 it guarantee that an upstream service itself never retries internally.
 
-## Bounded Chat authentication-rejection failover
+## Current managed text policy
 
-Chat candidate pools can make at most two submitted attempts under one operation.
-The first selected route must use the `openrouter` adapter and canonical
-`https://openrouter.ai/api/v1` endpoint. Only an immediate HTTP 401 classified as
-`upstream_http_error` can select a different credential. The storage transaction
-requires durable `confirmed_not_executed` evidence, unknown usage, no charge and
-released customer/procurement holds before appending its single successor.
+Chat, Responses, Messages and GenerateContent share a bounded retry chain.
+Managed pools and multi-credential routes can have one successor after an
+immediate 401, 403, 404 or 429 refusal (excluding regional restrictions),
+a connection failure or a connection-phase timeout. The operation lock,
+stored nonexecution proof, released reservations, absence of a charge,
+different credential, grants, original deadline and funding all apply.
+Additional deterministic request refusals can release holds without retry.
 
-The operation pins policy revision `openrouter-chat-auth-rejection-v1`, the API
-key, a maximum of two attempts and a deadline. The successor preserves workspace,
-public model, task attribution, customer tariff and funding source. It selects
-from currently eligible pool candidates excluding the previous credential,
-rechecks grants/Guardrails and admits its own procurement/customer reservations.
-Both dispatches count toward key request limits. An operation lock and unique
-chain position/predecessor prevent competing successors from both committing.
-An expired deadline cannot authorize dispatch. A second rejection is returned;
-a third candidate is never submitted by this policy.
+A 5xx may inform health or cooldown. It cannot confirm nonexecution or
+authorize replay. No new submission follows a returned stream, an unknown
+outcome or an expired deadline. Workspace alias fallback is limited to
+selection or admission failure before dispatch. Once dispatched, only the
+locked operation can append a successor.
 
-No fallback occurs after a stream has been returned, for transport uncertainty,
-other HTTP statuses, other first adapters/endpoints, direct aliases, or video
-jobs. Restart does not resume or resubmit an incomplete retry chain. Failed or
-uncertain commits do not authorize another submission. Missing eligible routes
-preserve the original rejection; a new admission denial is returned with the
-existing operation correlation headers.
+## Historical verification notes
 
-Request list/detail metadata includes nullable `retry` with `ordinal`,
-`predecessor_attempt_id`, `maximum_attempts` and `policy_revision`. The operation
-filter returns both attempts. The predecessor keeps its upstream failure and
-observed elapsed timing; it has no invented downstream header/output timing or
-HTTP status when its rejection was replaced by a successor. Final response
-headers identify the operation and last dispatched attempt. This is a narrow
-adapter-specific policy, not generic status-code retries or circuit breaking.
+The narrower OpenRouter policies described below refer to earlier revisions.
 
 ## Current-input verification — 2026-10-10
 

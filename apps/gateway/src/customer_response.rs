@@ -1,13 +1,31 @@
 //! Remove upstream commercial metadata before returning inference responses.
 use serde_json::Value;
 
-pub(crate) const MAX_STRUCTURED_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+// Allow a 20 MiB binary item plus base64 and JSON framing on every hop.
+pub(crate) const INFERENCE_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_STRUCTURED_RESPONSE_BYTES: usize = INFERENCE_BODY_BYTES;
+pub(crate) const MAX_ENVELOPED_BYTES: usize = INFERENCE_BODY_BYTES + 1024 * 1024;
 
-/// Both Chat and Responses SSE frames use a 16 MiB per-event inspection bound
+/// Both Chat and Responses SSE frames use a 32 MiB per-event inspection bound
 /// so large single deltas (reasoning blocks, tool-call payloads, or Responses
 /// terminal snapshots) never abort healthy streams while memory remains bounded.
 pub(crate) fn sse_event_limit(_responses: bool) -> usize {
     MAX_STRUCTURED_RESPONSE_BYTES
+}
+
+/// A missing tariff omits the optional price. Upstream commercial fields
+/// are sanitized independently, even while the database is unavailable.
+pub(crate) async fn response_tariff(
+    store: &niu_storage::Store,
+    attempt: uuid::Uuid,
+) -> Option<niu_storage::AttemptCustomerTariff> {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        store.attempt_customer_tariff(attempt),
+    )
+    .await
+    .ok()?
+    .ok()?
 }
 
 /// Format an exact integer nanounit amount (1e-9 currency units) as a clean

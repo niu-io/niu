@@ -1591,13 +1591,15 @@ impl Store {
     pub async fn update_vendor_model_native_protocols(
         &self,
         vendor_id: Uuid,
+        expected_vendor_revision: i64,
         alias: &str,
         capabilities: Value,
         expected_revision: Option<i64>,
     ) -> Result<VendorModelView, StoreError> {
         let mut transaction = self.begin_route_write().await?;
-        sqlx::query("SELECT id FROM vendors WHERE id=$1 FOR SHARE")
+        sqlx::query("SELECT id FROM vendors WHERE id=$1 AND revision=$2 FOR SHARE")
             .bind(vendor_id)
+            .bind(expected_vendor_revision)
             .fetch_optional(&mut *transaction)
             .await?
             .ok_or(StoreError::Conflict)?;
@@ -3017,6 +3019,11 @@ fn map_vendor_write_error(error: sqlx::Error) -> StoreError {
     }
 }
 
+fn plain_text_identifier(id: &str) -> bool {
+    !niu_media::has_non_chat_modality_token(id)
+        && !niu_media::has_image_generation_modality_token(id)
+}
+
 impl Store {
     /// Return enabled, non-retired vendors with stored credentials eligible for
     /// descriptive catalog metadata refresh. When `missing_supported_parameters_only`
@@ -3074,14 +3081,21 @@ impl Store {
         &self,
         vendor_id: Uuid,
         expected_revision: i64,
-        entries: Vec<(String, Value)>,
+        mut entries: Vec<(String, Value)>,
     ) -> Result<u64, StoreError> {
         let mut seen = std::collections::HashSet::with_capacity(entries.len());
         let mut has_duplicates = false;
-        for (upstream, metadata) in &entries {
-            if !metadata.is_object() || json_size(metadata) > MAX_JSON_BYTES {
+        for (upstream, metadata) in &mut entries {
+            if json_size(metadata) > MAX_JSON_BYTES {
                 return Err(StoreError::InvalidVendor);
             }
+            let fields = metadata.as_object_mut().ok_or(StoreError::InvalidVendor)?;
+            // Missing limits are serialized as null even for catalogs
+            // containing only model IDs. They cannot clear a configured cap.
+            fields.retain(|key, value| {
+                !value.is_null()
+                    || !matches!(key.as_str(), "context_length" | "max_completion_tokens")
+            });
             if !seen.insert(upstream.as_str()) {
                 has_duplicates = true;
             }
@@ -3112,6 +3126,34 @@ impl Store {
             .execute(&mut *tx)
             .await?;
 
+        // The catalog trigger can carry a text verification across an initial
+        // explicit text declaration. Both identifiers must be plain chat models:
+        // an alias can imply an image route even when its upstream name does not.
+        let text_only = serde_json::json!(["text"]);
+        let text_upstreams: Vec<&str> = entries
+            .iter()
+            .filter_map(|(id, metadata)| {
+                (metadata["input_modalities"] == text_only
+                    && metadata["output_modalities"] == text_only
+                    && plain_text_identifier(id))
+                .then_some(id.as_str())
+            })
+            .collect();
+        if !text_upstreams.is_empty() {
+            let mut aliases = sqlx::query_scalar::<_, String>(
+                "SELECT alias FROM vendor_models WHERE vendor_id=$1 AND upstream_model=ANY($2)",
+            )
+            .bind(vendor_id)
+            .bind(text_upstreams)
+            .fetch_all(&mut *tx)
+            .await?;
+            aliases.retain(|alias| plain_text_identifier(alias));
+            sqlx::query("SELECT set_config('niu.text_catalog_aliases', $1, true)")
+                .bind(serde_json::json!(aliases).to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+
         // Apply the override per alias. Two aliases for one upstream may have
         // different operator names. Compare the merged result for idempotence.
         let batch_size = if has_duplicates {
@@ -3125,7 +3167,13 @@ impl Store {
                 batch.iter().map(|(id, data)| (id, data)).unzip();
             updated += sqlx::query(
                 "WITH incoming AS (
-                    SELECT vm.alias, CASE WHEN vm.capabilities->'catalog'->'name_pinned' = 'true'::jsonb
+                    SELECT vm.alias,
+                      (CASE WHEN jsonb_typeof(vm.capabilities->'catalog') = 'object'
+                        THEN (vm.capabilities->'catalog') - ARRAY[
+                            'name','name_pinned','description','created','input_price','output_price'
+                        ]
+                        ELSE '{}'::jsonb END)
+                      || CASE WHEN vm.capabilities->'catalog'->'name_pinned' = 'true'::jsonb
                         THEN u.metadata || jsonb_build_object('name',vm.capabilities->'catalog'->'name','name_pinned',true)
                         ELSE u.metadata - 'name_pinned' END AS metadata
                     FROM vendor_models vm
@@ -3135,7 +3183,7 @@ impl Store {
                 )
                 UPDATE vendor_models m
                 SET capabilities=jsonb_set(m.capabilities, '{catalog}', i.metadata),
-                    revision=m.revision+1
+                    revision=m.revision+1, updated_at=clock_timestamp()
                 FROM incoming i
                 WHERE m.vendor_id=$1 AND m.alias=i.alias
                   AND m.capabilities->'catalog' IS DISTINCT FROM i.metadata",

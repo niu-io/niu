@@ -1,3 +1,4 @@
+import { PolicyLinks } from '@/features/policies/policies';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, type LoaderFunctionArgs } from 'react-router';
 import {
@@ -378,6 +379,9 @@ export default function PublicModelsRoute() {
             }
           />
         )}
+        <footer className="mt-6 border-t border-border pt-4">
+          <PolicyLinks />
+        </footer>
       </main>
     </div>
   );

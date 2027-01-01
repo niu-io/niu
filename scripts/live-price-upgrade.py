@@ -13,21 +13,20 @@ step = sys.argv[1]
 root = Path(os.environ["CHECK_DIR"])
 identity = root / "provider.json"
 evidence = root / "source.json"
-if step == "baseline":
-    name = "Price review " + secrets.token_hex(5)
-    provider = dict(admin(payload={"name": name}), name=name)
-    identity.write_text(json.dumps(provider))
-else:
-    provider = json.loads(identity.read_text())
 
-match, = [row for row in admin() if row["id"] == provider["id"]]
-if match["name"] != provider["name"]:
-    raise ValueError("Provider identity changed")
-print(step, "Provider identity verified")
-path = "/" + provider["id"] + "/prices"
-if step == "upgraded":
+
+def create_provider():
+    name = "Price review " + secrets.token_hex(5)
+    return dict(admin(payload={"name": name}), name=name)
+
+
+def source_path(provider):
+    return "/" + provider["id"] + "/prices"
+
+
+def populate(path):
     if admin(path) is not None:
-        raise ValueError("Unexpected price source after migration")
+        raise ValueError("Unexpected price source before synchronization")
     admin(path, dict(url="https://api-docs.deepseek.com/quick_start/pricing.md",
                      kind="doc", bps=8000, sync=True, daily=False, revision=0))
     for _ in range(60):
@@ -38,7 +37,37 @@ if step == "upgraded":
     if not row["quotes"] or row["status"] not in ("ready", "partial"):
         raise ValueError(row.get("issue") or row["status"])
     api["check_adjustment"](path, row)
-    evidence.write_text(json.dumps(admin(path)))
+    return admin(path)
+
+
+if step == "baseline":
+    provider = create_provider()
+    if "--existing-prices" in sys.argv[2:]:
+        original = create_provider()
+        provider["existing"] = {
+            "id": original["id"],
+            "source": populate(source_path(original)),
+        }
+    identity.write_text(json.dumps(provider))
+else:
+    provider = json.loads(identity.read_text())
+
+match, = [row for row in admin() if row["id"] == provider["id"]]
+if match["name"] != provider["name"]:
+    raise ValueError("Provider identity changed")
+print(step, "Provider identity verified")
+
+existing = provider.get("existing")
+if existing:
+    if admin(source_path(existing)) != existing["source"]:
+        raise ValueError("Pre-upgrade prices, evidence or adjustments changed")
+    print(step, "Pre-upgrade rates, evidence, revisions and overrides verified")
+
+path = source_path(provider)
+if step == "upgraded":
+    evidence.write_text(json.dumps(populate(path)))
+elif step == "rollback" and existing and admin(path) is not None:
+    raise ValueError("Post-upgrade prices leaked into the restored baseline")
 elif step == "recovered":
     if json.loads(evidence.read_text()) != admin(path):
         raise ValueError("Restored price source differs from the pre-backup API response")

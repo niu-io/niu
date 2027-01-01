@@ -1,9 +1,9 @@
-import type { LoaderFunctionArgs } from 'react-router';
+import { useParams, type LoaderFunctionArgs } from 'react-router';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import ConnectGate from '@/shell/ConnectGate';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import type { RouteHandle } from '@/shell/router-context';
-import { workspaceKeyPath, type ProjectKey } from './api';
+import { workspaceKeyDetailPath, type WorkspaceKeyLookup } from './api';
 import KeyDetailView from './components/KeyDetailView';
 
 export const handle: RouteHandle = {
@@ -13,25 +13,27 @@ export const handle: RouteHandle = {
 };
 
 export function clientLoader(args: LoaderFunctionArgs) {
-  return loadCriticalRouteEndpoint(args, ({ workspace }) => ({
-    endpoint: workspace ? workspaceKeyPath(workspace.id) : null,
+  return loadCriticalRouteEndpoint(args, ({ workspace, params }) => ({
+    endpoint: workspace ? workspaceKeyDetailPath(workspace.id, params.keyId ?? '') : null,
   }));
 }
 
 export const shouldRevalidate = routeShouldRevalidate;
 
 export default function KeyDetailRoute() {
-  const loaderSnapshot = useOptionalRouteLoaderData<{ data: ProjectKey[] }>();
+  const { keyId = '' } = useParams();
+  const loaderSnapshot = useOptionalRouteLoaderData<WorkspaceKeyLookup>();
   const { workspace } = useDashboardContext();
+  const endpoint = workspace ? workspaceKeyDetailPath(workspace.id, keyId) : null;
   return <ConnectGate>
     {({ token, models, session }) => <KeyDetailView
-      key={`${token}:${workspace?.id ?? ''}`}
+      key={`${token}:${workspace?.id ?? ''}:${keyId}`}
       token={token}
-      models={models.map(model => model.id)}
+      models={models}
       canWrite={session?.permissions.write === true}
       canConfigureSpending={session?.kind === 'installation' || session?.operator?.role === 'owner'}
       initialScope={workspace ? { organizationId: workspace.organization_id, projectId: workspace.id } : null}
-      initialData={loaderSnapshot?.status === 'ready' && loaderSnapshot.workspaceId === (workspace?.id ?? null) ? loaderSnapshot.data : undefined}
+      initialData={loaderSnapshot?.status === 'ready' && loaderSnapshot.endpoint === endpoint && loaderSnapshot.workspaceId === (workspace?.id ?? null) ? loaderSnapshot.data : undefined}
     />}
   </ConnectGate>;
 }

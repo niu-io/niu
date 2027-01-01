@@ -9,7 +9,7 @@ import { canManagePlatform } from './dashboard-context';
 import { getActiveSessionSnapshot, type RouteHandle, type RouterSessionSnapshot } from './router-context';
 import { resolveWorkspacePathSegment } from './workspace-route';
 import { prefetchGet } from '@/lib/api-client';
-import { workspaceKeyPagePath, workspaceKeyPath } from '@/features/keys/api';
+import { workspaceKeyPagePath } from '@/features/keys/api';
 
 export type LazyRouteModule = {
   default: React.ComponentType;
@@ -240,18 +240,18 @@ export function prefetchRouteData(
     return;
   }
 
+  // A focus or pointer event can fire while a paginated list is scrolling.
+  // Leave full key lookups to the destination after navigation.
   if (parts[0] === 'activity') {
     prefetchGet(token, '/api/v1/workspaces', { persist: true });
     if (ws) {
       prefetchGet(token, `/api/v1/workspaces/${ws.id}/requests?limit=100`);
-      prefetchGet(token, workspaceKeyPath(ws.id));
     }
     return;
   }
 
   if (parts[0] === 'generations') {
     if (ws) {
-      prefetchGet(token, workspaceKeyPath(ws.id));
       const q = `?organization_id=${encodeURIComponent(ws.organization_id)}&project_id=${encodeURIComponent(ws.id)}`;
       prefetchGet(token, `/api/v1/models${q}`, { persist: true });
       prefetchGet(token, `/api/v1/workspaces/${ws.id}/chats`, { persist: true });
@@ -299,17 +299,12 @@ export function prefetchRouteData(
       const q = `?organization_id=${encodeURIComponent(ws.organization_id)}&project_id=${encodeURIComponent(ws.id)}`;
       prefetchGet(token, `/api/v1/models${q}`, { persist: true });
     } else if (section === 'keys') {
-      if (parts[3] && parts[3] !== 'new') {
-        prefetchGet(token, workspaceKeyPath(ws.id));
-        prefetchGet(token, `/api/v1/workspaces/${ws.id}/requests?limit=10`);
-        prefetchGet(token, `/api/v1/workspaces/${ws.id}/guardrails`);
-      } else {
+      if (!parts[3] || parts[3] === 'new') {
         prefetchGet(token, workspaceKeyPagePath(ws.id));
         prefetchGet(token, `/api/v1/workspaces/${ws.id}/requests?limit=100`);
       }
     } else if (section === 'usage' || section === 'executions') {
       prefetchGet(token, `/api/v1/workspaces/${ws.id}/requests?limit=100`);
-      prefetchGet(token, workspaceKeyPath(ws.id));
     } else if (section === 'billing') {
       prefetchGet(token, `/api/v1/workspaces/${ws.id}/billing`);
       prefetchGet(token, `/api/v1/workspaces/${ws.id}/spending-limit`);

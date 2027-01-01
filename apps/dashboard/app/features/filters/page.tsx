@@ -1,7 +1,8 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
-import { fetchQuery, invalidateQueries, peekQuery } from '@/lib/query-cache';
-import { MetricStripSkeleton, TableSkeleton } from '@/components/PageSkeletons';
+import { fetchQuery, invalidateQueries } from '@/lib/query-cache';
+import { canManageInstallationFilters } from '@/shell/admin-navigation';
+import { MetricStripSkeleton } from '@/components/PageSkeletons';
 import { useCallback, useEffect, useState } from 'react';
 import {
   IconChevronDown,
@@ -78,6 +79,8 @@ type ExternalFilterRow = {
 };
 
 type FiltersPayload = {
+  stored_revision: number;
+  applied_revision: number;
   basic_default_mode: BasicMode;
   metrics: {
     observed_events: number;
@@ -112,15 +115,29 @@ const DEFAULT_FORM = {
 };
 
 export default function AdminFiltersPage() {
-  const { token } = useDashboardContext();
+  const { token, session } = useDashboardContext();
   const { t } = useUILocale();
+  if (!canManageInstallationFilters(session)) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title={t('Filters', '过滤器')} />
+        <Alert><AlertDescription>
+          {t('Only the installation administrator can view or change filters. Contact the person who operates this installation.',
+            '仅实例管理员可查看或修改过滤器。请联系负责部署此实例的管理员。')}
+        </AlertDescription></Alert>
+      </div>
+    );
+  }
+  return <InstallationFilters key={token} token={token} />;
+}
 
+function InstallationFilters({ token }: { token: string }) {
+  const { t } = useUILocale();
   const cacheKey = '/api/v1/admin/filters';
-  const initialCached = token ? peekQuery<FiltersPayload>(token, cacheKey) : undefined;
-  const [data, setData] = useState<FiltersPayload | null>(() => initialCached ?? null);
+  const [data, setData] = useState<FiltersPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(() => !initialCached);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<ExternalFilterRow | null>(null);
@@ -143,7 +160,11 @@ export default function AdminFiltersPage() {
             throw new Error(t('Could not load filter settings.', '无法加载过滤器设置。'));
           }
           const json = (await resp.json()) as { data?: FiltersPayload };
-          if (!json.data || !Array.isArray(json.data.filters) || !json.data.metrics || !json.data.basic_default_mode) {
+          if (!json.data || !Array.isArray(json.data.filters) || !json.data.metrics ||
+              !Object.hasOwn(BASIC_MODE_LABELS, json.data.basic_default_mode) ||
+              ![json.data.stored_revision, json.data.applied_revision, json.data.metrics.observed_events,
+                json.data.metrics.shadow_dropped, json.data.metrics.filter_denials, json.data.metrics.filter_redactions,
+                json.data.metrics.active_sidecars].every(value => Number.isSafeInteger(value) && value >= 0)) {
             throw new Error(t('Could not load filter settings.', '无法加载过滤器设置。'));
           }
           return json.data;
@@ -151,15 +172,16 @@ export default function AdminFiltersPage() {
         { force, freshMs: 20_000, awaitRevalidate: true },
       );
       setData(payload);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t('Could not load filter settings.', '无法加载过滤器设置。'));
+    } catch {
+      setData(null);
+      setError(t('Could not load filter settings.', '无法加载过滤器设置。'));
     } finally {
       setLoading(false);
     }
   }, [token, t]);
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
   const updateBasicMode = async (mode: BasicMode) => {
@@ -179,8 +201,8 @@ export default function AdminFiltersPage() {
       }
       invalidateQueries((k) => k.includes('/api/v1/admin/filters'));
       await load(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t('Update failed.', '更新失败。'));
+    } catch {
+      setError(t('Could not update built-in guardrails mode.', '无法更新内置护栏模式。'));
     } finally {
       setSaving(false);
     }
@@ -239,8 +261,8 @@ export default function AdminFiltersPage() {
       setDialogOpen(false);
       invalidateQueries((k) => k.includes('/api/v1/admin/filters'));
       await load(true);
-    } catch (e) {
-      setDialogError(e instanceof Error ? e.message : t('Save failed.', '保存失败。'));
+    } catch {
+      setDialogError(t('Save failed.', '保存失败。'));
     } finally {
       setSaving(false);
     }
@@ -260,17 +282,26 @@ export default function AdminFiltersPage() {
       setConfirmRemove(null);
       invalidateQueries((k) => k.includes('/api/v1/admin/filters'));
       await load(true);
-    } catch (e) {
-      setDialogError(e instanceof Error ? e.message : t('Remove failed.', '移除失败。'));
+    } catch {
+      setDialogError(t('Remove failed.', '移除失败。'));
     } finally {
       setSaving(false);
     }
   };
 
-  const basicMode: BasicMode =
-    data?.basic_default_mode && data.basic_default_mode in BASIC_MODE_LABELS
-      ? data.basic_default_mode
-      : 'observe';
+  if (!data) return (
+    <div className="space-y-6">
+      <PageHeader title={t('Filters', '过滤器')} />
+      {loading ? <MetricStripSkeleton count={5} label={t('Loading filter metrics…', '正在加载过滤指标…')} /> :
+        <Alert variant="destructive">
+          <AlertDescription>
+            {error}
+            <Button variant="outline" size="sm" onClick={() => void load(true)}>{t('Retry', '重试')}</Button>
+          </AlertDescription>
+        </Alert>}
+    </div>
+  );
+  const basicMode = data.basic_default_mode;
 
   return (
     <div className="space-y-6">
@@ -288,7 +319,7 @@ export default function AdminFiltersPage() {
             >
               <IconRefresh className={loading ? 'size-4 animate-spin' : 'size-4'} />
             </Button>
-            {(data?.filters.length ?? 0) > 0 && (
+            {data.filters.length > 0 && (
               <Button size="sm" onClick={openCreate}>
                 <IconPlus className="size-4" />
                 {t('Add sidecar', '添加外部过滤器')}
@@ -304,17 +335,19 @@ export default function AdminFiltersPage() {
         </Alert>
       )}
 
-      {loading && !data ? (
-        <MetricStripSkeleton count={5} label={t('Loading filter metrics…', '正在加载过滤指标…')} />
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <MetricCard label={t('Observed events', '已观测事件')} value={data?.metrics?.observed_events ?? 0} />
-          <MetricCard label={t('Shadow dropped', '旁路丢弃')} value={data?.metrics?.shadow_dropped ?? 0} />
-          <MetricCard label={t('Redactions', '脱敏次数')} value={data?.metrics?.filter_redactions ?? 0} />
-          <MetricCard label={t('Denials', '拦截次数')} value={data?.metrics?.filter_denials ?? 0} />
-          <MetricCard label={t('Active sidecars', '活跃外部过滤器')} value={data?.metrics?.active_sidecars ?? 0} />
-        </div>
+      {data.stored_revision !== data.applied_revision && (
+        <Alert><AlertDescription>{t(
+          'The saved filter settings are still being applied. Refresh to check the running configuration.',
+          '已保存的过滤器设置尚未生效。请刷新以核对当前配置。'
+        )}</AlertDescription></Alert>
       )}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <MetricCard label={t('Observed events', '已观测事件')} value={data.metrics.observed_events} />
+          <MetricCard label={t('Shadow dropped', '旁路丢弃')} value={data.metrics.shadow_dropped} />
+          <MetricCard label={t('Redactions', '脱敏次数')} value={data.metrics.filter_redactions} />
+          <MetricCard label={t('Denials', '拦截次数')} value={data.metrics.filter_denials} />
+          <MetricCard label={t('Active sidecars', '活跃外部过滤器')} value={data.metrics.active_sidecars} />
+      </div>
 
       <section className="rounded-lg border border-border bg-card p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -327,8 +360,8 @@ export default function AdminFiltersPage() {
             </div>
             <p className="text-sm leading-5 text-muted-foreground">
               {t(
-                'Runs keyword pre-filtered secret detection locally. Observe mode records safe metadata only without mutating prompts or adding latency.',
-                '本地运行基于关键词预过滤与香农熵阈值的密钥检测。默认仅观测模式只记录脱敏元数据，不修改请求原文、不增加延迟。',
+                'Runs keyword pre-filtered secret detection locally. Observe mode records safe metadata only and leaves prompts unchanged.',
+                '本地运行基于关键词预过滤与香农熵阈值的密钥检测。默认仅观测模式只记录脱敏元数据，不修改请求原文。',
               )}
             </p>
           </div>
@@ -356,9 +389,7 @@ export default function AdminFiltersPage() {
         <h2 className="text-sm font-medium leading-5 text-foreground">
           {t('External filters', '外部过滤器')}
         </h2>
-        {loading && !data ? (
-          <TableSkeleton columns={5} rows={3} label={t('Loading external filters…', '正在加载外部过滤器…')} />
-        ) : (data?.filters?.length ?? 0) === 0 ? (
+        {data.filters.length === 0 ? (
           <Empty className="bg-transparent py-10">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -393,7 +424,7 @@ export default function AdminFiltersPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(data?.filters ?? []).map((row) => (
+                {data.filters.map((row) => (
                   <TableRow
                     key={row.id}
                     className="cursor-pointer"

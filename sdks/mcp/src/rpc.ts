@@ -4,7 +4,7 @@ import { getPrompt, promptDefinitions } from "./prompts.js";
 import type { GatewayClient } from "./gateway.js";
 
 const SUPPORTED_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18"];
-export const MCP_SERVER_VERSION = "0.4.14";
+export const MCP_SERVER_VERSION = "0.4.15";
 
 type RpcMessage = {
   jsonrpc?: unknown;
@@ -81,7 +81,7 @@ function initialize(params: unknown): unknown {
     },
     serverInfo: { name: "niu", version: MCP_SERVER_VERSION },
     instructions:
-      "Call connect_guide first if authentication is missing or uncertain (it works unauthenticated and prints exact `npx @niu-io/agent-connect login` / `niu-login` commands and project-local `--local` guidance). Use list_profiles and switch_profile to inspect or switch saved Niu environments without restarting MCP or copying API keys. Use inspect_key, get_credits, list_models, and list_catalog_models to inspect workspace permissions, balances, capabilities, and human-readable customer pricing. Call create_chat_completion or compare_models with explicit model ids, and use get_generation or list_recent_requests to inspect token breakdowns, latency phases, and customer charges. By default tools/list exposes the lean core toolset; set NIU_MCP_TOOLSETS=all (or --toolsets=core,video,media,evaluations,events,native_protocols,pools) to list Tier-2 tools. Each model call is a billed Niu request; the server never chooses or substitutes a model.",
+      "Call connect_guide first if authentication is missing or uncertain (it works unauthenticated and prints exact `npx @niu-io/agent-connect login` / `niu-login` commands and project-local `--local` guidance). Use list_profiles and switch_profile to inspect or switch saved Niu environments without restarting MCP or copying API keys. Use inspect_key, get_credits, list_models, and list_catalog_models to inspect workspace permissions, balances, capabilities, and human-readable customer pricing. Use list_models with callable_only=true and a protocol. Use create_chat_completion or compare_models only for chat_completions, generate_content for Gemini and create_image for image_generation. Use core,native_protocols for Responses or Messages. If no model matches, report that before spending. Use get_generation or list_recent_requests for usage and charges. By default tools/list exposes the lean core toolset; set NIU_MCP_TOOLSETS=all (or --toolsets=core,video,media,evaluations,events,native_protocols,pools) to list Tier-2 tools. Each model call is a billed Niu request; the server never chooses or substitutes a model.",
   };
 }
 

@@ -32,10 +32,10 @@ OPENAI_API_KEY="<NIU_API_KEY>"
 ANTHROPIC_BASE_URL="{ORIGIN}"
 ANTHROPIC_API_KEY="<NIU_API_KEY>"
 
-# Google GenAI SDK (appends /v1beta/models/... automatically; sends x-goog-api-key)
+# Google GenAI SDK with the native /v1beta API (sends x-goog-api-key)
 GEMINI_API_KEY="<NIU_API_KEY>"
-# The SDK defaults to generativelanguage.googleapis.com; point it at this deployment:
-# new GoogleGenAI({ httpOptions: { baseUrl: "{ORIGIN}" } })
+# Set the service origin and pin the API version for Niu.
+# new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { baseUrl: "{ORIGIN}", apiVersion: "v1beta" } })
 
 # Direct Niu SDK / @niu-io/mcp
 NIU_BASE_URL="{ORIGIN}/v1"

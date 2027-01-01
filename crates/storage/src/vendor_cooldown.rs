@@ -53,6 +53,8 @@ pub struct VendorModelHealth {
 pub struct VerifiedProbeRecoveryInput<'a> {
     pub vendor_id: Uuid,
     pub expected_vendor_revision: i64,
+    /// Mapping verified by the dispatch or enabled by its fenced activation.
+    pub expected_model_revision: i64,
     pub model_alias: &'a str,
     pub expected_upstream_model: &'a str,
     pub http_status: Option<i32>,
@@ -65,6 +67,7 @@ pub struct DueModelHealthRecheck {
     pub vendor_id: Uuid,
     pub vendor_revision: i64,
     pub active_vendor_revision: i64,
+    pub model_revision: i64,
     pub adapter: String,
     pub api_base: String,
     pub model_alias: String,
@@ -190,12 +193,20 @@ impl Store {
     ) -> Result<(), StoreError> {
         let clamped = cooldown_seconds.clamp(5, i64::from(MAX_RETRY_AFTER_SECONDS));
         let hard_wait_secs: Option<i64> = has_upstream_retry_after.then_some(clamped);
-        let (auto_state, blocked_reason): (&str, Option<&str>) =
-            if clamped > i64::from(MAX_AUTO_RECHECK_RETRY_AFTER_SECONDS) {
-                ("budget_required", Some("retry_after_exceeds_auto_window"))
-            } else {
-                ("scheduled", None)
-            };
+        // Transient overload/gateway Retry-After cooldowns (502/503/529 or
+        // `overloaded`) are strictly time-bounded and self-heal automatically
+        // once `cooldown_until` / `retry_after_until` elapses. Hard credential
+        // or billing refusals (401/402 / `insufficient_quota`) keep
+        // `recovery_required = TRUE` until verified execution succeeds.
+        let requires_recovery =
+            !matches!(http_status, Some(502 | 503 | 529)) && failure_kind != Some("overloaded");
+        let (auto_state, blocked_reason): (&str, Option<&str>) = if !requires_recovery {
+            ("idle", None)
+        } else if clamped > i64::from(MAX_AUTO_RECHECK_RETRY_AFTER_SECONDS) {
+            ("budget_required", Some("retry_after_exceeds_auto_window"))
+        } else {
+            ("scheduled", None)
+        };
         if let Some(revision) = expected_revision {
             sqlx::query(
                 "INSERT INTO vendor_cooldowns(
@@ -209,7 +220,7 @@ impl Store {
                         CASE WHEN $8::bigint IS NOT NULL THEN clock_timestamp() + make_interval(secs => $8::double precision) ELSE NULL END,
                         COALESCE(m.active_vendor_revision, v.revision),
                         clock_timestamp(),
-                        TRUE,
+                        $9,
                         $4,
                         $5,
                         0,
@@ -237,12 +248,21 @@ impl Store {
                          COALESCE(vendor_cooldowns.tripped_at, EXCLUDED.tripped_at),
                          EXCLUDED.tripped_at
                      ),
-                     recovery_required = TRUE,
+                     recovery_required = vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required,
                      last_failure_http_status = COALESCE(EXCLUDED.last_failure_http_status, vendor_cooldowns.last_failure_http_status),
                      last_failure_kind = COALESCE(EXCLUDED.last_failure_kind, vendor_cooldowns.last_failure_kind),
-                     auto_recheck_attempts = 0,
-                     auto_recheck_state = EXCLUDED.auto_recheck_state,
-                     auto_recheck_blocked_reason = EXCLUDED.auto_recheck_blocked_reason,
+                     auto_recheck_attempts = CASE
+                         WHEN vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required THEN 0
+                         ELSE vendor_cooldowns.auto_recheck_attempts
+                     END,
+                     auto_recheck_state = CASE
+                         WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_state
+                         ELSE EXCLUDED.auto_recheck_state
+                     END,
+                     auto_recheck_blocked_reason = CASE
+                         WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_blocked_reason
+                         ELSE EXCLUDED.auto_recheck_blocked_reason
+                     END,
                      auto_recheck_lease_owner = NULL,
                      auto_recheck_lease_expires_at = NULL",
             )
@@ -254,6 +274,7 @@ impl Store {
             .bind(auto_state)
             .bind(blocked_reason)
             .bind(hard_wait_secs)
+            .bind(requires_recovery)
             .execute(&self.pool)
             .await?;
             return Ok(());
@@ -270,7 +291,7 @@ impl Store {
                     CASE WHEN $7::bigint IS NOT NULL THEN clock_timestamp() + make_interval(secs => $7::double precision) ELSE NULL END,
                     COALESCE(m.active_vendor_revision, v.revision),
                     clock_timestamp(),
-                    TRUE,
+                    $8,
                     $3,
                     $4,
                     0,
@@ -298,12 +319,21 @@ impl Store {
                      COALESCE(vendor_cooldowns.tripped_at, EXCLUDED.tripped_at),
                      EXCLUDED.tripped_at
                  ),
-                 recovery_required = TRUE,
+                 recovery_required = vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required,
                  last_failure_http_status = COALESCE(EXCLUDED.last_failure_http_status, vendor_cooldowns.last_failure_http_status),
                  last_failure_kind = COALESCE(EXCLUDED.last_failure_kind, vendor_cooldowns.last_failure_kind),
-                 auto_recheck_attempts = 0,
-                 auto_recheck_state = EXCLUDED.auto_recheck_state,
-                 auto_recheck_blocked_reason = EXCLUDED.auto_recheck_blocked_reason,
+                 auto_recheck_attempts = CASE
+                     WHEN vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required THEN 0
+                     ELSE vendor_cooldowns.auto_recheck_attempts
+                 END,
+                 auto_recheck_state = CASE
+                     WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_state
+                     ELSE EXCLUDED.auto_recheck_state
+                 END,
+                 auto_recheck_blocked_reason = CASE
+                     WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_blocked_reason
+                     ELSE EXCLUDED.auto_recheck_blocked_reason
+                 END,
                  auto_recheck_lease_owner = NULL,
                  auto_recheck_lease_expires_at = NULL",
         )
@@ -314,6 +344,7 @@ impl Store {
         .bind(auto_state)
         .bind(blocked_reason)
         .bind(hard_wait_secs)
+        .bind(requires_recovery)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -584,10 +615,13 @@ impl Store {
               AND mar.vendor_id = v.id
               AND mar.vendor_revision = v.revision
               AND mar.model_alias = vm.alias
+              AND mar.model_revision BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
              LEFT JOIN personal_attempt_routes par
                ON par.attempt_id = a.id
               AND par.vendor_id = v.id
               AND par.vendor_revision = v.revision
+              AND a.resource_id = vm.alias
+              AND par.model_revision BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
              WHERE a.id = $1
                AND a.organization_id = $2
                AND a.project_id = $3
@@ -606,13 +640,15 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
 
-        let Some((dispatched_at, _vendor_rev, active_rev, upstream_model, model_rev)) =
+        let Some((dispatched_at, vendor_rev, active_rev, upstream_model, model_rev)) =
             attempt_evidence
         else {
             crate::commit_tx(tx).await?;
             return Ok(false);
         };
 
+        // Failure isolation follows the active secret across metadata edits.
+        // Success proves only the connection configuration used for this call.
         let health_updated = sqlx::query(
             "UPDATE vendor_model_health
              SET status = 'healthy',
@@ -622,7 +658,7 @@ impl Store {
                  unhealthy_until = NULL,
                  retry_after_seconds = NULL,
                  retry_after_until = NULL,
-                 vendor_revision = $4,
+                 vendor_revision = $9,
                  model_revision = $5,
                  upstream_model = $6,
                  recovered_at = clock_timestamp(),
@@ -649,6 +685,7 @@ impl Store {
         .bind(&upstream_model)
         .bind(attempt_id)
         .bind(&dispatched_at)
+        .bind(vendor_rev)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -729,12 +766,14 @@ impl Store {
               AND p.vendor_revision = v.revision
               AND p.model_alias = vm.alias
               AND p.probe_state = 'confirmed_verified'
+              AND p.actual_cost_nanos <= p.reserved_cost_nanos
               AND p.upstream_model = vm.upstream_model
              WHERE v.id = $1
                AND v.revision = $3
                AND v.enabled
                AND vm.enabled
                AND vm.upstream_model = $4
+               AND $6 BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
                AND niu_vendor_serves_model(v.id, vm.alias)
              FOR SHARE OF v, vm",
         )
@@ -743,6 +782,7 @@ impl Store {
         .bind(input.expected_vendor_revision)
         .bind(input.expected_upstream_model)
         .bind(input.job_id)
+        .bind(input.expected_model_revision)
         .fetch_optional(&mut *tx)
         .await?;
 
@@ -752,6 +792,8 @@ impl Store {
             return Ok(false);
         };
 
+        // A successful probe is positive evidence for the checked connection
+        // revision. Only the independent cooldown guard uses the secret revision.
         let health_rows = sqlx::query(
             "INSERT INTO vendor_model_health(
                 vendor_id, model_alias, status, http_status, consecutive_failures,
@@ -797,7 +839,7 @@ impl Store {
         .bind(input.vendor_id)
         .bind(input.model_alias)
         .bind(input.http_status)
-        .bind(active_rev)
+        .bind(vendor_rev)
         .bind(model_rev)
         .bind(&upstream_model)
         .bind(input.source)
@@ -969,6 +1011,19 @@ impl Store {
                     mh.auto_recheck_blocked_reason
              FROM vendor_model_health mh
              WHERE mh.vendor_id = $1
+               -- Migration 0491 bound legacy rows to a revision without
+               -- inventing execution evidence. Preserve negative observations.
+               AND (mh.status <> 'healthy' OR (
+                   mh.recovery_evidence_source IS NOT NULL
+                   AND COALESCE(mh.recovery_evidence_attempt_id, mh.recovery_evidence_job_id) IS NOT NULL
+                   AND EXISTS (
+                       SELECT 1 FROM vendors v JOIN vendor_models vm ON vm.alias = mh.model_alias
+                       WHERE v.id = mh.vendor_id AND v.revision = mh.vendor_revision
+                         AND vm.upstream_model = mh.upstream_model
+                         AND mh.model_revision BETWEEN COALESCE(vm.evidence_from_revision, vm.revision) AND vm.revision
+                         AND niu_vendor_serves_model(v.id, vm.alias)
+                   )
+               ))
              ORDER BY active_unhealthy DESC, mh.model_alias ASC",
         )
         .bind(vendor_id)
@@ -1074,6 +1129,7 @@ impl Store {
                     v.adapter,
                     v.api_base,
                     c.model_alias,
+                    vm.revision AS model_revision,
                     vm.upstream_model,
                     c.status,
                     c.auto_recheck_attempts,

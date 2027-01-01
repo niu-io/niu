@@ -191,6 +191,7 @@ impl RequestTraits {
             embedding_dimensions: self.embedding_dimensions,
             embedding_base64: self.embedding_base64,
             vision: self.vision,
+            image_output: false,
             reasoning: self.reasoning,
             decisions: protocol == Protocol::Decisions,
             estimated_input_tokens: self.estimated_input_tokens,

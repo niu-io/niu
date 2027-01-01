@@ -76,25 +76,26 @@ async fn evaluation_definitions_and_attempt_bindings_are_scoped_versioned_and_at
         )
         .await
         .unwrap();
+    let approved = [
+        "evaluations:read".into(),
+        "evaluations:write".into(),
+        "events:read".into(),
+        "events:write".into(),
+    ];
     let auth = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &[
-                "evaluations:read".into(),
-                "evaluations:write".into(),
-                "events:read".into(),
-                "events:write".into(),
-            ],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &auth.user_code,
             scope,
             owner.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();

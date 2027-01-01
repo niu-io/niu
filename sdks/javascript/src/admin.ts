@@ -635,7 +635,9 @@ export type OnboardProviderCredentialInput = {
   retail_publication_consent?: boolean;
   auto_publish_retail_margin_bps?: number;
   idempotency_key?: string;
+  /** @deprecated Omit this legacy field. A direct owner is rejected before saving the key. */
   personal_organization_id?: string;
+  /** Omit or specify commercial. Shared Provider onboarding rejects legacy direct account scopes. */
   access_scope?: 'commercial' | 'personal' | 'internal';
 };
 export type VerifyProviderCredentialInput = {
@@ -711,9 +713,9 @@ export type SupplierCredential = ProviderCredential;
 export type ProviderCredentialCreateInput = {
   name: string; adapter: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark'; api_base: string; api_key: string;
   enabled?: boolean; create_supplier?: boolean; supplier_id?: string;
-  /** Explicit account paying upstream directly; saved atomically with this credential. */
+  /** @deprecated Omit this legacy field on shared Provider connections. */
   personal_organization_id?: string;
-  /** Explicit access: personal is restricted to the funding account; internal is shared with every organization while Internal use is active and rejected in Resale. Omit only for compatibility with an explicit funding account (personal) or Resale shared commercial supply. */
+  /** @deprecated Omit this legacy field. New connections are shared. */
   access_scope?: 'personal' | 'internal';
 };
 export type SupplierCredentialCreateInput = ProviderCredentialCreateInput;
@@ -832,7 +834,56 @@ export type VendorModelHealthEntry = {
   auto_recheck_state?: string;
   auto_recheck_blocked_reason?: string | null;
 };
+export type ProviderProbeExpense = {
+  id: string;
+  job_id: string;
+  job_kind: string;
+  job_status: string;
+  vendor_revision: number;
+  model_alias: string;
+  upstream_model: string;
+  currency: string;
+  reserved_bound_nanos: string;
+  actual_cost_nanos: string | null;
+  settlement_status: 'reconciliation_required' | 'settled' | 'released_not_executed';
+  client_request_id: string | null;
+  receipt_sha256: string | null;
+  created_at: string;
+  settled_at: string | null;
+};
+export type ProviderProbeReceipt = Pick<ProviderProbeExpense, 'job_id' | 'vendor_revision' | 'model_alias' | 'upstream_model' | 'currency'> & {
+  client_request_id: string;
+  provider_request_id_sha256: string;
+  receipt_sha256: string;
+  provider_confirmed: true;
+} & ({
+  outcome: 'executed';
+  actual_cost_nanos: string;
+  usage: {
+    prompt_tokens: number;
+    cached_input_tokens: number;
+    cache_write_tokens: number;
+    completion_tokens: number;
+    reasoning_tokens: number;
+  };
+} | {
+  outcome: 'not_executed';
+  actual_cost_nanos: '0';
+  usage: null;
+});
+export type ProviderProbeReconciliation = {
+  id: string;
+  job_id: string;
+  settlement_status: 'settled' | 'released_not_executed';
+  currency: string;
+  actual_cost_nanos: string;
+  receipt_sha256: string;
+  replayed: boolean;
+};
+
 export type ProbeVendorModelHealthInput = {
+  /** Revision of the one explicitly named model. expected_revision refers to the credential. */
+  expected_model_revision?: number;
   aliases?: string[];
   limit?: number;
   expected_revision?: number;
@@ -853,6 +904,7 @@ export type ProbeVendorModelHealthResult = {
   results: Array<{
     alias: string;
     upstream_model: string;
+    /** skipped_changed means this target changed before dispatch and incurred no charge. */
     status: string;
     http_status: number | null;
     duration_ms: number;
@@ -929,6 +981,29 @@ export type KeyRequestRateLimit = { requests_per_minute: number | null; revision
 export type KeyRequestRateLimitRevision = KeyRequestRateLimit & { revision: string; recorded_at: string; actor_kind: 'installation' | 'member'; actor_name: string };
 import { NiuAPIError, type RequestOptions, type VideoModelList, type VideoResultAvailability, type VideoCreateRequest, type VideoCreateOptions, type VideoEstimate, type VideoJobHistory, type VideoJobHistoryQuery, type VideoJobState, type VideoJobBilling, type VideoTransportTimings } from './index.js';
 
+/** Operator identity and optional HTTPS policy and support links. */
+export type ServicePolicySettings = {
+  company_name_en: string;
+  company_name_zh: string;
+  address: string;
+  email: string;
+  privacy_url: string;
+  terms_url: string;
+  support_url: string;
+};
+
+export type ServicePolicyAction = 'draft' | 'publish' | 'withdraw';
+export type ServicePolicyConfiguration = {
+  data: {
+    revision: string;
+    published_revision: string | null;
+    updated_at: string | null;
+    edition: string;
+    settings: ServicePolicySettings;
+    payload_capture: 'default' | 'opt-in' | 'disabled';
+  };
+};
+
 /** Deployment display settings only; no credentials or procurement configuration. */
 export type BrandingSettings = {
   display_name: string; default_appearance: 'system' | 'light' | 'dark';
@@ -950,6 +1025,8 @@ export type EPayConfigurationInput = {
 };
 export type NativeProtocolKind = 'messages' | 'responses';
 export type QualifyProviderModelProtocolsInput = {
+  /** Credential revision. expected_revision refers to the saved model. A protocol_apply_conflict means checks ran without applying the new capabilities. Review expenses before authorizing another job. */
+  expected_vendor_revision?: number;
   probe_budget_currency?: 'USD' | 'CNY';
   alias: string;
   protocols?: NativeProtocolKind[];
@@ -1374,6 +1451,7 @@ export type PlatformCustomerServiceReadiness = {
   online_checkout_ready: boolean;
 };
 export type PlatformCustomerReadinessSummary = {
+  /** Compatibility field. Current installations report resale and use account credit policies. */
   operating_mode: 'internal' | 'resale';
   currency_configured: boolean;
   online_checkout_ready: boolean;
@@ -1865,6 +1943,8 @@ export type GatewayActivityEntry = {
   finish_reasons: Array<{ index: number; reason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | 'function_call' }> | null;
   customer_charge_currency: string | null;
   customer_charge_nanos: string | null;
+  /** Current reservation, independent of settlement. Absent on earlier servers. */
+  customer_hold_status?: 'active' | 'closed' | 'none';
   customer_charge_status: 'charged' | 'owner_funded' | 'pending' | 'unpriced' | 'not_charged';
   /** Absent on older servers; null means no recorded classification. */
   failure?: RequestFailure | null;
@@ -3126,6 +3206,20 @@ export class NiuAdminClient {
     };
   }
 
+  /** Platform only. A private draft may be newer than the published revision. */
+  getServicePolicies(options?: RequestOptions): Promise<ServicePolicyConfiguration> {
+    return this.request('/admin/policies', undefined, options);
+  }
+
+  /** Publishing confirms this edition and the operator details for public display. */
+  saveServicePolicies(current: Pick<ServicePolicyConfiguration['data'], 'revision' | 'edition'>,
+    settings: ServicePolicySettings, action: ServicePolicyAction, options?: RequestOptions,
+  ): Promise<ServicePolicyConfiguration> {
+    return this.request('/admin/policies', {
+      expected_revision: current.revision, edition: current.edition, action, settings,
+    }, options, 'PUT');
+  }
+
   getBranding(options?: RequestOptions): Promise<BrandingConfiguration> {
     return this.request('/admin/branding', undefined, options);
   }
@@ -3544,6 +3638,12 @@ export class NiuAdminClient {
 
   private resolveWorkspaceId(scope: TenantScope | string): string {
     return typeof scope === 'string' ? uuid(scope) : (uuid(scope.organizationId), uuid(scope.projectId));
+  }
+
+  /** Resolve a readable key link in one workspace. The response never contains a secret. */
+  lookupWorkspaceKey(scope: TenantScope | string, reference: string, options?: RequestOptions): Promise<{ data: WorkspaceKeyDetail | null }> {
+    if (typeof reference !== 'string' || reference.length > 48) throw new TypeError('Use a workspace key slug');
+    return this.apiRequest(`/workspaces/${this.resolveWorkspaceId(scope)}/keys/lookup/${reviewSlug(reference)}`, undefined, options);
   }
 
   /** Retrieve one workspace API key with its unified limits and 60s usage window. */
@@ -4547,6 +4647,19 @@ export class NiuAdminClient {
     return this.request(`/admin/providers/connections/${uuid(vendorId)}/health`, input, options, 'POST');
   }
 
+  /** Private platform accounting. Follow next_before for older expenses. */
+  listProviderProbeExpenses(connectionId: string, query: { status?: 'pending' | 'reconciled'; before?: string } = {}, options?: RequestOptions): Promise<{ data: ProviderProbeExpense[]; next_before: string | null }> {
+    const params = new URLSearchParams();
+    if (query.status !== undefined) params.set('status', query.status);
+    if (query.before !== undefined) params.set('before', uuid(query.before));
+    const suffix = params.toString();
+    return this.request(`/admin/providers/connections/${uuid(connectionId)}/expenses${suffix ? `?${suffix}` : ''}`, undefined, options);
+  }
+  /** Record a confirmed Provider receipt. Never resends a probe or changes route eligibility. */
+  reconcileProviderProbeExpense(connectionId: string, expenseId: string, receipt: ProviderProbeReceipt, options?: RequestOptions): Promise<{ data: ProviderProbeReconciliation }> {
+    return this.request(`/admin/providers/connections/${uuid(connectionId)}/expenses/${uuid(expenseId)}/reconcile`, receipt, options, 'POST');
+  }
+
   /** Platform-only operational evidence. Follow next_before for older incidents. */
   listProviderConnectionIncidents(connectionId: string, before?: string, options?: RequestOptions): Promise<{ data: ProviderConnectionIncident[]; next_before: string | null }> {
     if (before !== undefined && !/^incident-[1-9][0-9]*$/.test(before)) throw new TypeError('Use the incident reference from the next page cursor');
@@ -5351,6 +5464,7 @@ export class NiuAdminClient {
     }, options, 'PUT');
   }
 
+  /** @deprecated Current installations reject assignment. Use account credit policies. */
   assignPersonalCredentialOwner(configurationId: string, organizationId: string, expectedRevision: number, options?: RequestOptions): Promise<{ assigned: boolean }> {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('expectedRevision must be a positive safe integer');
     return this.request(`/admin/providers/connections/${uuid(configurationId)}/personal-owner`, {

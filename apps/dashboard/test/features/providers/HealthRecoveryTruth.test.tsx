@@ -1,3 +1,4 @@
+import { PlatformCurrencyProvider } from '@/shell/platform-currency';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ConnectionModelHealth from '@/features/providers/components/ConnectionModelHealth';
@@ -8,10 +9,81 @@ import type { ProviderConnection, ProviderModel } from '@/features/providers/api
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('ConnectionModelHealth evidence-only recovery & Retry-After gating', () => {
+  it('separates a saved protocol change from a one-model access grant and blocks stale reviews', async () => {
+    const posts: Record<string, unknown>[] = [];
+    const model = { vendor_id: 'one', alias: 'example', upstream_model: 'upstream', revision: 9, configured_enabled: true };
+    let revision = 10;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/currency')) return Response.json({ data: { currency: 'USD' } });
+      if (url.endsWith('/models')) return Response.json({ data: [{ ...model, revision }] });
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return Response.json({ data: { results: [{ status: 'uncertain', actual_cost_nanos: null }], probe_spent_nanos: 1 } });
+      }
+      return Response.json({ data: [] });
+    }));
+    render(
+      <PlatformCurrencyProvider>
+        <ConnectionModelHealth token="admin" vendorId="one" modelAlias="example" expectedRevision={4} savedRoute={model} />
+      </PlatformCurrencyProvider>,
+    );
+    const button = () => screen.getByRole('button', { name: 'Verify this model' }) as HTMLButtonElement;
+    const review = async () => {
+      await waitFor(() => expect(button().disabled).toBe(false));
+      fireEvent.click(button());
+      const confirmation = screen.getByRole('button', { name: /Confirm verification/ }) as HTMLButtonElement;
+      await waitFor(() => expect(confirmation.disabled).toBe(false));
+      return confirmation;
+    };
+    await review();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await review());
+    await screen.findByText(/The model changed/);
+    expect(posts).toHaveLength(0);
+    revision = 9;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(await review());
+    await screen.findByText(/Final cost pending/);
+    expect(posts).toEqual([expect.objectContaining({
+      aliases: ['example'], limit: 1, expected_revision: 4, expected_model_revision: 9,
+      probe_budget_authorized: true, probe_budget_cap_nanos: 2_000_000,
+    })]);
+  });
+
+  it('keeps an isolated model review bound to the selected mapping, even on a pooled key', async () => {
+    const posts: Record<string, unknown>[] = [];
+    const onChanged = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return Response.json({ data: { results: [{ status: 'skipped_changed' }], probe_spent_nanos: 0 } });
+      }
+      return Response.json({ data: [{ model_alias: 'example', status: 'refused', active_unhealthy: true }] });
+    }));
+    const view = (revision?: number) => (
+      <ConnectionModelHealth token="admin" vendorId="peer" modelAlias="example"
+        expectedRevision={2} expectedModelRevision={revision} onChanged={onChanged} />
+    );
+    const panel = render(view());
+    const button = () => screen.getByRole('button', { name: 'Verify this model' }) as HTMLButtonElement;
+    await screen.findByText(/Refresh the model list/);
+    expect(button().disabled).toBe(true);
+    panel.rerender(view(7));
+    fireEvent.click(button());
+    fireEvent.click(screen.getByRole('button', { name: /Confirm verification/ }));
+    await screen.findByText(/Review the updated model/);
+    expect(posts).toEqual([expect.objectContaining({
+      aliases: ['example'], limit: 1, expected_revision: 2, expected_model_revision: 7,
+    })]);
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(button().disabled).toBe(true);
+  });
+
   it('blocks probing during active upstream Retry-After and never renders manual clear', async () => {
     vi.stubGlobal(
       'fetch',

@@ -17,7 +17,7 @@ WITH anchor AS MATERIALIZED (
     WHERE a.organization_id=$1 AND a.project_id=$2 AND a.dispatched_at IS NOT NULL
       AND CASE WHEN $4='concurrency' THEN a.execution='may_have_executed'
                 AND a.completed_at IS NULL
-                AND a.dispatched_at > statement_timestamp() - interval '10 minutes'
+                AND niu_text_active(a.id, a.dispatched_at, statement_timestamp())
                 AND rf.attempt_id IS NULL
           ELSE a.execution<>'confirmed_not_executed'
             AND NOT(a.execution='confirmed_completed' AND a.usage_confidence='provider_reported'
@@ -36,7 +36,7 @@ WITH anchor AS MATERIALIZED (
                                     a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
                                 END
                             ) IS NULL
-                            AND a.dispatched_at > statement_timestamp() - interval '10 minutes'
+                            AND niu_text_active(a.id, a.dispatched_at, statement_timestamp())
                         )
                         OR COALESCE(
                             a.completed_at,

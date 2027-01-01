@@ -16,24 +16,29 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import PageHeader from '@/components/PageHeader';
+import { formatUserFacingError } from '@/lib/user-facing-error';
 import { formatUnitAtoms, money } from '@/lib/money';
+import { useDashboardContext } from '@/shell/dashboard-context';
+import { confirmedKeyValidationFailure, forgetKeyMutationHint, keyMutationHintKey, readKeyMutationHint, rememberKeyMutationHint, submitKeyMutation, type PendingKeyMutation } from '../mutation-recovery';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { cachedKeyGet, formatMaskedKey, keyRequest, keyStatus, keyLastUsed, peekCachedKeyGet, workspaceKeyPath, workspacePath, type ProjectKey } from '../api';
+import { cachedKeyGet, formatMaskedKey, keyRequest, keyStatus, keyLastUsed, peekCachedKeyGet, workspaceKeyDetailPath, workspaceKeyPath, workspacePath, type ProjectKey, type WorkspaceKeyLookup } from '../api';
 import GatewayActivity from '@/features/executions/components/GatewayActivity';
 import KeyHistoryDialog from './KeyHistoryDialog';
 import KeyLimits from './KeyLimits';
 import KeySettingsEditor from './KeySettingsEditor';
 import ConnectQuickStart from './ConnectQuickStart';
+import { quickStartForKey } from '../quick-start';
+import type { Model } from '@/shell/dashboard-context';
 
 type Scope = { organizationId: string; projectId: string };
 
 export default function KeyDetailView({ token, models, canWrite, canConfigureSpending = false, initialScope, initialData }: {
   token: string;
-  models: string[];
+  models: Model[];
   canWrite: boolean;
   canConfigureSpending?: boolean;
   initialScope: Scope | null;
-  initialData?: { data: ProjectKey[] };
+  initialData?: WorkspaceKeyLookup;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const { currency: platformCurrency } = usePlatformCurrency();
@@ -54,12 +59,18 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
   const root = workspacePath(location.pathname);
   const collectionPath = initialScope ? workspaceKeyPath(initialScope.projectId) : '';
   const adminCollectionPath = collectionPath;
-  const scopeIdentity = JSON.stringify([token, collectionPath]);
-  const initialCachedKeys = collectionPath ? peekCachedKeyGet<{ data: ProjectKey[] }>(token, collectionPath) ?? initialData : undefined;
-  const [keys, setKeys] = useState<ProjectKey[]>(() => initialCachedKeys?.data ?? []);
-  const [loadedScope, setLoadedScope] = useState(() => (initialCachedKeys ? scopeIdentity : ''));
+  const dashboard = useDashboardContext();
+  const hintKey = keyMutationHintKey(dashboard?.session?.operator?.id ?? 'installation', `${initialScope?.organizationId ?? ''}:${initialScope?.projectId ?? ''}`);
+  const rotation = useRef<PendingKeyMutation | null>(null);
+  const rotationController = useRef<AbortController | null>(null);
+  const [replacementSlug, setReplacementSlug] = useState('');
+  const detailPath = initialScope ? workspaceKeyDetailPath(initialScope.projectId, keyId) : null;
+  const scopeIdentity = JSON.stringify([token, detailPath]);
+  const initial = detailPath ? peekCachedKeyGet<WorkspaceKeyLookup>(token, detailPath) ?? initialData : undefined;
+  const [record, setRecord] = useState<ProjectKey | null>(() => initial?.data ?? null);
+  const [loadedScope, setLoadedScope] = useState(() => initial || !detailPath ? scopeIdentity : '');
   const revokeController = useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState(() => Boolean(collectionPath && !initialCachedKeys));
+  const [loading, setLoading] = useState(() => Boolean(detailPath && !initial));
   const [error, setError] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -95,41 +106,39 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
     setEditing(false);
     setConnectOpen(false);
     setRevealedSecret('');setSecretVisible(false);setCopiedSecret(false);
-    return () => { revokeController.current?.abort(); };
+    setRotatedSecret('');setReplacementSlug('');rotation.current = null;
+    return () => { revokeController.current?.abort(); rotationController.current?.abort(); };
   }, [token, collectionPath, keyId]);
 
   useEffect(() => {
-    if (initialData && revision === 0) {
-      setKeys(initialData.data);
+    if (!detailPath) {
+      setRecord(null);
       setLoadedScope(scopeIdentity);
       setLoading(false);
+      return;
     }
-  }, [initialData, revision, scopeIdentity]);
-
-  useEffect(() => {
-    if (!collectionPath) { setLoading(false); return; }
     const controller = new AbortController();
-    const cached = revision === 0 ? peekCachedKeyGet<{ data: ProjectKey[] }>(token, collectionPath) : undefined;
-    if (cached) {
-      setKeys(cached.data);
-      setLoadedScope(scopeIdentity);
-      setLoading(false);
-    } else if (loadedScope !== scopeIdentity) {
-      setLoading(true);
-    }
     setLoadFailed(false);
     setError('');
-    void cachedKeyGet<{ data: ProjectKey[] }>(token, collectionPath, {
+    void cachedKeyGet<WorkspaceKeyLookup>(token, detailPath, {
       signal: controller.signal,
       force: revision > 0,
     })
-      .then(result => { if (!controller.signal.aborted) {setKeys(result.data);setLoadedScope(scopeIdentity);} })
-      .catch(cause => { if (!controller.signal.aborted) {setLoadFailed(true);setError(cause instanceof Error ? cause.message : 'Could not load this key.');} })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setRecord(data);
+        setLoadedScope(scopeIdentity);
+      })
+      .catch(cause => {
+        if (controller.signal.aborted) return;
+        setLoadFailed(true);
+        setError(formatUserFacingError(cause, 'Could not load this key.'));
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [collectionPath, keyId, token, revision, scopeIdentity]);
+  }, [detailPath, token, revision, scopeIdentity]);
 
-  const key = !loadFailed && loadedScope === scopeIdentity ? keys.find(item => item.slug === keyId || item.id === keyId) : undefined;
+  const key = !loadFailed && loadedScope === scopeIdentity && (record?.slug === keyId || record?.id === keyId) ? record : null;
 
   useEffect(() => {
     if (key?.slug && key.slug !== keyId) navigate({pathname: `${root}/keys/${encodeURIComponent(key.slug)}`, search:location.search, hash:location.hash}, {replace:true, state: location.state});
@@ -161,7 +170,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
 
   function updateKey(updated: ProjectKey) {
     if (!key) return;
-    setKeys(current => current.map(item => item.id === key.id ? { ...item, ...updated } : item));
+    setRecord(current => current?.id === key.id ? { ...current, ...updated } : current);
   }
 
   async function revoke() {
@@ -173,32 +182,62 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
     try {
       await keyRequest<void>(token, `${collectionPath}/${encodeURIComponent(key.id)}`, 'DELETE', undefined, controller.signal);
       if (controller.signal.aborted) return;
-      setKeys(current => current.map(item => item.id === key.id ? { ...item, revoked: true } : item));
+      setRecord(current => current?.id === key.id ? { ...current, revoked: true } : current);
+      setRevealedSecret('');
+      setSecretVisible(false);
+      dashboard?.forgetChatKey?.(key.id);
       setConfirmRevoke(false);
       setNotice('Key revoked. Requests using it will be rejected.');
     } catch (cause) {
-      if (!controller.signal.aborted) setRevokeError(cause instanceof Error ? cause.message : 'Could not revoke this key.');
+      if (!controller.signal.aborted) setRevokeError(formatUserFacingError(cause, 'Could not revoke this key.'));
     } finally {
       if (!controller.signal.aborted) setRevoking(false);
     }
   }
 
   async function rotate() {
-    if (!canWrite || !adminCollectionPath || !key || rotating) return;
+    if (!canWrite || !adminCollectionPath || !key || key.revoked || key.expired || rotating) return;
+    const previous = rotation.current ?? readKeyMutationHint(hintKey);
+    const request: PendingKeyMutation = {
+      version: 1,
+      requestId: previous?.action === 'rotate' && previous.keyId === key.id ? previous.requestId : crypto.randomUUID(),
+      action: 'rotate', keyId: key.id, label: key.name,
+    };
+    const controller = new AbortController();
+    rotationController.current = controller;
+    rotation.current = request;
+    rememberKeyMutationHint(hintKey, request);
     setRotating(true);
     setRotateError('');
+    setRevealedSecret('');
+    setSecretVisible(false);
     try {
-      const result = await keyRequest<{token?: string; secret_available?: boolean}>(token, `${adminCollectionPath}/${encodeURIComponent(key.id)}/rotate`, 'POST');
-      if (!result.token) throw new Error('The replacement secret was not returned. Reload the key before retrying.');
-      setRotatedSecret(result.token);
-      setRevealedSecret(result.token);
+      const result = await submitKeyMutation(token, adminCollectionPath, request, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.kind === 'unconfirmed') {
+        setRotateError(uiT("No completed result was found yet. The request may still be processing."));
+        return;
+      }
+      forgetKeyMutationHint(hintKey, request.requestId);
+      rotation.current = null;
+      dashboard?.forgetChatKey?.(key.id);
+      setRecord(current => current?.id === key.id ? { ...current, revoked: true } : current);
+      setReplacementSlug((result.kind === 'issued' ? result.issued.key : result.key)?.slug ?? '');
+      if (result.kind === 'issued') setRotatedSecret(result.issued.token);
       setConfirmRotate(false);
       setNotice('Key rotated. The previous secret no longer works.');
       setRevision(value => value + 1);
     } catch (cause) {
-      setRotateError(cause instanceof Error ? cause.message : 'Could not rotate this key.');
+      if (controller.signal.aborted) return;
+      if (confirmedKeyValidationFailure(cause)) {
+        rotation.current = null;
+        forgetKeyMutationHint(hintKey, request.requestId);
+        setRotateError(formatUserFacingError(cause, 'Could not rotate this key.'));
+      } else {
+        setRotateError(uiT("Rotation is unconfirmed. Retrying will check the same request.", "轮换结果尚未确认。重试将沿用同一请求。"));
+      }
     } finally {
-      setRotating(false);
+      if (!controller.signal.aborted) setRotating(false);
     }
   }
 
@@ -209,8 +248,8 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
     if (!collectionPath) return null;
     try {
       setError('');
-      const res = await keyRequest<ProjectKey & { data?: ProjectKey[] }>(token, `${collectionPath}/${encodeURIComponent(key.id)}?reveal=true`, 'GET');
-      const secret = res?.token ?? res?.data?.find(item => item.id === key.id)?.token ?? null;
+      const res = await keyRequest<ProjectKey>(token, `${collectionPath}/${encodeURIComponent(key.id)}?reveal=true`, 'GET');
+      const secret = res?.id === key.id ? res.token : null;
       if (!secret) {
         setError('This key was created before secret reveal was enabled. Rotate the key once to enable reveal and copy.');
         return null;
@@ -218,7 +257,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
       setRevealedSecret(secret);
       return secret;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not reveal this API key.');
+      setError(formatUserFacingError(cause, 'Could not reveal this API key.'));
       return null;
     }
   }
@@ -264,7 +303,9 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
     {(loading || (Boolean(collectionPath) && loadedScope !== scopeIdentity && !loadFailed)) && !key && <section className="key-detail-card border-0 bg-transparent p-0 shadow-none"><FormSectionSkeleton fields={3} label={uiT("Loading key…")} /></section>}
     {!loading && !loadFailed && loadedScope === scopeIdentity && !key && <section className="key-detail-card key-not-found border-0 bg-muted/40 p-6 shadow-none"><KeyRound size={20} /><strong>{uiT("This key could not be found or accessed in this workspace.")}</strong><Link to={`${root}/keys`}>{uiT("Return to keys")}</Link></section>}
     {key && <>
-      {(key.revoked || key.expired) && <Alert className="mb-4"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{key.revoked ? uiT("This API key was revoked and cannot send new requests.", "此 API 密钥已撤销，无法发送新请求。") : uiT("This API key has expired and cannot send new requests.", "此 API 密钥已过期，无法发送新请求。")}</span>{canWrite && initialScope && <Button asChild variant="outline" size="sm"><Link to={`${root}/keys`} state={{createKey: true}}>{uiT("Create replacement key", "创建替代密钥")}</Link></Button>}</AlertDescription></Alert>}
+      {(key.revoked || key.expired) && <Alert className="mb-4"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{key.revoked ? uiT("This API key was revoked and cannot send new requests.", "此 API 密钥已撤销，无法发送新请求。") : uiT("This API key has expired and cannot send new requests.", "此 API 密钥已过期，无法发送新请求。")}</span>{canWrite && initialScope && <Button asChild variant="outline" size="sm">{replacementSlug
+        ? <Link to={`${root}/keys/${encodeURIComponent(replacementSlug)}`}>{uiT("Open replacement key", "查看新密钥")}</Link>
+        : <Link to={`${root}/keys`} state={{createKey: true}}>{uiT("Create replacement key", "创建替代密钥")}</Link>}</Button>}</AlertDescription></Alert>}
       <section className="key-detail-card border-b border-border/70 bg-transparent px-0 py-5 shadow-none" aria-label={uiT("API key details")}>
         <h2 className="sr-only">{key.name}</h2>
         <dl className="key-detail-facts">
@@ -304,7 +345,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
         key={`${token}:${key.id}`}
         compact
         token={token}
-        models={models}
+        models={models.map(model => model.id)}
         initialScope={initialScope}
         preferredKeyId={key.id}
         preferredKeySlug={key.slug}
@@ -324,15 +365,12 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
           <DialogHeader>
             <DialogTitle>{uiT("Connect with this API key", "使用此 API 密钥接入")}</DialogTitle>
             <DialogDescription>
-              {revealedSecret || key.token
-                ? uiT("Snippets below are pre-filled with this key and the current workspace endpoint.", "下方示例已自动填入此密钥与当前端点地址。")
-                : uiT("Reveal the key above to pre-fill it, or set NIU_API_KEY in your environment.", "可先在密钥详情中显示密钥以自动填入，或在环境变量中设置 NIU_API_KEY。")}
+              {uiT('Only callable models and protocols allowed by this key are shown.', '仅展示此密钥获准调用的可用模型和协议。')}
             </DialogDescription>
           </DialogHeader>
           <ConnectQuickStart
-            apiKey={revealedSecret || key.token || undefined}
             baseUrl={`${window.location.origin}${import.meta.env.BASE_URL.replace(/\/$/, '')}/v1`}
-            model={key.allowed_models.find(item => item !== '*') ?? models[0] ?? ''}
+            example={quickStartForKey(models, key)}
           />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setConnectOpen(false)}>
@@ -351,7 +389,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
             key={`${key.id}:${key.revision ?? 0}`}
             token={token}
             projectKey={key}
-            models={models}
+            models={models.map(model => model.id)}
             canWrite={canWrite}
             canConfigureSpending={canConfigureSpending}
             metadataPath={`${collectionPath}/${encodeURIComponent(key.id)}`}

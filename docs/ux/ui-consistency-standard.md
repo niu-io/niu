@@ -22,14 +22,14 @@ Authentication detours preserve the approved sign-in destination. Field validati
 
 This document defines the mandatory, product-wide UI and interaction standards for the Niu dashboard. Every new or modified page, dialog, menu, composer, and status surface must conform to these rules so the product looks and behaves as one coherent system rather than a collection of ad-hoc overrides.
 
-In narrow headers, truncate the parent breadcrumb before clipping a short current page title. When the parent and separator are hidden on mobile, give the current title the full breadcrumb width. Keep the workspace picker and page actions reachable.
+In narrow headers, truncate the parent breadcrumb before clipping a short current page title. When the parent and separator are hidden on mobile, give the current title the full breadcrumb width. Keep the workspace picker and page actions reachable. In nested workspace views on phones the brand already links home. Retain the picker, section link, separator and current title without overlapping text. Check their individual bounds even when the page fits the viewport.
 
 ## 1. Visual System & Semantic Tokens
 
 - **Single token source**: Define brand, surface, text, border, and elevation tokens in [`branding/tokens.css`](../../branding/tokens.css) and import them in [`apps/dashboard/app/styles.css`](../../apps/dashboard/app/styles.css) alongside [foundation styles](../../apps/dashboard/app/styles/foundation.css). Never hardcode one-off hex colors in feature stylesheets or JSX.
 - **Brand primary & contrast**: Primary actions use burnt orange-brown (`#B3471A` light / `#B84B1C` dark) with warm near-white foreground (`#FFFBF7`) for crisp readability. On dark surfaces, text links and inline error copy use `--primary-ink` and `--destructive-ink` rather than low-contrast button fill tones.
 - **Warm-stone surfaces & subtle separation**: Follow Manus-style surface restraint — separate navigation, canvas, and sections with subtle solid background tones and spacing (`#FAF9F7` / `#F3F1ED` light, `#191716` / `#221F1D` dark) rather than repeated bordered cards or decorative shadows. Reserve elevation (`--shadow-composer`, `--shadow-panel`) for floating composers, popovers, menus, and dialogs.
-- **Logo-inspired architectural canvas watermark**: Outer warm-stone `--background` canvases apply a restrained, large-scale blind-embossed swirling arc watermark (`apps/dashboard/app/assets/canvas-swirl-motif.svg`) derived from the canonical 7-blade Niu mark, rendered via CSS `mask-image` and theme-adaptive `--canvas-motif-ink*` tokens (`color-mix(in srgb, var(--foreground) ..., transparent)`). Full-canvas entry surfaces (`.dashboard-login`, `.route-loading`, standalone `.route-error`) frame the centered card with a balanced dual-corner diagonal composition; operating chrome (`.app-shell` sidebar rail and `.public-models-shell` outer frame) uses a single whisper-quiet corner accent. Elevated `--card` work sheets (`.main-panel`, `.public-models-main`, `.dashboard-login-card`) stay completely clean, and `@media print` suppresses all canvas watermarks.
+- **Canvas watermark** — Use only the seven solid blades of the Niu mark in `apps/dashboard/app/assets/canvas-swirl-motif.svg`. Crop the SVG close to the blade tips so the oversized motif extends beyond the viewport edges. Keep each blade uniformly tinted. Omit outlines, rings, gradients, framing rectangles and extra curves. The CSS mask takes its faint color from the theme’s `--canvas-motif-ink*` tokens. Entry, loading and standalone error screens share one composition. Size the lower-left mark to the viewport width (up to 1680 px) and let it extend even further on phones. Crop at the screen edges and keep a lighter echo at the upper right. The sidebar, mobile drawer and public model catalog use a single cropped corner. Target the drawer via `.niu-workspace-sidebar-mobile` and preserve its fixed positioning. The shared Sidebar overrides the Sheet slot. Keep elevated work surfaces and printed pages clear of the motif.
 - **Sidebar hierarchy**: Active navigation items use a clear, unmistakable fill (`#E8E3DC` light / `#2F2A26` dark) with medium-semibold ink (`--sidebar-accent-foreground`).
 - **Concise Chinese labels**: Use the shortest unambiguous Chinese noun or verb for navigation, buttons, field labels, statuses, and headings. Do not retain qualifier phrases already established by the section, icon, or entity name (`在对话中试用` → `试用`; `外观与语言` → `外观`; `成员管理` → `成员`; `额度与充值` → `额度`; `保存更改` → `保存`; `版本发布说明` → `发布说明`). Keep entity, authorization, scope, and financial terms intact, and keep the English label coherent with the Chinese action. Explanatory and metric labels stay complete when the short form would be ambiguous (`可用余额`, `账面余额`, `请求预留`, `已关闭`).
 
@@ -40,6 +40,10 @@ The shared header tab strip keeps its selected tab fully visible on direct entry
 Empty workspace Logs and Usage link writers directly to key creation when no key is active. Readers see the missing prerequisite without a mutation action. Filtered empty results offer filter recovery.
 
 Customer and API key directories keep their primary creation action visibly labeled at every width. The key directory shows one creation action even when an active filter hides historical keys.
+
+Pointer hover, keyboard focus and scrolling across links must never fetch the full workspace key directory. Key list prefetch uses the same first page as the route loader with all statuses and a limit of 50. Preserve the selected status when following the next cursor. Key detail data loads on navigation. The loader and detail view share one masked, workspace-scoped lookup for the exact readable link. Never download the directory to resolve a key, including on refresh, revoked or missing links. Keep reveal and replacement secrets separate from lookup data and discard them when the target changes.
+
+Key creation and rotation use the same durable request identity in every view. After an ambiguous reply, look up that request before offering a retry. Link to the saved key after recovery. A masked replay must never trigger an automatic replacement or secret reveal.
 
 ## 2. Stable Dialog Frames & In-Control Loading
 
@@ -122,6 +126,7 @@ A filtered registration queue with zero results shows the relevant empty title. 
 - Delete superseded legacy CSS classes immediately when migrating a feature to a shared component (e.g., no dead `.video-composer*` rules once unified onto `GenerationComposer`).
 - Keep full-width management canvases without page-level `max-width`; reserve readable column widths strictly for the Generations transcript and composer.
 - **One design layer**: Shared page gutters, header-tab placement, dialog framing, title leading, close-control space, and surface tokens belong to the shell, global stylesheet, or installed primitives. Feature code composes those defaults with tokens and utilities; it must not hand-build a parallel surface, re-declare the same dialog `max-h`/`overflow` per call site, or add a page-specific CSS patch to correct a primitive. When several pages need the same visual behavior, fix the owning primitive/global rule once and remove the local overrides.
+- **Model card identity** — Public and workspace model cards pair the bundled developer logo with a readable, wrapping title. Use the neutral mark for unknown developers. Keep the exact API ID visible once and omit descriptions that only restate the name. Preserve pinned names and leading zeroes in snapshot labels. Resolve duplicate titles across the full catalog before filtering, using versions or route qualifiers so each route stays identifiable in search, details, pricing, and the model picker. Group input and output formats separately from feature badges and keep prices and limits readable on narrow screens.
 - **Responsive multi-column catalog grids**: Full-width canvases must distribute browsable item directories (such as the public and workspace Models catalog and `CardGridSkeleton`) into a responsive multi-column card grid (`repeat(auto-fill, minmax(min(100%, 352px), 1fr))`) with equal-height cards and a consistent 3-tier vertical rhythm (header with icon + title + capability tags, clamped body summary, bottom-aligned pricing/context + action footer) rather than cramping cards at sub-300px widths or stretching individual model cards across the full desktop width. Evaluate spatial ergonomics, scan density, and visual balance across desktop, ultrawide, tablet, and mobile viewports during every review.
 
 ## 7. Delivery Verification Checklist
@@ -171,9 +176,11 @@ Display API key last use as localized relative time in the directory and detail 
 
 Do not partition navigation, settings, billing, or Provider setup into `"Internal use"` vs. `"Resale"` modes. Represent self-use and internal postpaid accounts via `unlimited_credit` (`无限授信`), exposing three explicit `aria-pressed` choices (`Prepaid ($0)` / `Credit limit` / `Unlimited credit`) in `CreditEditor` and suppressing `Insufficient funds` alerts on `unlimited_credit` accounts. Keep default Standard Pricing aligned at or above Provider purchase rates across all 5 text dimensions (`prompt`, `completion`, `cached_prompt`, `cache_write_prompt`, `reasoning_completion`) and all `context_tiers` (honoring null-fallback semantics via `floorSellingScheduleToPurchase` and conservative max-rate upstream extraction), provide a `Below purchase cost` filter + 1-click bulk alignment dialog on `/admin/pricing` and live below-cost warnings inside `TextStandardEditor` and the model cost editor, and never emit `below_cost` (`Below purchase cost`) warnings when unit rates are equal (`100%` no discount) or when active supply is absent. For active supply with comparable rates, use the exact saved selling and purchase amounts in each band. A zero selling rate against a one-nanounit purchase rate has a negative unit spread.
 
+A shared Provider connection must preserve the requested funding boundary. Omit direct ownership fields for new connections and reject unsupported owner intent before saving or discovering models. After a grant correction or a credit policy change, every gateway must report the committed funding status on the next read. Keep setup eligibility, spendable balance and online payment availability separate.
+
 Non-spending workspace configuration and inspection (creating/editing API keys, configuring guardrails/limits/routing/evaluations/events, reading billing/rates/history) MUST remain usable even when online checkout is unconfigured; gate only actual model invocation and paid dispatch on payment readiness, surface localized funding alerts on customer workspaces (`WorkspaceFundingBanner`), and surface unmistakable blocked-account banners, per-row badges, filters, and 1-click funding actions in Admin Customers (`/admin/customers` and `/admin/customers/:id`) and post-approval registration review.
 
-Never silently disable a confirmation checkbox or primary submit button without an adjacent blocker explanation and clickable recovery actions. On `/connect`, use one unified centered panel (`max-w-[600px]`) inside the `.dashboard-login` shell, preflight workspace model availability upfront, default to `Allow model calls` across all workspace models (`["*"]`) with a 30-day lifetime (supporting up to 365 days or non-expiring until revoked), and whenever 0 models are available or permissions block approval, offer direct clickable exits (configure models/Providers in a new tab, re-check available models, continue without model calls, and switch account preserving `?code=`).
+Never silently disable a confirmation checkbox or primary submit button without an adjacent blocker explanation and clickable recovery actions. On `/connect`, use one unified centered panel (`max-w-[600px]`) inside the `.dashboard-login` shell, preflight workspace model availability upfront, default to discovery only with a 30-day lifetime (supporting up to 365 days or non-expiring until revoked), and whenever 0 models are available or permissions block approval, offer direct clickable exits (configure models/Providers in a new tab, re-check available models, continue without model calls, and switch account preserving `?code=`).
 
 Multi-mode creation and configuration dialogs MUST follow top-down causal order: place the primary mode/type selector (such as `Account type`: `Personal account` / `New organization` / `Join organization` in `CreateCompany`, `Credit mode` in `CreditEditor`, or `Pricing input mode` in `CustomerCustomPriceDialog`) at the top of the form using explicit `aria-pressed` `<Button variant="outline">` choices before any mode-dependent fields — never below dependent inputs or under a bottom divider. Keep separate state variables and distinct form inputs for distinct semantic entities (`organizationName` vs. `personName`), preserve user-entered personal and organization details across mode switches without clearing or aliasing them, and pass `personName` (defaulting to the email prefix, never `organizationName`) when creating an organization owner or member identity.
 
@@ -385,6 +392,8 @@ For imported models, price lookup alone carries no spending authority. Show the 
 
 ### Provider model recovery
 
+Before paid protocol verification, explain that saving new capabilities preserves prices and pauses traffic on that route until access is verified again. Require a clean editor. Use the saved model revision and capabilities from the receipt for the next edit. Identify the exact model and key before requesting a separate, bounded access check. Review, refresh, dismissal and cancellation are read-only. Never authorize an access check as a side effect of saving protocols. Show the final cost at full precision or indicate that settlement is pending.
+
 Keep the model and key in context when reviewing upstream access. Show the provider response category, the next action, and any mandatory wait before requesting consent. Opening or refreshing a status view is read-only. A model action must send exactly one alias and the displayed credential revision. Only a separate key action can request multiple models. Report the submitted run's currency even after the next limit changes. Use one page-level primary action, with secondary controls for repeated rows. Unknown meters must never inherit a known meter label.
 
 Keep one-time verification and automatic rate-limit recovery separate. Show the affected key, shared limit, currency, duration, non-renewal and reservation basis before authorization. Show remaining authorization and expiry next to revocation. Refreshing or dismissing the panel cannot authorize spending.
@@ -410,6 +419,8 @@ Display unpriced dimensions in the model picker, cost review and individual veri
 A fixed charge per completed text request is a separate currency amount. Show it independently of per-million token prices in cost review, selling price, activation and payable details. Never infer a free request from zero token prices. When verification would exceed its consented cap, preserve the quote, show the required amount and leave the next limit choice to the operator.
 
 When opening a workspace model trial, respect an explicitly requested key. If a draft restores a key scoped to another model, reuse an authorized key from the current workspace before offering to create a new one.
+
+When a saved model or connection changes during an approved check, identify any skipped request and direct the operator to review the updated configuration. Show the cost of completed checks separately. If capabilities cannot be applied after a paid check, direct the operator to recorded expenses and disable the stale action until the model is reopened. Keep recovery explicit and preserve the original spending limit. Never retry a paid check automatically after an edit. The isolated-model action retains the saved model revision from the row the operator opened, including on a pooled credential. If the revision is unavailable, ask for a list refresh before enabling verification.
 
 After a key change, keep a direct path from the key to its paused models even if all probes succeeded. Let administrators correct text costs while a price remains paused. Saving a correction must preserve the pause and customer price. Show the revised rates before explicit activation, and authorize only the revision reviewed.
 
@@ -477,3 +488,38 @@ Model editing must preserve the selected key and model through save and review. 
 - Price-source sync polling MUST recover from transient fetch failures via bounded automatic retries plus an explicit manual check/resume action so the UI never freezes in `Syncing…`, and fixed-amount editors MUST show the source currency without trailing empty separators.
 - Use one Provider settings dialog with a DropdownMenu for API or Document and a public HTTPS URL. Warn before a source change clears estimates and overrides. Never reuse fixed amounts across currencies.
 - Batch cost reviews start with no selection. Show current and proposed amounts in the same currency and unit, preserve paused offers, and distinguish saved rows from unconfirmed rows if the batch stops.
+
+### Commercial discovery, approval and receipts
+
+- Derive interface filters, badges and examples from the same explicit API
+  capabilities. Treat text output as a modality. A callable model, key scope
+  and protocol grant must agree before showing an invocation example. Use
+  environment variables for credentials in every copied snippet.
+  The Codex CLI example selects the Responses endpoint and disables hosted
+  web search for that invocation. Keep user profile settings unchanged.
+  Use the effective gateway output limit on the model card, in its details
+  and in copied examples. Fall back to catalog metadata when needed. Bound
+  each Claude Code example using `CLAUDE_CODE_MAX_OUTPUT_TOKENS`.
+  Match the heading to the active client or API. Wrap long example lines
+  on narrow screens without inserting breaks into the copied text.
+- Show the amount and provenance of inherited cache and reasoning rates
+  within the applicable tier. Reserve “Free” for a complete zero tariff.
+  Keep long names, exact rates, currency and units readable together at
+  320, 375 and 390 pixels, including after reloading a filtered catalog.
+- Start agent authorization with billable calls and delegated management
+  unchecked. Let people review the payer, shared limits, models, interfaces
+  and duration before signing. Changing any boundary clears confirmation.
+  A client-provided task description conveys no authority.
+- Link to both operator documents from sign-in, registration, authorization,
+  model discovery and funding. Label samples, missing support details and
+  external replacements. Preview each language with the same operator
+  fields used for publication. Keep drafts private and separate deployment
+  settings from the versioned text.
+- For unresolved charges, distinguish settlement from an active hold.
+  Include a copyable public request reference and an available support
+  channel. Render missing values as unknown. Keep internal identifiers and
+  procurement amounts out of the customer view.
+- Keep the workspace creation action keyboard accessible in both locales,
+  including on small screens. Restore focus on dismissal. Limit installation
+  controls to authorized sessions and make permission and loading errors
+  recoverable without displaying invented configuration.

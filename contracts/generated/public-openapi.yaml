@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.14
+  version: 0.4.15
   description: >
     Model inference and management APIs for Niu. Browse the resource groups in
     the sidebar,
@@ -2825,9 +2825,10 @@ paths:
         cannot decide. Approval validates model aliases (or explicit wildcard
         ['*'] for all workspace models) and stores explicit scope, financial
         boundary and credential lifetime (60 seconds up to 365 days, or explicit
-        null until revoked); it does not return a credential. State transition
-        is one-time, with expiry and active approver checks. Existing workspace
-        billing constraints still apply. No-store.
+        null until revoked); it does not return a credential. Management
+        permissions require explicit selection from the original request. State
+        transition is one-time, with expiry and active approver checks. Existing
+        workspace billing constraints still apply. No-store.
       security:
         - bearerAuth: []
       x-niu-implementation: implemented
@@ -2960,9 +2961,9 @@ paths:
                       - evaluations:read
                       - evaluations:write
                       - activity:read
-                  description: Optional narrowed management capabilities approved by the human
-                    reviewer. When omitted, requested capabilities are
-                    preserved.
+                  description: Only capabilities explicitly approved by the reviewer are granted.
+                    They must be a subset of the requested permissions. Omission
+                    or an empty list grants none.
       tags:
         - Authentication
       x-niu-authority:
@@ -3267,6 +3268,33 @@ paths:
       responses:
         "200":
           description: data.currency is an ISO currency code, or null before setup.
+      tags:
+        - Branding and settings
+      x-niu-authority:
+        audience: public
+        principals:
+          - anonymous
+        required_capability: public
+        scope: installation
+  /api/v1/public/policies:
+    get:
+      operationId: getPublicPolicies
+      summary: Read the published operator and service policies
+      description: Anonymous. When no current edition is published, revision 0
+        contains example names with empty contact and links. Drafts and audit
+        identities are private. Empty privacy and terms URLs use /privacy and
+        /terms. Empty support URL means no dedicated refund link.
+      security: []
+      x-niu-implementation: implemented
+      responses:
+        "200":
+          description: Policy snapshot with the current payload capture mode.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServicePolicyConfiguration"
+        "503":
+          description: Storage unavailable.
       tags:
         - Branding and settings
       x-niu-authority:
@@ -15174,11 +15202,13 @@ paths:
       description: "Server-to-server callback; no installation or workspace bearer
         token is required. Verifies the signature over the original request
         bytes before parsing JSON, then requires an existing merchant-bound
-        order and its saved checkout session. Paid evidence must match the saved
-        session, amount, currency and configured live mode. Settlement is
-        idempotent. Creating a checkout or visiting its return URL does not
-        credit a balance. Unsupported or unrelated events are rejected rather
-        than silently acknowledged. Maximum request body: 262144 bytes."
+        order. An unbound creation claim also requires an independent merchant
+        query with the original configuration before saving the session. Paid
+        evidence must match the saved session, amount, currency and configured
+        live mode. Settlement is idempotent. Creating a checkout or visiting its
+        return URL does not credit a balance. Unsupported or unrelated events
+        are rejected rather than silently acknowledged. Maximum request body:
+        262144 bytes."
       security: []
       x-niu-implementation: implemented
       parameters:
@@ -19623,6 +19653,10 @@ paths:
                             - pending
                             - paid
                             - closed
+                        creation_unconfirmed:
+                          type: boolean
+                          description: A Stripe checkout creation was claimed without a confirmed merchant
+                            reference.
                         checkout_url:
                           type:
                             - string
@@ -19786,6 +19820,10 @@ paths:
                           - pending
                           - paid
                           - closed
+                      creation_unconfirmed:
+                        type: boolean
+                        description: A Stripe checkout creation was claimed without a confirmed merchant
+                          reference.
                       checkout_url:
                         type:
                           - string
@@ -20016,6 +20054,10 @@ paths:
                           - pending
                           - paid
                           - closed
+                      creation_unconfirmed:
+                        type: boolean
+                        description: A Stripe checkout creation was claimed without a confirmed merchant
+                          reference.
                       checkout_url:
                         type:
                           - string
@@ -20093,14 +20135,18 @@ paths:
       summary: Independently reconcile a saved payment
       description: Installation administrator or organization-wide billing
         owner/admin. Queries the original configured merchant under bounded
-        query admission. Exact verified paid evidence funds atomically once;
-        verified closed evidence records closure without funding. Never creates
-        a checkout or automatically retries. Already paid or closed orders
-        return their durable status without requiring merchant configuration or
-        an upstream query. A successful response reports durable status, not
-        necessarily paid. EPay query recovery is unsupported (501); signed
-        notifications remain available. Merchant activation and received-cash
-        funding require separate deployment evidence.
+        query admission. For an unbound Stripe creation claim a platform
+        administrator may supply the Checkout Session identifier from the
+        merchant dashboard in Stripe-Checkout-Session. It is only a lookup hint.
+        The original configuration and an independent merchant response must
+        match before binding. Exact verified paid evidence funds atomically
+        once; verified closed evidence records closure without funding. Never
+        creates a checkout or automatically retries. Already paid or closed
+        orders return their durable status without requiring merchant
+        configuration or an upstream query. A successful response reports
+        durable status, not necessarily paid. EPay query recovery is unsupported
+        (501); signed notifications remain available. Merchant activation and
+        received-cash funding require separate deployment evidence.
       responses:
         "200":
           description: Saved top-up status; checkout and pending status confer no spending
@@ -20143,6 +20189,10 @@ paths:
                           - pending
                           - paid
                           - closed
+                      creation_unconfirmed:
+                        type: boolean
+                        description: A Stripe checkout creation was claimed without a confirmed merchant
+                          reference.
                       checkout_url:
                         type:
                           - string
@@ -20199,6 +20249,14 @@ paths:
         "503":
           description: Durable storage unavailable
       parameters:
+        - name: Stripe-Checkout-Session
+          in: header
+          required: false
+          description: Platform administrator recovery hint for an unbound Stripe order.
+            Never used as evidence of payment.
+          schema:
+            type: string
+            maxLength: 255
         - name: organization
           in: path
           required: true
@@ -21388,6 +21446,23 @@ paths:
                             - "null"
                           description: OpenRouter-compatible per-token decimal string pricing derived from
                             customer_pricing, always tagged with currency.
+                        candidate_pricing:
+                          type:
+                            - object
+                            - "null"
+                          description: Distinct selling schedules of eligible candidate-priced routes. The
+                            first schedule belongs to the displayed
+                            representative. The selected candidate determines
+                            the actual price at admission.
+                          properties:
+                            basis:
+                              const: selected_candidate
+                            billing_mode:
+                              type: string
+                            schedules:
+                              type: array
+                              items:
+                                type: object
                         customer_pricing:
                           anyOf:
                             - $ref: "#/components/schemas/WorkspaceCustomerModelPrice"
@@ -21820,8 +21895,6 @@ paths:
                 format: uuid
         "503":
           description: Durable storage or configured route unavailable.
-            guardrail_output_busy identifies exhausted full-output collection
-            capacity before admission or dispatch.
           headers:
             x-niu-attempt-id:
               description: Niu attempt UUID, available once an attempt has been dispatched.
@@ -21836,42 +21909,38 @@ paths:
               schema:
                 type: string
                 format: uuid
-      x-niu-status: "Basic chat is implemented for configured native provider routes.
-        Local buffered_full output rules support single-choice plain text
-        streaming: retain the real upstream stream until terminal evidence,
-        inspect the complete bounded output, then emit compatible sanitized
-        chunks. Required output withholding emits a guardrail_output_withheld
-        SSE error without [DONE]; known executed usage remains billable. Text
-        buffering is limited to 1 MiB and total stream bytes to 2 MiB, with four
-        concurrent collectors per process. Output rules with tools or structured
-        format remain unsupported. Observation-only plain-text streams preserve
-        delivery and asynchronously record clear, matched or indeterminate
-        without transforming output. Mandatory and observation rules compose
-        across workspace/key scopes. Optional collection and inspection have
-        separate bounded capacity; observation overload does not deny the
-        request. Function tools, streaming tool deltas, and structured JSON are
-        opt-in on OpenAI-compatible routes only. Niu validates tool-call shape
-        and structured JSON against a valid self-contained schema; json_object
-        output must be an object. Schema compilation is offline and limited to
-        64 KiB, 4096 JSON nodes and depth 32, with bounded regular expressions.
-        Niu does not execute tools. Structured JSON streaming validates
-        assembled output before releasing [DONE], with a 1 MiB total
-        content/refusal bound and at most 128 choices. Partial deltas are
-        provisional; invalid final output sends an upstream_invalid_response SSE
-        error without [DONE], while reported terminal usage remains accounting
-        evidence. Token-priced routes support function calls, text-only tool
-        results and user image_url inputs on models declaring image input.
-        Images use reported prompt-token accounting; no separately billed media
-        operations are admitted. Image TPM admission reserves the configured
-        route input-token ceiling plus the output bound instead of estimating
-        image tokens from compressed bytes or URL length. Serialized messages,
-        tool definitions, tool choices and response-format instructions count
-        toward the configured input byte guard. Hosted tools, audio/video input
-        and image output remain unsupported. Chat pools allow at most one
-        different-credential successor after a canonical OpenRouter immediate
-        HTTP 401 with durable nonexecution and released holds, preserving
-        operation price and funding under one deadline. Other errors and streams
-        already returned to the client are not retried."
+      x-niu-status: Basic chat is implemented for configured native provider routes.
+        Non-empty mandatory buffered output rules are rejected before dispatch
+        to preserve the delivery and privacy contract. Observation-only
+        plain-text streams preserve delivery and asynchronously record clear,
+        matched or indeterminate without transforming output. Mandatory and
+        observation rules compose across workspace/key scopes. Optional
+        collection and inspection have separate bounded capacity; observation
+        overload does not deny the request. Function tools, streaming tool
+        deltas, and structured JSON are opt-in on OpenAI-compatible routes only.
+        Niu validates tool-call shape and structured JSON against a valid
+        self-contained schema; json_object output must be an object. Schema
+        compilation is offline and limited to 64 KiB, 4096 JSON nodes and depth
+        32, with bounded regular expressions. Niu does not execute tools.
+        Structured JSON streaming validates assembled output before releasing
+        [DONE], with a 1 MiB total content/refusal bound and at most 128
+        choices. Partial deltas are provisional; invalid final output sends an
+        upstream_invalid_response SSE error without [DONE], while reported
+        terminal usage remains accounting evidence. Token-priced routes support
+        function calls, text-only tool results and user image_url inputs on
+        models declaring image input. Images use reported prompt-token
+        accounting; no separately billed media operations are admitted. Image
+        TPM admission reserves the configured route input-token ceiling plus the
+        output bound instead of estimating image tokens from compressed bytes or
+        URL length. Serialized messages, tool definitions, tool choices and
+        response-format instructions count toward the configured input byte
+        guard. Hosted tools, audio/video input and image output remain
+        unsupported. Managed pools and multi-credential routes allow one
+        successor only after a confirmed connection failure, connection-phase
+        timeout or immediate 401, 403, 404 or 429 refusal with durable
+        nonexecution and released holds. The operation retains its price,
+        funding and deadline. No retry follows a 5xx, uncertain execution or
+        returned stream.
       x-niu-implementation: implemented
       description: Uses the workspace API key and its model grants, source policy,
         rate/concurrency/token limits and configured billing. Streaming HTTP 200
@@ -22548,7 +22617,8 @@ paths:
       x-niu-status: Supports OpenRouter image-only routes via /images, chat-image
         routes via /chat/completions, native Gemini image routes via
         :generateContent, and dedicated OpenAI-compatible /images/generations
-        routes.
+        routes. Direct routes forward provider extensions. Translated routes
+        reject unknown fields before dispatch.
       x-niu-implementation: implemented
       tags:
         - Image generation
@@ -23255,8 +23325,9 @@ paths:
         Requires `supports_messages` on an OpenRouter or Anthropic route.
         Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native
         `x-api-key` header (for drop-in Anthropic SDK and Claude Code
-        `ANTHROPIC_API_KEY` compatibility). The supported version is
-        `2023-06-01`, which is also the default when the version is omitted.
+        `ANTHROPIC_API_KEY` compatibility). A single dated `anthropic-version`
+        is forwarded unchanged. Omission defaults to `2023-06-01`. The Provider
+        determines which versions it supports.
 
 
         **Example anthropic-beta tokens**
@@ -23312,8 +23383,11 @@ paths:
           in: header
           schema:
             type: string
-            enum:
+            format: date
+            default: 2023-06-01
+            examples:
               - 2023-06-01
+              - 2026-10-21
         - name: anthropic-beta
           in: header
           required: false
@@ -24002,6 +24076,14 @@ paths:
       security:
         - bearerAuth: []
         - niuApiKeyAuth: []
+      parameters:
+        - name: anthropic-version
+          in: header
+          description: One API version date, forwarded for native token counts.
+          schema:
+            type: string
+            format: date
+            default: 2023-06-01
       requestBody:
         required: true
         content:
@@ -24873,11 +24955,11 @@ paths:
                         enum:
                           - internal
                           - resale
-                        description: Deployment-wide NIU_OPERATING_MODE policy. Missing configuration
-                          defaults to internal; only explicit resale enables
-                          commercial operation. Read-only in the dashboard;
-                          independent of live/test payments and not an end-user
-                          BYOK grant.
+                        description: Compatibility field. Current installations return resale for
+                          omitted or empty NIU_OPERATING_MODE and for the legacy
+                          internal and resale values. All use the same Provider,
+                          pricing and credit workflow. This value grants no
+                          funds or Provider access.
                       roles:
                         type: object
                         required:
@@ -28036,6 +28118,9 @@ paths:
                       id:
                         type: string
                         format: uuid
+                      reference:
+                        type: string
+                        description: Readable request reference for support.
                       operation_id:
                         type: string
                         format: uuid
@@ -28111,6 +28196,13 @@ paths:
                           - currency
                           - amount_nanos
                         properties:
+                          hold_status:
+                            type: string
+                            enum:
+                              - active
+                              - closed
+                              - none
+                            description: Current reservation, independent of charge status.
                           status:
                             type: string
                           currency:
@@ -29118,6 +29210,89 @@ paths:
           - installation_admin
         required_capability: write
         scope: workspace
+  /api/v1/workspaces/{workspace}/keys/lookup/{reference}:
+    get:
+      operationId: lookupWorkspaceKey
+      summary: Look up a masked workspace API key by its readable link
+      description: Requires workspace read access. Resolves the exact workspace key
+        slug, including a revoked or expired key. Accepts a canonical lowercase
+        UUID from legacy links only if no slug matches. Returns null for a
+        missing key in an authorized workspace. Does not accept query parameters
+        or return secrets. Use the key ID endpoint for actions.
+      x-niu-implementation: implemented
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: reference
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+            maxLength: 48
+      responses:
+        "200":
+          description: One masked key or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/WorkspaceKeyDetail"
+                      - type: "null"
+        "400":
+          description: Invalid path, query or input. Framework parsing failures may be
+            plain text.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing, expired or revoked management credential.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "403":
+          description: Insufficient management permission.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "404":
+          description: Workspace or key not found in the authorized scope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "503":
+          description: Durable storage or required configuration is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+      tags:
+        - API keys
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: read
+        scope: workspace
   /api/v1/workspaces/{workspace}/keys/requests/{request}:
     get:
       operationId: getWorkspaceKeyRequest
@@ -29192,21 +29367,20 @@ paths:
       security:
         - {}
         - bearerAuth: []
-      description: Anonymous reads describe installation payment configuration only.
-        Internal-use deployments do not require payment setup; this never
-        authorizes shared commercial inference. Authenticated reads may select
-        an authorized company using organization; member sessions default to
-        their own company. An explicit funded, granted or approved-credit
-        arrangement in the platform currency permits that company to use
-        self-hosted workspace inference without a merchant. Empty accounts and
-        another company’s funds never qualify. This setup decision is separate
-        from per-request balance reservation; spending credits does not hide
-        history or settings. Authentication, administration, directory lookup,
-        non-spending workspace configuration (API keys, guardrails, limits,
-        routing, evaluations, events, billing/rate reads), model discovery,
-        saved history and funding recovery stay available while model invocation
-        and paid dispatch remain gated. No amounts, merchant credentials or
-        identities are returned.
+      description: Anonymous reads describe installation payment configuration only. A
+        merchant is optional for an organization with its own funding
+        arrangement. Authenticated reads may select an authorized company using
+        organization; member sessions default to their own company. An explicit
+        funded, granted or approved-credit arrangement in the platform currency
+        permits that company to use self-hosted workspace inference without a
+        merchant. Empty accounts and another company’s funds never qualify. This
+        setup decision is separate from per-request balance reservation;
+        spending credits does not hide history or settings. Authentication,
+        administration, directory lookup, non-spending workspace configuration
+        (API keys, guardrails, limits, routing, evaluations, events,
+        billing/rate reads), model discovery, saved history and funding recovery
+        stay available while model invocation and paid dispatch remain gated. No
+        amounts, merchant credentials or identities are returned.
       responses:
         "200":
           description: Current prerequisite state
@@ -30197,6 +30371,15 @@ components:
             net_atoms:
               type: string
               pattern: ^[0-9]+$
+        customer_hold_status:
+          type: string
+          enum:
+            - active
+            - closed
+            - none
+          description: Customer funds or credit units reserved as of this read. A closed
+            hold was settled, released or expired. None means no hold was
+            recorded. A closed or absent hold does not resolve a pending charge.
         customer_charge_status:
           type: string
           enum:
@@ -31441,6 +31624,85 @@ components:
         - evaluation_revision
         - evaluator
         - results
+      additionalProperties: false
+    ServicePolicyConfiguration:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            revision:
+              type: string
+              pattern: ^(0|[1-9][0-9]*)$
+            published_revision:
+              type:
+                - string
+                - "null"
+            updated_at:
+              type:
+                - string
+                - "null"
+              format: date-time
+            edition:
+              type: string
+            settings:
+              $ref: "#/components/schemas/ServicePolicySettings"
+            payload_capture:
+              type: string
+              enum:
+                - default
+                - opt-in
+                - disabled
+          required:
+            - revision
+            - published_revision
+            - updated_at
+            - edition
+            - settings
+            - payload_capture
+          additionalProperties: false
+      required:
+        - data
+      additionalProperties: false
+    ServicePolicySettings:
+      type: object
+      properties:
+        company_name_zh:
+          type: string
+          maxLength: 160
+          minLength: 1
+        company_name_en:
+          type: string
+          maxLength: 160
+          minLength: 1
+        address:
+          type: string
+          maxLength: 320
+          minLength: 0
+        email:
+          type: string
+          maxLength: 254
+          minLength: 0
+        privacy_url:
+          type: string
+          maxLength: 2048
+          minLength: 0
+        terms_url:
+          type: string
+          maxLength: 2048
+          minLength: 0
+        support_url:
+          type: string
+          maxLength: 2048
+          minLength: 0
+      required:
+        - company_name_zh
+        - company_name_en
+        - address
+        - email
+        - privacy_url
+        - terms_url
+        - support_url
       additionalProperties: false
     VideoIntentIndexItem:
       type: object
@@ -32826,6 +33088,15 @@ components:
           type: string
         usage_confidence:
           type: string
+        customer_hold_status:
+          type: string
+          enum:
+            - active
+            - closed
+            - none
+          description: Customer funds or credit units reserved as of this read. A closed
+            hold was settled, released or expired. None means no hold was
+            recorded. A closed or absent hold does not resolve a pending charge.
         customer_charge_status:
           type: string
         dispatched_at:
@@ -34193,7 +34464,7 @@ components:
         - choices
     ImageGenerationRequest:
       type: object
-      additionalProperties: false
+      additionalProperties: true
       required:
         - model
         - prompt
@@ -34226,48 +34497,22 @@ components:
           type:
             - string
             - "null"
-          enum:
-            - low
-            - medium
-            - high
-            - auto
-            - standard
-            - hd
-            - null
         style:
           type:
             - string
             - "null"
-          enum:
-            - vivid
-            - natural
-            - null
         response_format:
           type:
             - string
             - "null"
-          enum:
-            - b64_json
-            - url
-            - null
         output_format:
           type:
             - string
             - "null"
-          enum:
-            - png
-            - jpeg
-            - webp
-            - null
         background:
           type:
             - string
             - "null"
-          enum:
-            - transparent
-            - opaque
-            - auto
-            - null
         user:
           type:
             - string

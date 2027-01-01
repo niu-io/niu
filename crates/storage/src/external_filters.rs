@@ -42,6 +42,44 @@ pub struct WorkspaceBasicModeRecord {
 }
 
 impl Store {
+    pub async fn filter_revision(&self) -> Result<i64, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT revision FROM filter_runtime_revision WHERE singleton")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Hold a shared lock on the exact consent through dispatch. A concurrent
+    /// revoke must serialize with sends, including queued shadow observations.
+    pub async fn lock_filter_consent(
+        &self,
+        scope: TenantScope,
+        filter: &str,
+        fingerprint: &str,
+        revision: i64,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        sqlx::query(
+            "SELECT 1 FROM workspace_external_filter_bindings b
+                     JOIN external_filters f ON f.id=b.filter_id
+                     WHERE b.organization_id=$1 AND b.project_id=$2 AND b.filter_id=$3
+                       AND b.configuration_fingerprint=$4 AND f.configuration_fingerprint=$4
+                       AND b.consent_to_external_processing AND f.enabled
+                       AND (SELECT revision FROM filter_runtime_revision WHERE singleton)=$5
+                     FOR SHARE OF b,f",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(filter)
+        .bind(fingerprint)
+        .bind(revision)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::Unauthorized)?;
+        Ok(tx)
+    }
+
     pub async fn list_external_filters(&self) -> Result<Vec<ExternalFilterRecord>, StoreError> {
         let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, bool, i32, i32, i32, i32, String)>(
             "SELECT id, display_name, provider_kind, endpoint, api_key_env, default_mode, failure_mode, enabled, timeout_ms, max_concurrency, max_request_bytes, max_response_bytes, configuration_fingerprint
@@ -298,6 +336,22 @@ impl Store {
                 },
             )
             .collect())
+    }
+
+    pub async fn platform_basic_guardrail_mode(&self) -> Result<String, StoreError> {
+        Ok(sqlx::query_scalar::<_, String>(
+            "SELECT mode FROM platform_basic_guardrail_mode WHERE singleton",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn set_platform_basic_guardrail_mode(&self, mode: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE platform_basic_guardrail_mode SET mode = $1 WHERE singleton")
+            .bind(mode)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn get_workspace_basic_guardrail_mode(

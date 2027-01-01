@@ -226,7 +226,8 @@ impl Store {
         .await
     }
 
-    /// Approves a pending agent authorization request with explicit scope, model interfaces, and optional narrowed management capabilities.
+    /// Approve only the selected subset of the original management request.
+    /// Omitted capabilities grant none, including through compatibility helpers.
     /// `ttl_seconds` may be `Some(60..=31_536_000)` (up to 365 days) or `None` for a non-expiring key valid until revoked.
     #[allow(clippy::too_many_arguments)]
     pub async fn approve_agent_authorization_with_capabilities_and_scope(
@@ -249,12 +250,13 @@ impl Store {
         {
             return Err(StoreError::InvalidKey);
         }
+        let capabilities = capabilities.unwrap_or_default();
         let result = sqlx::query(
             "UPDATE agent_authorizations \
              SET state='approved', organization_id=$2, project_id=$3, approved_by=$4, \
                  approved_models=$5, credential_ttl_seconds=$6, invocation_allowed=$7, \
                  invocation_protocols=$8, approved_capabilities=$9 \
-             WHERE user_code=$1 AND state='pending' AND expires_at>clock_timestamp() \
+             WHERE user_code=$1 AND $9::text[] <@ requested_capabilities AND state='pending' AND expires_at>clock_timestamp() \
                AND EXISTS(SELECT 1 FROM organizations org JOIN projects prj ON prj.organization_id=org.id WHERE org.id=$2 AND prj.id=$3 AND org.deactivated_at IS NULL AND prj.deactivated_at IS NULL) \
                AND EXISTS(SELECT 1 FROM admin_operators o WHERE o.id=$4 AND o.revoked_at IS NULL AND o.role IN ('owner','admin') AND o.organization_id=$2 AND (o.project_id IS NULL OR o.project_id=$3))",
         )
@@ -344,7 +346,7 @@ impl Store {
         .await?;
         sqlx::query("UPDATE api_keys SET invocation_allowed=a.invocation_allowed,invocation_protocols=a.invocation_protocols FROM agent_authorizations a WHERE api_keys.id=$1 AND a.id=$2")
             .bind(issued.id).bind(id).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO agent_key_capabilities(key_id,capability,authorization_id) SELECT $2,unnest(COALESCE(approved_capabilities, requested_capabilities)),id FROM agent_authorizations WHERE id=$1")
+        sqlx::query("INSERT INTO agent_key_capabilities(key_id,capability,authorization_id) SELECT $2,unnest(approved_capabilities),id FROM agent_authorizations WHERE id=$1")
             .bind(id).bind(issued.id).execute(&mut *tx).await?;
         sqlx::query(
             "UPDATE agent_authorizations SET state='consumed',issued_key_id=$2 WHERE id=$1",

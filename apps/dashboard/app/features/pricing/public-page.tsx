@@ -1,3 +1,4 @@
+import { PolicyLinks } from '@/features/policies/policies';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { shouldIgnoreRowNavigation } from '@/lib/interactive-row';
@@ -39,7 +40,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { generationCapability } from '@/features/models/generation-capabilities';
+import { modelProtocolSupport } from '@/features/models/generation-capabilities';
+import { customerRate, isFreeTariff } from '@/features/models/customer-rates';
 import { capabilityValues } from '@/features/models/model-capabilities';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import '@/features/models/models.css';
@@ -50,7 +52,8 @@ import {
   money,
 } from '@/lib/money';
 import {
-  disambiguatedCatalogTitle,
+  catalogTitleIncludesId,
+  catalogTitles,
   modelIdentity,
   modelProviderName,
 } from '@/lib/providers';
@@ -58,7 +61,6 @@ import { useBranding } from '@/shell/branding';
 import {
   useDashboardContext,
   type CustomerPricing,
-  type CustomerTokenRates,
   type CustomerUnitPricing,
   type Model,
 } from '@/shell/dashboard-context';
@@ -73,43 +75,15 @@ export const handle: RouteHandle = {
   title: { en: 'Pricing', zh: '定价' },
 };
 
-type CategoryFilter = 'all' | 'chat' | 'tools' | 'reasoning' | 'vision' | 'embeddings' | 'video';
+type CategoryFilter = 'all' | 'chat' | 'responses' | 'messages' | 'gemini' | 'images' | 'tools' | 'reasoning' | 'vision' | 'embeddings' | 'video';
 type SortKey = 'default' | 'input_asc' | 'input_desc' | 'context_desc';
 
-function zeroTokenRates(rates: CustomerTokenRates): boolean {
-  return (
-    rates.prompt_rate === '0' &&
-    rates.completion_rate === '0' &&
-    (rates.cached_prompt_rate ?? '0') === '0' &&
-    (rates.cache_write_prompt_rate ?? '0') === '0' &&
-    (rates.reasoning_completion_rate ?? '0') === '0'
-  );
-}
-
-function isFreeTariff(price: CustomerPricing | CustomerUnitPricing | null | undefined): boolean {
-  if (!price || !zeroTokenRates(price) || !price.context_tiers?.every(zeroTokenRates)) {
-    return false;
-  }
-  return 'unit_name' in price
-    ? (price.request_fee_atoms ?? '0') === '0' && (price.minimum_charge_atoms ?? '0') === '0'
-    : (price.request_fee_nanos ?? '0') === '0' && (price.minimum_charge_nanos ?? '0') === '0';
-}
-
 function isVideoModel(model: Model): boolean {
-  const cap = generationCapability(model, 'video');
-  return (
-    cap === true ||
-    (cap === null &&
-      /(?:^|\/|-)(?:seedance|wan2|kling|veo|sora|vidu|hailuo|luma|runway)(?:$|\/|-|\.)/i.test(
-        model.id,
-      ))
-  );
+  return modelProtocolSupport(model).video;
 }
 
 function isEmbeddingModel(model: Model): boolean {
-  const outputs = capabilityValues(model, 'output');
-  if (outputs.includes('embeddings')) return true;
-  return /(?:^|\/|-)(?:embedding|embeddings|embed)(?:$|\/|-|\.)/i.test(model.id);
+  return modelProtocolSupport(model).embeddings;
 }
 
 function isVisionModel(model: Model): boolean {
@@ -125,7 +99,12 @@ function matchesCategory(model: Model, category: CategoryFilter): boolean {
     case 'all':
       return true;
     case 'chat':
-      return generationCapability(model, 'chat') !== false && !isVideoModel(model) && !isEmbeddingModel(model);
+    case 'responses':
+    case 'messages':
+    case 'images':
+      return modelProtocolSupport(model)[category];
+    case 'gemini':
+      return modelProtocolSupport(model).generateContent;
     case 'tools':
       return hasFeature(model, 'tools');
     case 'reasoning':
@@ -186,18 +165,14 @@ function formatContextLength(length: number | null | undefined): string {
 }
 
 function pricingCapabilities(model: Model, t: (en: string, zh: string) => string): string[] {
-  const tags: string[] = [];
-  if (isVideoModel(model)) {
-    tags.push(t('Video', '视频'));
-  } else if (isEmbeddingModel(model)) {
-    tags.push(t('Embeddings', '向量嵌入'));
-  } else {
-    tags.push(t('Chat', '对话'));
-  }
-  if (hasFeature(model, 'tools')) tags.push(t('Tools', '工具'));
-  if (hasFeature(model, 'reasoning')) tags.push(t('Reasoning', '推理'));
-  if (isVisionModel(model)) tags.push(t('Vision', '视觉'));
-  return tags.slice(0, 3);
+  const options: [CategoryFilter, string][] = [
+    ['chat', t('Chat', '对话')], ['responses', 'Responses'], ['messages', 'Messages'],
+    ['gemini', 'Gemini'], ['images', t('Image generation', '图像生成')],
+    ['embeddings', t('Embeddings', '向量嵌入')], ['video', t('Video', '视频')],
+    ['tools', t('Tools', '工具')], ['reasoning', t('Reasoning', '推理')],
+    ['vision', t('Vision', '视觉')],
+  ];
+  return options.filter(([category]) => matchesCategory(model, category)).map(([, label]) => label);
 }
 
 function PricingTableSkeleton({ label }: { label: string }) {
@@ -323,13 +298,14 @@ export default function PublicPricingRoute() {
     return t('Platform currency', '平台计费币种');
   }, [billingMode, publishedCurrency, publishedUnitName, t]);
 
+  const titles = useMemo(() => catalogTitles(models ?? []), [models]);
   const filteredModels = useMemo(() => {
     const source = models ?? [];
     const needle = query.trim().toLowerCase();
     const matched = source.filter(model => {
       if (!matchesCategory(model, category)) return false;
       if (!needle) return true;
-      const title = disambiguatedCatalogTitle(model, source).toLowerCase();
+      const title = (titles.get(model.id) ?? model.id).toLowerCase();
       const provider = (modelProviderName(model) ?? '').toLowerCase();
       return (
         model.id.toLowerCase().includes(needle) ||
@@ -360,7 +336,7 @@ export default function PublicPricingRoute() {
       });
     }
     return sorted;
-  }, [models, query, category, sort, billingMode]);
+  }, [models, query, category, sort, billingMode, titles]);
 
   const themeLabel =
     theme === 'light'
@@ -371,7 +347,11 @@ export default function PublicPricingRoute() {
 
   const categoryLabels: Record<CategoryFilter, string> = {
     all: t('All models', '全部模型'),
-    chat: t('Chat & text', '文本与对话'),
+    chat: t('Chat Completions', '对话接口'),
+    responses: t('Responses', 'Responses 接口'),
+    messages: t('Messages', 'Messages 接口'),
+    gemini: t('Gemini', 'Gemini 接口'),
+    images: t('Image generation', '图像生成'),
     tools: t('Tool calling', '工具调用'),
     reasoning: t('Reasoning', '推理'),
     vision: t('Vision input', '视觉输入'),
@@ -492,8 +472,8 @@ export default function PublicPricingRoute() {
             <h1>{t('Pricing', '定价')}</h1>
             <p>
               {t(
-                'Published pay-as-you-go rates from the live catalog. No platform subscription fee.',
-                '来自实时目录的公开按量费率，无平台订阅月费。',
+                'Public rates from the live catalog. Check your workspace for any agreed pricing.',
+                '下方为实时目录中的公开费率。约定价格请在工作空间内查看。',
               )}
             </p>
           </div>
@@ -514,8 +494,8 @@ export default function PublicPricingRoute() {
             <h2 className="public-pricing-fact-title">{t('Pay-as-you-go', '按量透明计费')}</h2>
             <p className="public-pricing-fact-body">
               {t(
-                'Zero monthly platform fee. Requests settle strictly on verified usage at the published retail schedule.',
-                '零平台月费，仅按真实结算用量与当前公开零售价扣费。',
+                'Charges follow the applicable model rates. Check the schedule for request fees, minimums and context tiers.',
+                '按适用的模型费率结算。请留意价目表中的按次费用、最低收费和上下文阶梯价。',
               )}
             </p>
           </div>
@@ -531,11 +511,11 @@ export default function PublicPricingRoute() {
             </p>
           </div>
           <div className="public-pricing-fact">
-            <h2 className="public-pricing-fact-title">{t('One key, every surface', '一套密钥，全协议通用')}</h2>
+            <h2 className="public-pricing-fact-title">{t('Model access', '模型访问权限')}</h2>
             <p className="public-pricing-fact-body">
               {t(
-                'Use one workspace API key across Chat, Responses, Messages, Embeddings, TypeScript SDK, and hosted MCP (/mcp).',
-                '单个工作空间密钥即可调用 Chat、Responses、Messages、Embeddings、SDK 与免安装托管 MCP（/mcp）。',
+                'Choose a model that supports your API. Your workspace key determines which models and protocols you can use.',
+                '请按接口选择模型。实际可用的模型和协议取决于工作空间密钥的授权。',
               )}
             </p>
           </div>
@@ -698,24 +678,25 @@ export default function PublicPricingRoute() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('Model', '模型')}</TableHead>
-                    <TableHead className="hidden md:table-cell">{t('Capabilities', '能力')}</TableHead>
-                    <TableHead className="public-pricing-num hidden sm:table-cell">{t('Context', '上下文')}</TableHead>
+                    <TableHead className="public-pricing-capabilities">{t('Capabilities', '能力')}</TableHead>
+                    <TableHead className="public-pricing-num public-pricing-context">{t('Context', '上下文')}</TableHead>
                     <TableHead className="public-pricing-num">{t('Input / 1M', '输入 / 1M')}</TableHead>
-                    <TableHead className="public-pricing-num hidden lg:table-cell">{t('Cache read / 1M', '缓存读取 / 1M')}</TableHead>
+                    <TableHead className="public-pricing-num">{t('Cache read / 1M', '缓存读取 / 1M')}</TableHead>
                     <TableHead className="public-pricing-num">{t('Output / 1M', '输出 / 1M')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredModels.map(model => {
-                    const displayTitle = disambiguatedCatalogTitle(model, models ?? []);
+                    const displayTitle = titles.get(model.id) ?? model.id;
                     const price = activePricing(model, billingMode);
                     const freeLabel = t('Free', '免费');
                     const inputRate = price
                       ? formatTokenRate(price.prompt_rate, price, freeLabel)
                       : { text: '—' };
-                    const cacheReadRate = price
-                      ? formatTokenRate(price.cached_prompt_rate, price, freeLabel)
-                      : { text: '—' };
+                    const cacheRead = price ? customerRate(price, 'cached_prompt_rate') : null;
+                    const cacheReadRate = price && cacheRead?.amount != null
+                      ? formatTokenRate(cacheRead.amount, price, freeLabel)
+                      : { text: t('Unavailable', '暂无数据'), title: undefined };
                     const embeddingOnly = isEmbeddingModel(model) && price?.completion_rate === '0';
                     const outputRate =
                       price && !embeddingOnly
@@ -757,17 +738,19 @@ export default function PublicPricingRoute() {
                                 </Link>
                                 {model.callable === false && (
                                   <Badge variant="outline" className="public-pricing-cap-badge shrink-0">
-                                    {t('Not published', '未发布')}
+                                    {t('Unavailable', '暂不可用')}
                                   </Badge>
                                 )}
                               </div>
-                              <span className="public-pricing-model-id" title={model.id}>
-                                {model.id}
-                              </span>
+                              {!catalogTitleIncludesId(displayTitle, model.id) && (
+                                <span className="public-pricing-model-id" title={model.id}>
+                                  {model.id}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="hidden md:table-cell">
+                        <TableCell className="public-pricing-capabilities">
                           <div className="public-pricing-caps">
                             {caps.map(label => (
                               <Badge
@@ -780,22 +763,29 @@ export default function PublicPricingRoute() {
                             ))}
                           </div>
                         </TableCell>
-                        <TableCell className="public-pricing-num hidden sm:table-cell text-muted-foreground">
+                        <TableCell className="public-pricing-num public-pricing-context text-muted-foreground">
+                          <span className="public-pricing-rate-label" aria-hidden="true">{t('Context', '上下文')}</span>
                           {formatContextLength(model.catalog?.context_length)}
                         </TableCell>
                         <TableCell className="public-pricing-num" title={inputRate.title}>
+                          <span className="public-pricing-rate-label" aria-hidden="true">{t('Input / 1M', '输入 / 1M')}</span>
                           {mediaLabel && isVideoModel(model) ? '—' : inputRate.text}
                         </TableCell>
                         <TableCell
-                          className="public-pricing-num hidden lg:table-cell text-muted-foreground"
+                          className="public-pricing-num"
                           title={cacheReadRate.title}
                         >
-                          {mediaLabel && isVideoModel(model) ? '—' : cacheReadRate.text}
+                          <span className="public-pricing-rate-label" aria-hidden="true">{t('Cache read / 1M', '缓存读取 / 1M')}</span>
+                          <span>{mediaLabel && isVideoModel(model) ? '—' : cacheReadRate.text}
+                            {!(mediaLabel && isVideoModel(model)) && cacheRead?.inherited === 'input' && cacheRead.amount != null &&
+                              <small className="block text-muted-foreground">{t('Same as input', '同输入价')}</small>}
+                          </span>
                         </TableCell>
                         <TableCell
                           className="public-pricing-num"
                           title={mediaLabel ?? outputRate.title}
                         >
+                          <span className="public-pricing-rate-label" aria-hidden="true">{t('Output / 1M', '输出 / 1M')}</span>
                           {mediaLabel && isVideoModel(model) ? mediaLabel : outputRate.text}
                         </TableCell>
                       </TableRow>
@@ -813,6 +803,9 @@ export default function PublicPricingRoute() {
             )}
           </p>
         </section>
+        <footer className="mt-6 border-t border-border pt-4">
+          <PolicyLinks />
+        </footer>
       </main>
     </div>
   );

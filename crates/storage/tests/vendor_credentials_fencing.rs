@@ -260,6 +260,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             "worker-np",
             claimed_np.claim_generation,
             UpsertModelReadinessInput {
+                expected_model_revision: None,
                 vendor_id: current_vendor.id,
                 model_alias: "google/gemini-2.5-flash",
                 upstream_model: "gemini-2.5-flash",
@@ -352,7 +353,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
     ));
 
     // Worker 1 reserves conservative bound (659_200 nanos) for flash, then settles ACTUAL post-usage cost (10_500 nanos)!
-    assert_eq!(
+    assert!(matches!(
         store
             .reserve_job_probe_dispatch(ReserveJobProbeInput {
                 job_id: rot_job_id,
@@ -369,8 +370,8 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             })
             .await
             .unwrap(),
-        ProbeDispatchDecision::DispatchNow
-    );
+        ProbeDispatchDecision::DispatchNow { .. }
+    ));
     store
         .finalize_job_probe_result(FinalizeJobProbeInput {
             job_id: rot_job_id,
@@ -408,6 +409,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             "worker-1",
             1,
             UpsertModelReadinessInput {
+                expected_model_revision: None,
                 vendor_id: current_vendor.id,
                 model_alias: "google/gemini-2.5-flash",
                 upstream_model: "gemini-2.5-flash",
@@ -431,7 +433,7 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
         .unwrap();
 
     // Reserve pro probe (4_000_000 conservative bound) and leave it dispatched_uncertain!
-    assert_eq!(
+    assert!(matches!(
         store
             .reserve_job_probe_dispatch(ReserveJobProbeInput {
                 job_id: rot_job_id,
@@ -448,8 +450,8 @@ async fn lease_fencing_prevents_stale_workers_duplicate_probes_and_unverified_sw
             })
             .await
             .unwrap(),
-        ProbeDispatchDecision::DispatchNow
-    );
+        ProbeDispatchDecision::DispatchNow { .. }
+    ));
 
     // Uncertain probe MUST remain `reconciliation_required` with `actual_cost_nanos = NULL`!
     let pro_expense_uncertain: (i64, Option<i64>, String) = sqlx::query_as(
@@ -987,6 +989,7 @@ async fn rotation_enforces_procurement_account_scope_and_trigger_safe_offer_reau
                 "worker-scope-1",
                 claimed1.claim_generation,
                 UpsertModelReadinessInput {
+                    expected_model_revision: None,
                     vendor_id: vendor.id,
                     model_alias: alias,
                     upstream_model: upstream,
@@ -1145,6 +1148,7 @@ async fn rotation_enforces_procurement_account_scope_and_trigger_safe_offer_reau
                 "worker-scope-2",
                 claimed2.claim_generation,
                 UpsertModelReadinessInput {
+                    expected_model_revision: None,
                     vendor_id: vendor.id,
                     model_alias: alias,
                     upstream_model: upstream,
@@ -1548,7 +1552,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         clean_res,
         OnboardingActivationOutcome::Activated {
             offer_id: Some(_),
-            retail_status: "auto_published"
+            retail_status: "auto_published",
+            ..
         }
     ));
     let clean_state: (bool, bool, bool) = sqlx::query_as(
@@ -2308,4 +2313,229 @@ async fn imported_key_has_identity_before_probe_and_keeps_its_generation(pool: P
     .await
     .unwrap();
     assert_eq!(identity, (provider, key.revision, true));
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_out_credentials(
+    pool: PgPool,
+) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    let org = store
+        .create_organization("Cooldown Test Org")
+        .await
+        .unwrap();
+    let scope = store.create_project(org, "Default").await.unwrap();
+    let provider = store
+        .create_provider_business("OpenRouter Transient Cooldown Test")
+        .await
+        .unwrap();
+    let vendor = store
+        .create_vendor_for_supplier(
+            niu_storage::VendorInput {
+                id: Uuid::new_v4(),
+                name: "OpenRouter Transient Cooldown Test".into(),
+                adapter: "openrouter".into(),
+                api_base: "https://openrouter.ai/api/v1".into(),
+                enabled: true,
+                credential_ciphertext: vec![9; 48],
+            },
+            false,
+            Some(provider),
+        )
+        .await
+        .unwrap();
+    let model = store
+        .upsert_vendor_model(
+            vendor.id,
+            VendorModelInput {
+                alias: "qwen/qwen3.8-flash".into(),
+                upstream_model: "qwen/qwen3.8-flash".into(),
+                public_catalog: true,
+                enabled: true,
+                capabilities: json!({}),
+                pricing: None,
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Helper to record a confirmed pre-execution failure via the real storage pipeline.
+    let record_safe_failure = |kind: niu_storage::RequestFailureKind, http_status: Option<u16>| {
+        let store = store.clone();
+        let pool = pool.clone();
+        let vendor_id = vendor.id;
+        let vendor_rev = vendor.revision;
+        let model_alias = model.alias.clone();
+        let model_rev = model.revision;
+        async move {
+            let operation = store.create_operation(scope, &model_alias).await.unwrap();
+            let attempt_id = store
+                .prepare_attempt(scope, operation, &model_alias, "fixture")
+                .await
+                .unwrap();
+            sqlx::query(
+                    "INSERT INTO managed_attempt_routes(
+                        attempt_id, vendor_id, model_alias, vendor_revision, model_revision, nonexecution_policy
+                     ) VALUES($1, $2, $3, $4, $5, 'gateway-safe-preexecution-v2')",
+                )
+                .bind(attempt_id)
+                .bind(vendor_id)
+                .bind(&model_alias)
+                .bind(vendor_rev)
+                .bind(model_rev)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE attempts
+                     SET dispatch_provider = 'openrouter',
+                         execution = 'may_have_executed',
+                         dispatched_at = clock_timestamp(),
+                         usage_confidence = 'unknown'
+                     WHERE id = $1",
+            )
+            .bind(attempt_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let transport_phase = match kind {
+                niu_storage::RequestFailureKind::UpstreamConnectionError => {
+                    Some(niu_storage::RequestTransportPhase::Connection)
+                }
+                _ => None,
+            };
+            store
+                .save_request_failure(
+                    scope,
+                    attempt_id,
+                    niu_storage::RequestFailure {
+                        kind,
+                        upstream_http_status: http_status,
+                        transport_phase,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+
+    // 1. Three consecutive 502/503/529 failures MUST NOT trip connection-wide vendor_cooldowns.
+    for status in [502_u16, 503, 529, 502] {
+        record_safe_failure(
+            niu_storage::RequestFailureKind::UpstreamHttpError,
+            Some(status),
+        )
+        .await;
+    }
+    assert!(
+        !store.vendor_is_cooling_down(vendor.id).await.unwrap(),
+        "transient 502/503/529 must not trip connection-wide vendor_cooldowns"
+    );
+
+    // 2. Three consecutive upstream_connection_error failures trip a bounded cooldown
+    //    with recovery_required = FALSE so it self-heals automatically once cooldown_until elapses.
+    for _ in 0..3 {
+        record_safe_failure(
+            niu_storage::RequestFailureKind::UpstreamConnectionError,
+            None,
+        )
+        .await;
+    }
+    assert!(store.vendor_is_cooling_down(vendor.id).await.unwrap());
+    let (recovery_req, auto_state): (bool, String) = sqlx::query_as(
+        "SELECT recovery_required, auto_recheck_state FROM vendor_cooldowns WHERE vendor_id = $1",
+    )
+    .bind(vendor.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !recovery_req,
+        "transport cooldown must not require manual recovery"
+    );
+    assert_eq!(auto_state, "idle");
+
+    // Once cooldown_until passes, the connection self-heals without any manual probe.
+    sqlx::query(
+        "UPDATE vendor_cooldowns SET cooldown_until = now() - interval '1 second' WHERE vendor_id = $1",
+    )
+    .bind(vendor.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !store.vendor_is_cooling_down(vendor.id).await.unwrap(),
+        "expired transport cooldown must self-heal automatically"
+    );
+
+    // 3. Explicit 503/overloaded Retry-After cooldown is strictly bounded (recovery_required = FALSE).
+    store
+        .record_vendor_retry_after_cooldown_for_revision(
+            vendor.id,
+            Some(vendor.revision),
+            15,
+            true,
+            Some(503),
+            Some("overloaded"),
+        )
+        .await
+        .unwrap();
+    assert!(store.vendor_is_cooling_down(vendor.id).await.unwrap());
+    let overload_req: bool =
+        sqlx::query_scalar("SELECT recovery_required FROM vendor_cooldowns WHERE vendor_id = $1")
+            .bind(vendor.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !overload_req,
+        "503 overloaded Retry-After must not set recovery_required"
+    );
+    sqlx::query(
+        "UPDATE vendor_cooldowns SET cooldown_until = now() - interval '1 second', retry_after_until = now() - interval '1 second' WHERE vendor_id = $1",
+    )
+    .bind(vendor.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!store.vendor_is_cooling_down(vendor.id).await.unwrap());
+
+    // 4. Three consecutive 401 failures STILL trip connection-wide cooldown with recovery_required = TRUE.
+    sqlx::query("DELETE FROM vendor_cooldown_failures WHERE vendor_id = $1")
+        .bind(vendor.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        record_safe_failure(
+            niu_storage::RequestFailureKind::UpstreamHttpError,
+            Some(401),
+        )
+        .await;
+    }
+    assert!(store.vendor_is_cooling_down(vendor.id).await.unwrap());
+    let auth_req: bool =
+        sqlx::query_scalar("SELECT recovery_required FROM vendor_cooldowns WHERE vendor_id = $1")
+            .bind(vendor.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        auth_req,
+        "401 auth failure must retain recovery_required = TRUE"
+    );
+    sqlx::query(
+        "UPDATE vendor_cooldowns SET cooldown_until = now() - interval '1 second' WHERE vendor_id = $1",
+    )
+    .bind(vendor.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        store.vendor_is_cooling_down(vendor.id).await.unwrap(),
+        "401 auth failure must remain isolated until verified recovery"
+    );
 }

@@ -61,6 +61,18 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn protocol_apply_conflict() -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::CONFLICT,
+            kind: "protocol_apply_conflict",
+            message: Cow::Borrowed(
+                "Protocols were checked but could not be saved because the model or connection changed. Review recorded expenses and refresh the model before another check.",
+            ),
+            retry_after_seconds: None,
+        }
+    }
+
     pub(crate) fn conflict_message(message: &'static str) -> Self {
         Self {
             failure: None,

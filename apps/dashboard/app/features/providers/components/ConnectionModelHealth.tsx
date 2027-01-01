@@ -1,4 +1,5 @@
-import { useProbeBudget } from '@/features/providers/use-probe-budget';
+import { formatUserFacingError } from '@/lib/user-facing-error';
+import { formatExactNanos, useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IconHeartbeat, IconLoader2, IconRefresh } from '@tabler/icons-react';
 import type {
@@ -13,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { ListRowsSkeleton } from '@/components/PageSkeletons';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { readLocale as readUILocale, useLocale as useUILocale } from '@/shell/ui-locale';
-import { request } from '../api';
+import { request, type ProviderModel } from '../api';
 
 export type { VendorModelHealthEntry };
 
@@ -63,6 +64,7 @@ function resultMessage(status: string | undefined, t: Translate) {
   switch (status) {
     case 'healthy': return t('Verification succeeded.', '验证通过。');
     case 'skipped_unpriced': return t('No request sent. Confirm the purchase price first.', '未发起调用，请先确认采购价。');
+    case 'skipped_changed': return t('No request sent. Review the updated model or connection.', '模型或连接已更改，请重新核对。未发起调用。');
     case 'skipped_budget_exhausted': return t('No request sent. Estimated cost exceeds the limit.', '未发起调用，预计费用超过本次上限。');
     case 'skipped_unbounded': return t('No request sent. Check the price currency and billing items.', '未发起调用，请核对采购币种和计费项，当前无法确定费用上限。');
     case 'skipped_retry_after_active': return t('No request sent. Wait for the provider limit to expire.', '未发起调用，请等上游限流结束。');
@@ -89,13 +91,6 @@ function generateIdempotencyKey(): string {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function formatExactNanos(nanos: number): string {
-  const safe = Math.max(0, Math.round(nanos));
-  const whole = Math.floor(safe / 1_000_000_000);
-  const frac = String(safe % 1_000_000_000).padStart(9, '0').replace(/0+$/, '');
-  return frac ? `${whole}.${frac}` : `${whole}`;
 }
 
 function healthBadge(
@@ -314,7 +309,9 @@ export default function ConnectionModelHealth({
   token,
   vendorId,
   expectedRevision,
+  expectedModelRevision,
   modelAlias,
+  savedRoute,
   quoteCurrency,
   onChanged,
 }: {
@@ -322,14 +319,19 @@ export default function ConnectionModelHealth({
   vendorId: string;
   apiBase?: string;
   expectedRevision?: number;
+  expectedModelRevision?: number;
   modelAlias?: string;
+  savedRoute?: Pick<ProviderModel, 'revision' | 'upstream_model'>;
   quoteCurrency?: string;
   onChanged?: () => void;
 }) {
   const { t: uiT, locale } = useUILocale();
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(apiBase);
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields, reviewFirst, reviewNotice } = useProbeBudget(apiBase);
   const isZh = locale === 'zh-CN';
-  const endpoint = `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/health`;
+  const connection = `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}`;
+  const endpoint = `${connection}/health`;
+  const preflight = useRef<AbortController | null>(null);
+  useEffect(() => () => preflight.current?.abort(), [connection, token, expectedRevision, modelAlias, savedRoute]);
   const [showRecovery, setShowRecovery] = useState(modelAlias === undefined);
   const [recovery, setRecovery] = useState<ProviderRateRecovery | null>(null);
   const [entries, setEntries] = useState<VendorModelHealthEntry[]>([]);
@@ -360,7 +362,7 @@ export default function ConnectionModelHealth({
         }
       } catch (cause) {
         if (!signal?.aborted) {
-          setError(cause instanceof Error ? cause.message : 'Could not load model health.');
+          setError(formatUserFacingError(cause, 'Could not load model health.'));
         }
       } finally {
         if (!signal?.aborted) setLoading(false);
@@ -396,8 +398,12 @@ export default function ConnectionModelHealth({
   const pending = entries.filter(row => row.status === 'rate_limited' && row.active_unhealthy &&
     (row.auto_recheck_state === 'scheduled' || row.auto_recheck_state === 'in_progress'));
   const automatic = !!recovery?.active && pending.length > 0;
-  const canVerify = !loading && !probing && !allIsolatedBlockedByRetryAfter && !automatic &&
-    (!scoped || (!!modelAlias && !!entry?.active_unhealthy && expectedRevision != null));
+  const needsAccessCheck = !!savedRoute && !entry;
+  const reviewedRevision = savedRoute?.revision ?? expectedModelRevision;
+  const reviewChanged = scoped && summary?.results?.[0]?.status === 'skipped_changed';
+  const canVerify = !loading && !error && !probing && !allIsolatedBlockedByRetryAfter && !automatic &&
+    (!scoped || (!!modelAlias && (entry?.active_unhealthy || needsAccessCheck) &&
+      expectedRevision != null && reviewedRevision != null && !reviewChanged));
   const refreshCount = useRef(0);
   const wasRecovering = useRef(false);
   const retryDelay = entry?.retry_after_remaining_seconds;
@@ -430,12 +436,29 @@ export default function ConnectionModelHealth({
   }, [entries, automatic, retryDelay, loadHealth, loading, probing, confirmingProbe, error]);
 
   async function runAuthorizedProbe() {
-    if (!canVerify || !confirmingProbe) return;
+    if (!canVerify || !confirmingProbe || preflight.current || (savedRoute && (!modelAlias || reviewFirst))) return;
     setProbing(true);
     setError('');
     setSummary(null);
     try {
+      if (savedRoute) {
+        // The probe API checks the key revision. Re-read the saved model, too.
+        const controller = new AbortController();
+        preflight.current = controller;
+        const { data } = await request<{ data: ProviderModel[] }>(
+          token, `${connection}/models`, 'GET', undefined, controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const current = data.find(row => row.vendor_id === vendorId && row.alias === modelAlias);
+        if (!current || current.revision !== savedRoute.revision || current.upstream_model !== savedRoute.upstream_model ||
+            !(current.configured_enabled ?? current.enabled)) {
+          setError(uiT('The model changed. Reopen it to review access. No check was sent.', '模型已更改，请重新打开并核对。未发起验证。'));
+          setConfirmingProbe(false);
+          return;
+        }
+      }
       const payload: ProbeVendorModelHealthInput = {
+        ...(scoped ? { expected_model_revision: reviewedRevision } : {}),
         ...(modelAlias !== undefined ? { aliases: [modelAlias], limit: 1 } : {}),
         probe_budget_authorized: true,
         probe_budget_currency: probeCurrency,
@@ -452,10 +475,14 @@ export default function ConnectionModelHealth({
       setSummary({ ...data, currency: probeCurrency });
       setConfirmingProbe(false);
       await loadHealth();
-      onChanged?.();
+      if (!scoped || data.results?.[0]?.status !== 'skipped_changed') onChanged?.();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not verify model health.');
+      if (!preflight.current?.signal.aborted) {
+        setError(formatUserFacingError(cause, 'Could not verify model health.'));
+        setConfirmingProbe(false);
+      }
     } finally {
+      preflight.current = null;
       setProbing(false);
     }
   }
@@ -480,7 +507,9 @@ export default function ConnectionModelHealth({
                   <p>{uiT('Upstream wait', '上游等待')} · {formatDurationCompact(entry.retry_after_remaining_seconds ?? 0, isZh)}</p>
                 )}
               </div>
-            ) : !error && <p className="text-sm text-muted-foreground">{uiT('Refresh models to check access.', '请刷新模型列表核对状态。')}</p>
+            ) : !error && <p className="text-sm text-muted-foreground">{savedRoute
+              ? uiT('New protocols saved. Verify access before this route can take requests. You can review the cost limit first.', '新协议已保存。此渠道需重新验证才能接收请求。可先核对费用上限。')
+              : uiT('Refresh models to check access.', '请刷新模型列表核对状态。')}</p>
           ) : (<>
           <h3 className="flex items-center gap-1.5 text-sm font-medium">
             <IconHeartbeat size={15} aria-hidden="true" className="text-muted-foreground" />
@@ -545,12 +574,18 @@ export default function ConnectionModelHealth({
         </div>
       </div>
 
+      {scoped && reviewedRevision == null && entry && !loading && (
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
+          {uiT('Refresh the model list and reopen this check to review the current route.', '请刷新模型列表，再打开验证窗口核对当前渠道。')}
+        </p>
+      )}
       {confirmingProbe && !automatic && !allIsolatedBlockedByRetryAfter && (
         <div
           className="mt-3 space-y-2 border-t border-border/60 pt-3 text-xs"
           data-testid="health-probe-confirm"
         >
           {budgetFields(probing,'protocol')}
+          {savedRoute && reviewFirst && <p role="status" className="text-muted-foreground">{reviewNotice}</p>}
           <p className="text-muted-foreground">
             {scoped
               ? uiT('One-time check for this model only.', '仅验证此模型一次，不自动重试。')
@@ -560,7 +595,7 @@ export default function ConnectionModelHealth({
             <Button
               type="button"
               size="xs"
-              disabled={!canVerify}
+              disabled={!canVerify || (!!savedRoute && reviewFirst)}
               onClick={() => void runAuthorizedProbe()}
             >
               {probing
@@ -586,7 +621,9 @@ export default function ConnectionModelHealth({
             `Checked ${summary.probed}, healthy ${summary.healthy}, unhealthy ${summary.unhealthy}, skipped ${summary.skipped}`,
             `已验证 ${summary.probed} 个，可用 ${summary.healthy} 个，异常 ${summary.unhealthy} 个，跳过 ${summary.skipped} 个`,
           )}
-          {' · '}{uiT('Spend', '本次费用')} {summary.currency} {(summary.probe_spent_nanos / 1e9).toFixed(9).replace(/\.?0+$/, '')}
+          {' · '}{summary.results?.some(r => r.status === 'uncertain' && r.actual_cost_nanos == null)
+            ? uiT('Final cost pending', '最终费用待核对')
+            : <>{uiT('Spend', '本次费用')} {summary.currency} {formatExactNanos(summary.probe_spent_nanos)}</>}
           {summary.replayed && uiT(' (previous result)', '（上次结果）')}
         </p>
       )}

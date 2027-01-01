@@ -6,12 +6,26 @@ and customer-visible response model names use the pool alias. Each attempt
 separately binds the selected mapping, credential/model revisions and pool
 revision. Historical bindings do not change when a pool is edited.
 
-Selection happens before each dispatch. Chat additionally supports the narrow
-[bounded authentication-rejection policy](upstream-retry-policy.md): at most one
-successor after qualified OpenRouter nonexecution, with immutable customer price
-and funding. It does not switch routes after a partial stream or resubmit
-uncertain work. Video mappings and
-reserved `codex/` aliases are excluded from this generic text mechanism.
+Selection happens before each dispatch. The [bounded retry policy](upstream-retry-policy.md)
+allows one successor after proven nonexecution, preserving the customer price
+and funding. A partial stream or an uncertain outcome ends the chain. Video
+mappings and reserved `codex/` aliases are excluded from this text mechanism.
+
+## Discovery and qualification
+
+A Provider model listing confirms connectivity only. A managed model needs
+successful inference on an active credential and the current mapping revision
+before the commercial catalog can advertise it. Use a verified inference probe
+or an authorized direct request to qualify a new mapping. Repeat this after
+rotating the credential or changing the mapping. A later connection, access or
+upstream service failure can withdraw that evidence until a new success.
+
+Pool discovery uses qualified candidates with applicable pricing. A workspace
+tariff can qualify a price for that workspace only. Publish a standard price for
+public discovery. When a qualified candidate is available for the request,
+dispatch prefers qualified candidates before applying priority and weight.
+Explicit authorized calls can establish initial evidence when none is available.
+Image generation requires its own successful delivery evidence.
 
 ## Administration
 
@@ -20,20 +34,20 @@ handler-generated platform administration operations (installation credentials o
 an explicitly authorized platform administrator; ordinary company/workspace
 ownership does not grant access):
 
-- `GET /api/v1/pools` lists pools with `after`/`limit` pagination.
-- `GET /api/v1/pools/{reference}` reads a pool; reference is the exact ASCII alias encoded as unpadded base64url.
-- `GET /api/v1/pools/{reference}/history?before_revision=...` reads immutable revisions.
-- `GET /admin/v1/pools?alias=...` remains a supported compatibility lookup.
-- `PUT /admin/v1/pools` creates or updates a pool with `alias`,
+- `GET /api/v1/admin/routing` lists pools with `after`/`limit` pagination.
+- `GET /api/v1/admin/routing/{reference}` reads a pool; reference is the exact ASCII alias encoded as unpadded base64url.
+- `GET /api/v1/admin/routing/{reference}/history?before_revision=...` reads immutable revisions.
+- `GET /api/v1/admin/routing?alias=...` remains a supported compatibility lookup.
+- `PUT /api/v1/admin/routing` creates or updates a pool with `alias`,
   `organization_id`, `enabled`, `expected_revision` and `candidates`.
-- `GET /admin/v1/pools/history?alias=...&before_revision=...` returns
+- `GET /api/v1/admin/routing/history?alias=...&before_revision=...` returns
   at most 100 immutable revisions in descending order.
 
 Start with expected revision zero. Updates must match the current revision.
 Pool ownership is immutable: a personal pool belongs to one organization; a
 shared pool has null ownership. Every personal candidate must belong to that
 same organization. Shared candidates must be nonpersonal mappings with configured
-price bounds; existing Supplier eligibility checks still apply during selection.
+price bounds; existing Provider eligibility checks still apply during selection.
 Creating a pool does not qualify an offer or activate customer funding.
 
 A pool has 1–64 distinct candidate mapping aliases. Each candidate specifies
@@ -58,8 +72,8 @@ syntax is validated before selection; selected-route validation remains in place
 after input inspection. Input/output-size and price-specific bounds still apply
 after selection and do not trigger reselection.
 
-Pool aliases appear in the applicable authenticated model listing; this increment
-does not publish them in the anonymous public catalog. A key granted only the
+Public pools with eligible public routes and prices can appear in the anonymous
+catalog. Workspace discovery also respects the caller's grants. A key granted only the
 pool alias does not gain permission to call candidate aliases directly. Foreign
 organizations cannot resolve a personal pool even with a wildcard key.
 
@@ -70,7 +84,8 @@ selected mapping revision changed before dispatch returns HTTP 409
 Admission rechecks membership, enabled state, ownership and revisions under
 database locks. Company, workspace and key controls remain applicable.
 
-Customer tariffs bind by pool alias; Supplier offers bind by selected mapping.
+A pool tariff binds by pool alias. In `candidate_tariff` mode, the customer
+price comes from the selected mapping. Provider offers bind by selected mapping.
 Shared pools require priced admission rather than the legacy unpriced batch
 path. Personal pools remain upstream-owner-funded and produce no customer debit.
 
@@ -406,7 +421,7 @@ it does not qualify every export or a platform routing-diagnostics API.
 
 ## Discover and paginate managed pools
 
-`GET /api/v1/pools` lists current shared and personal pool
+`GET /api/v1/admin/routing` lists current shared and personal pool
 configurations for installation credentials or explicitly granted platform
 administrators. Ordinary company ownership and inference keys do not grant access.
 Enabled and disabled pools are included. Results contain the same pool objects as
@@ -422,8 +437,8 @@ to discover aliases inserted before the current cursor.
 
 The JavaScript SDK exposes `admin.listModelRoutePools({after, limit})`. The existing
 `getModelRoutePool(alias)` and history response shapes are unchanged; the SDK
-encodes member references automatically. The `/api/v1/pools/index` and
-`/admin/v1/pools/index` aliases remain supported. See the
+encodes member references automatically. The `/api/v1/admin/routing/index` and
+`/api/v1/admin/routing/index` aliases remain supported. See the
 [route migration matrix](api-route-migrations.md) for encoding and compatibility.
 OpenAPI derives directly from the handler annotations.
 

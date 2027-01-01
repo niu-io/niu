@@ -111,8 +111,10 @@ pub(super) fn validate_priced_request(
     }
     // Separate transport size limits from token-budget admission: never compare
     // raw base64 image UTF-8 bytes 1:1 against max_input_tokens.
-    let estimated_tokens = estimate_chat_input_tokens(object)?;
-    if price.max_input_tokens <= 0 || estimated_tokens > price.max_input_tokens as u128 {
+    let estimated_tokens =
+        crate::prompt_size::PromptSize::measure(object, crate::guardrails::input::Protocol::Chat)
+            .input_tokens();
+    if price.max_input_tokens <= 0 || estimated_tokens > price.max_input_tokens as usize {
         return Err(ApiError::invalid_request_owned(format!(
             "Estimated Chat input ({estimated_tokens} tokens) exceeds the route's max_input_tokens limit ({})",
             price.max_input_tokens
@@ -172,7 +174,7 @@ pub(super) fn validate_priced_request(
         // trigger upstream input+output > context rejections when callers omit max_tokens.
         let remaining_context = price
             .max_input_tokens
-            .saturating_sub(estimated_tokens.min(i64::MAX as u128) as i64)
+            .saturating_sub(i64::try_from(estimated_tokens).unwrap_or(i64::MAX))
             .max(1);
         object.insert(
             "max_completion_tokens".into(),
@@ -543,57 +545,6 @@ fn priced_message(message: &Value) -> bool {
     message_shape(message, true)
 }
 
-fn estimate_chat_input_tokens(object: &serde_json::Map<String, Value>) -> Result<u128, ApiError> {
-    const TOKENS_PER_IMAGE_PART: u128 = 1_024;
-    let mut text_bytes: u128 = 0;
-    let mut image_count: u128 = 0;
-
-    if let Some(messages) = object.get("messages").and_then(Value::as_array) {
-        for message in messages {
-            if let Some(content) = message.get("content").and_then(Value::as_array) {
-                for part in content {
-                    if part.get("type").and_then(Value::as_str) == Some("image_url") {
-                        image_count = image_count.saturating_add(1);
-                    } else {
-                        let len = crate::inference_schema::json_serialized_len(part)
-                            .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
-                        text_bytes = text_bytes.saturating_add(len as u128);
-                    }
-                }
-                if let Some(msg_obj) = message.as_object() {
-                    for (k, v) in msg_obj {
-                        if k != "content" {
-                            let len =
-                                crate::inference_schema::json_serialized_len(v).map_err(|_| {
-                                    ApiError::invalid_request("Invalid priced Chat input")
-                                })?;
-                            text_bytes = text_bytes.saturating_add(len as u128);
-                        }
-                    }
-                }
-            } else {
-                let len = crate::inference_schema::json_serialized_len(message)
-                    .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
-                text_bytes = text_bytes.saturating_add(len as u128);
-            }
-        }
-    }
-    for field in [
-        "response_format",
-        "tools",
-        "tool_choice",
-        "parallel_tool_calls",
-    ] {
-        if let Some(value) = object.get(field) {
-            let len = crate::inference_schema::json_serialized_len(value)
-                .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
-            text_bytes = text_bytes.saturating_add(len as u128);
-        }
-    }
-    let text_tokens = text_bytes.div_ceil(2);
-    Ok(text_tokens.saturating_add(image_count.saturating_mul(TOKENS_PER_IMAGE_PART)))
-}
-
 fn message_shape(message: &Value, allow_images: bool) -> bool {
     let Some(message) = message.as_object() else {
         return false;
@@ -887,5 +838,48 @@ mod tests {
                 "expected invalid reasoning payload to fail: {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn admits_large_tool_schemas_bounds_default_output_and_rejects_over_limit_text() {
+        let price = crate::config::RoutePricing {
+            currency: "USD".into(),
+            api_prompt_rate: 1_000_000,
+            api_completion_rate: 2_000_000,
+            cash_prompt_rate: 1_000_000,
+            cash_completion_rate: 2_000_000,
+            max_input_tokens: 31_744,
+            max_output_tokens: Some(8_192),
+        };
+        // ~93 KB payload (similar to live designer tool schema) fits in 31,744
+        // tokens under 3 bytes/token and clamps auto-injected output to remaining context.
+        let mut large_schema = json!({
+            "model": "qwen/qwen3-0.6b",
+            "messages": [{"role": "user", "content": "x".repeat(19_000)}],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "edit_deck",
+                    "description": "y".repeat(73_000),
+                    "parameters": {"type": "object"}
+                }
+            }]
+        });
+        validate_priced_request(&mut large_schema, &price, None).unwrap();
+        let auto_max = large_schema["max_completion_tokens"].as_i64().unwrap();
+        assert!(
+            (1..2_000).contains(&auto_max),
+            "expected remaining-context clamp below 8192, got {auto_max}"
+        );
+
+        // Genuine over-limit prompt (> 31,744 * 3 bytes) is rejected cleanly.
+        let mut over_limit = json!({
+            "model": "qwen/qwen3-0.6b",
+            "messages": [{"role": "user", "content": "a".repeat(100_000)}],
+            "max_completion_tokens": 64
+        });
+        let err = validate_priced_request(&mut over_limit, &price, None)
+            .expect_err("must reject prompt exceeding max_input_tokens");
+        assert!(err.test_message().contains("max_input_tokens"));
     }
 }

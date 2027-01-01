@@ -2,7 +2,7 @@ use crate::{Store, StoreError, TenantScope};
 use uuid::Uuid;
 
 /// Reported subsets of authoritative input/output totals; missing is unknown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RequestTokenCategories {
     pub cache_write_input_tokens: Option<i64>,
     pub cached_input_tokens: Option<i64>,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogTitle, connectionIdentity, disambiguatedCatalogTitle, identifyProvider, modelIdentity, modelDeveloper, modelProviderName, providers } from '../../app/lib/providers';
+import { catalogSnapshot, catalogTitle, catalogTitles, connectionIdentity, disambiguatedCatalogTitle, identifyProvider, modelIdentity, modelDeveloper, modelProviderName, providers } from '../../app/lib/providers';
 
 describe('provider identity', () => {
   it('identifies the model author independently of a route alias', () => {
@@ -90,6 +90,25 @@ describe('model developer and provider boundaries', () => {
     expect(catalogTitle({id:'x-ai/grok-4.7', catalog:{name:'SpaceXAI: Grok 4.7'}})).toBe('Grok 4.7');
     expect(catalogTitle({id:'qiniu/conatus-free', catalog:{name:'Qiniu: Conatus Free'}})).toBe('Conatus Free');
   });
+  it('cleans catalog prefixes while respecting pinned aliases and snapshot digits', () => {
+    const catalog = { name: 'OpenRouter: Qwen： Qwen3.8 Max (0902)' };
+    expect(catalogTitle({ id: 'qwen/max', catalog })).toBe('Qwen3.8 Max 0902');
+    expect(catalogTitle({ id: 'qwen/max', catalog: { ...catalog, name_pinned: true } })).toBe(catalog.name);
+    expect(catalogSnapshot(catalog.name)).toBeUndefined();
+    expect(catalogTitle({ id: 'team', catalog: { name: 'Internal: Chat' } })).toBe('Internal: Chat');
+    expect(catalogTitle({ id: 'x-ai/grok-4.7', catalog: { name: 'SpaceXSI: Grok 4.7' } })).toBe('Grok 4.7');
+    expect(modelIdentity({ id: 'mimo-v2.6-pro' }).id).toBe('xiaomi');
+  });
+
+  it('distinguishes equal titles by version, namespace or slug without dropping a route', () => {
+    const titles = (...ids: string[]) =>
+      [...catalogTitles(ids.map(id => ({ id, catalog: { name: 'Flash' } }))).values()];
+    expect(titles('dev/flash-0423', 'dev/flash-0731')).toEqual(['Flash 0423', 'Flash 0731']);
+    expect(titles('a/flash', 'b/flash')).toEqual(['Flash (a)', 'Flash (b)']);
+    expect(titles('a/red', 'a/blue')).toEqual(['Flash (red)', 'Flash (blue)']);
+    expect(titles('a/red', 'a/blue', 'b/blue')).toEqual(['Flash (a/red)', 'Flash (a/blue)', 'Flash (b/blue)']);
+  });
+
   it('preserves distinguishing date suffixes when dated and undated model variants coexist', () => {
     const siblings = [
       { id: 'qiniu/deepseek-v4-flash' },

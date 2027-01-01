@@ -7,6 +7,7 @@ mod billing;
 mod branding;
 mod catalog_metadata;
 mod codex;
+mod completion_journal;
 mod config;
 mod currency;
 mod customer_response;
@@ -23,6 +24,8 @@ mod inference_schema;
 mod native_messages_tools;
 mod native_responses;
 mod payments;
+mod policies;
+mod prompt_size;
 mod provider_integrations;
 mod provider_rejections;
 mod providers;
@@ -86,6 +89,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("niu-gateway {} ({commit})", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        if arguments.len() == 1 && arguments[0] == "--recover-completions" {
+            return completion_journal::recover().await;
+        }
         if arguments.len() == 1 && arguments[0] == "--check-encryption" {
             return encryption_check::run().await;
         }
@@ -113,7 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         return Err(
-            "Usage: niu-gateway [--version | -V | --migrate-only | --check-schema | --check-encryption | --rotate-encryption-offline]"
+            "Usage: niu-gateway [--version | -V | --migrate-only | --check-schema | --recover-completions | --check-encryption | --rotate-encryption-offline]"
                 .into(),
         );
     }
@@ -126,8 +132,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     payments::validate_mock_environment()?;
     let payment_polling_enabled = payments::background_polling_enabled()?;
-    let state = AppState::load_from_env().await?;
-    admin::filters::reload_runtime(&state).await;
+    let journal = completion_journal::Journal::from_env()?;
+    let mut state = AppState::load_from_env().await?;
+    state.gateway_writes.journal = journal.clone();
+    admin::filters::reload_runtime(&state)
+        .await
+        .map_err(|_| "Cannot load active filter policy")?;
     let address = bind_address(
         env::var("NIU_BIND").ok().as_deref(),
         env::var("PORT").ok().as_deref(),
@@ -144,6 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway_writes = state.gateway_writes.clone();
     let diagnostic_writes = state.diagnostic_writes.clone();
     let (bg_shutdown_tx, bg_shutdown_rx) = tokio::sync::watch::channel(false);
+    let receipt_recovery = journal.map(|j| j.spawn(state.store.clone(), bg_shutdown_rx.clone()));
     let recovery =
         background_recovery::spawn(state.store.clone(), content_store, bg_shutdown_rx.clone());
     let payment_recovery = state
@@ -236,6 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = bg_shutdown_tx.send(true);
     let mut bg_tasks: Vec<_> = recovery.into_iter().collect();
+    bg_tasks.extend(receipt_recovery);
     if let Some(resource_events) = resource_events {
         bg_tasks.push(resource_events);
     }
@@ -269,11 +281,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             handle.abort();
         }
     }
-    gateway_writes.shutdown().await;
-    // HTTP bodies have drained, so their drop handlers have registered timing
-    // and payload writes. Give those tasks a bounded opportunity to commit.
+    // Disconnected attempts and stream finalizers can still enqueue priced
+    // completions. Keep the bounded writers alive until producers have drained.
     diagnostic_writes.close();
-    if tokio::time::timeout(std::time::Duration::from_secs(10), diagnostic_writes.wait())
+    if tokio::time::timeout(std::time::Duration::from_secs(60), diagnostic_writes.wait())
         .await
         .is_err()
     {
@@ -282,6 +293,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             pending = diagnostic_writes.len(),
             "Request diagnostic writes exceeded the shutdown deadline"
         );
+    }
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        gateway_writes.shutdown(),
+    )
+    .await
+    .is_err()
+    {
+        tracing::error!("Gateway writer drain timed out. Pending attempts require reconciliation");
     }
     Ok(())
 }

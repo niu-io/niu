@@ -57,11 +57,59 @@ pub struct RequestFailure {
     pub transport_phase: Option<RequestTransportPhase>,
 }
 
+impl RequestFailure {
+    /// Transport evidence for an immediate refusal. A proxy 5xx or an idle
+    /// timeout can follow execution, even if the client saw no response bytes.
+    pub fn permits_successor(self) -> bool {
+        use RequestFailureKind::*;
+        match self.kind {
+            UpstreamHttpError => matches!(self.upstream_http_status, Some(401 | 403 | 404 | 429)),
+            UpstreamConnectionError | UpstreamAccountRestricted => true,
+            UpstreamTimeout => self.transport_phase == Some(RequestTransportPhase::Connection),
+            _ => false,
+        }
+    }
+
+    fn confirms_nonexecution(self) -> bool {
+        self.permits_successor()
+            || self.kind == RequestFailureKind::UpstreamRegionUnavailable
+            || (self.kind == RequestFailureKind::UpstreamHttpError
+                && matches!(
+                    self.upstream_http_status,
+                    Some(400 | 402 | 405 | 413 | 422 | 451)
+                ))
+    }
+}
+
 impl Store {
+    /// Renew only on observed upstream activity. The row lock orders renewals
+    /// with recovery and completion without changing the immutable attempt.
+    pub async fn record_stream_activity(
+        &self,
+        scope: TenantScope,
+        attempt: Uuid,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO text_stream_activity(attempt_id, last_seen)
+             SELECT a.id, clock_timestamp() FROM attempts a
+             WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3
+               AND a.execution='may_have_executed' AND a.completed_at IS NULL
+               AND NOT EXISTS (SELECT FROM request_failures f WHERE f.attempt_id=a.id)
+             FOR UPDATE OF a
+             ON CONFLICT (attempt_id) DO UPDATE SET last_seen=EXCLUDED.last_seen",
+        )
+        .bind(attempt)
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// First immutable observation for this scoped, dispatched attempt. Identical
     /// retries are idempotent; conflicting classifications cannot overwrite it.
     /// Deterministic non-executing upstream rejections (HTTP 400/401/402/403/404/
-    /// 405/413/422/429/502/503/529, region/account 403 restrictions, and pre-request
+    /// 405/413/422/429, region/account 403 restrictions, and pre-request
     /// connection/DNS/TLS errors or connection-phase timeouts) confirm nonexecution
     /// and immediately release reservations across all text Providers. Client stream
     /// cancellations without provider-reported usage also release reservations
@@ -118,30 +166,7 @@ impl Store {
         if result.rows_affected() != 1 {
             return Err(StoreError::Conflict);
         }
-        let safe_preexecution_failure = match failure.kind {
-            UpstreamHttpError => matches!(
-                failure.upstream_http_status,
-                Some(
-                    400 | 401
-                        | 402
-                        | 403
-                        | 404
-                        | 405
-                        | 413
-                        | 422
-                        | 429
-                        | 451
-                        | 502
-                        | 503
-                        | 504
-                        | 529
-                )
-            ),
-            UpstreamRegionUnavailable | UpstreamAccountRestricted | UpstreamConnectionError => true,
-            UpstreamTimeout => failure.transport_phase == Some(RequestTransportPhase::Connection),
-            _ => false,
-        };
-        let confirmed = if safe_preexecution_failure {
+        let confirmed = if failure.confirms_nonexecution() {
             sqlx::query(
                 "UPDATE attempts a \
                  SET execution='confirmed_not_executed',completed_at=COALESCE(completed_at,clock_timestamp()) \
@@ -184,8 +209,6 @@ impl Store {
         if confirmed {
             // Commit the new safe-failure observation and cooldown together.
             // Replayed classifications and uncertain attempts never reach this branch.
-            // Client-side 4xx/429 rejections are filtered inside SQL so only credential/
-            // outage refusals (401/402/502/503/529/connect) affect vendor cooldowns.
             sqlx::query("SELECT niu_record_vendor_safe_failure($1)")
                 .bind(attempt)
                 .execute(&mut *tx)
@@ -234,5 +257,42 @@ impl Store {
             customer.and(procurement)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod execution_evidence {
+    use super::*;
+
+    #[test]
+    fn a_gateway_error_never_proves_nonexecution() {
+        for status in 500..=599 {
+            let failure = RequestFailure {
+                kind: RequestFailureKind::UpstreamHttpError,
+                upstream_http_status: Some(status),
+                transport_phase: None,
+            };
+            assert!(!failure.permits_successor());
+            assert!(!failure.confirms_nonexecution());
+        }
+    }
+
+    #[test]
+    fn only_connection_phase_timeouts_can_start_a_successor() {
+        for phase in [
+            None,
+            Some(RequestTransportPhase::Request),
+            Some(RequestTransportPhase::Connection),
+        ] {
+            let failure = RequestFailure {
+                kind: RequestFailureKind::UpstreamTimeout,
+                upstream_http_status: None,
+                transport_phase: phase,
+            };
+            assert_eq!(
+                failure.permits_successor(),
+                phase == Some(RequestTransportPhase::Connection)
+            );
+        }
     }
 }

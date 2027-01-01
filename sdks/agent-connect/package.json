@@ -1,6 +1,6 @@
 {
   "name": "@niu-io/agent-connect",
-  "version": "0.4.14",
+  "version": "0.4.15",
   "description": "Workspace-scoped coding-agent connectors for Niu",
   "license": "AGPL-3.0-only",
   "homepage": "https://niu.io",

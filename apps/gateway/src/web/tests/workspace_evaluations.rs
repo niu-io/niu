@@ -44,24 +44,25 @@ async fn tagged_inference_binds_effective_input_before_dispatch_and_rejects_mism
         )
         .await
         .unwrap();
+    let approved = [
+        "evaluations:read".into(),
+        "evaluations:write".into(),
+        "events:write".into(),
+    ];
     let auth = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &[
-                "evaluations:read".into(),
-                "evaluations:write".into(),
-                "events:write".into(),
-            ],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &auth.user_code,
             scope,
             owner.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();
@@ -478,20 +479,21 @@ async fn priced_evaluation_receipt_uses_customer_tariff_and_preserves_settled_sn
         )
         .await
         .unwrap();
+    let approved = ["evaluations:read".into(), "evaluations:write".into()];
     let authorization = store
-        .create_agent_authorization_with_capabilities(
-            "Codex",
-            &["evaluations:read".into(), "evaluations:write".into()],
-        )
+        .create_agent_authorization_with_capabilities("Codex", &approved)
         .await
         .unwrap();
     store
-        .approve_agent_authorization(
+        .approve_agent_authorization_with_capabilities_and_scope(
             &authorization.user_code,
             scope,
             owner.operator_id,
             &["fast".into()],
-            3600,
+            Some(3600),
+            true,
+            &niu_storage::INVOCATION_PROTOCOLS.map(str::to_owned),
+            Some(&approved),
         )
         .await
         .unwrap();

@@ -551,7 +551,8 @@ function buildHeaders(
   if (!options.skipAuth && client.keyId !== undefined) {
     headers["x-niu-key-id"] = client.keyId;
   }
-  const logPayloads = options.logPayloads ?? client.logPayloads;
+  // An agent may narrow capture. It cannot undo the user's explicit opt-out.
+  const logPayloads = client.logPayloads === false ? false : (options.logPayloads ?? client.logPayloads);
   if (logPayloads !== undefined) {
     headers["x-niu-log-payloads"] = String(logPayloads);
   }

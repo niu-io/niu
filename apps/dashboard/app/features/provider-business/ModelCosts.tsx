@@ -1,6 +1,6 @@
 import { BatchCosts } from './BatchCosts';
 import { PriceReference } from './PriceSource';
-import { fetchAllStandardTextPrices } from '@/features/retail-pricing/api';
+import { fetchAllStandardTextPrices, sellingAlias } from '@/features/retail-pricing/api';
 import { Check, ChevronDown, Info, X } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -81,7 +81,9 @@ type Candidate = {
   key_last4?: string;
   model_alias: string;
   upstream_model: string;
-  selling_price?: Rates & { currency: string; request_fee_nanos?: string; context_tiers?: Rates[] };
+  selling_alias?: string;
+  sale_unavailable?: boolean;
+  selling_price?: Rates & { currency: string; request_fee_nanos?: string; minimum_charge_nanos?: string; context_tiers?: Rates[] };
   probe_status: string;
   pricing_status: string;
   callable_ready: boolean;
@@ -107,6 +109,7 @@ export type Row = {
   callableId?: string;
   referenceOnly?: ProviderCatalogModel;
   model: Candidate;
+  reviewedModelRevision?: number;
   alsoDiscovered?: Row[];
   sharedOwner?: { label: string; upstream: string; published: boolean };
   offer?: ProviderOffer;
@@ -328,6 +331,7 @@ function EditCost({
       (/^[1-9]\d{0,14}$/.test(band.minimum_input_tokens ?? '') &&
         Number(band.minimum_input_tokens) > Number(rates[i - 1].minimum_input_tokens ?? 0)),
   );
+  const retailAlias = m.selling_alias ?? m.model_alias;
   const [sale, setSale] = useState(m.selling_price);
   const [checkingSale, setCheckingSale] = useState(!m.selling_price);
   const [saleError, setSaleError] = useState(false);
@@ -343,22 +347,27 @@ function EditCost({
     return () => window.removeEventListener('focus', refreshOnReturn);
   }, []);
   useEffect(() => {
-    if (m.selling_price && !saleRefresh) return;
+    if (m.selling_price && !saleRefresh) {
+      setSale(m.selling_price);
+      setCheckingSale(false);
+      setSaleError(false);
+      return;
+    }
     const controller = new AbortController();
+    setSale(undefined);
     setCheckingSale(true);
     setSaleError(false);
     fetchAllStandardTextPrices(token, controller.signal).then(prices => {
       if (controller.signal.aborted) return;
-      const item = prices.get(m.model_alias);
+      const item = prices.get(retailAlias);
       if (item?.schedule.kind === 'text') setSale({ ...item.schedule, currency: item.currency });
-      else if (saleRefresh) setSaleError(true);
     }).catch(() => {
       if (!controller.signal.aborted) setSaleError(true);
     }).finally(() => {
       if (!controller.signal.aborted) setCheckingSale(false);
     });
     return () => controller.abort();
-  }, [token, m.model_alias, m.selling_price, saleRefresh]);
+  }, [token, retailAlias, m.selling_price, saleRefresh]);
   const aboveSale: string[] = [];
   if (sale && sale.currency === currency && ordered && rates.length && (!converting || fx > 0n)) {
     const selling = [sale, ...(sale.context_tiers ?? [])];
@@ -926,7 +935,7 @@ function EditCost({
         {(aboveSale.length > 0 || saleError) && (
           <div className="flex flex-wrap gap-3">
             <Button size="sm" variant="link" className="h-auto p-0" asChild>
-              <Link to={`/admin/pricing?model=${encodeURIComponent(m.model_alias)}&publish=text`}
+              <Link to={`/admin/pricing?model=${encodeURIComponent(retailAlias)}&publish=text`}
                 onClick={() => {returningFromPricing.current = true;}} target="_blank" rel="noopener noreferrer">
                 {t('Review selling price in new tab', '在新标签页核对售价')}
               </Link>
@@ -1233,13 +1242,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
       try {
-        const [result, offers, inventory, published] = await Promise.all([
+        const [result, offers, inventory, published, retail] = await Promise.all([
           get<{ data: Agreement[]; discovered_candidates: Candidate[] }>('/agreements'),
           providerOffers(token, providerId, controller.signal),
           configuredModels(token, providerId, controller.signal).catch(() => null),
           loadPublicCatalogModels({ signal: controller.signal, force: revision > 0 })
             .then(({ models }) => models.filter((m) => m.callable === true).map((m) => m.id))
             .catch(() => null),
+          fetchAllStandardTextPrices(token, controller.signal).catch(() => null),
         ]);
         if (controller.signal.aborted) return;
         // Discovery may commit mappings before prices are available. A direct
@@ -1340,6 +1350,26 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           setEntries([]);
         }
         if (controller.signal.aborted) return;
+        // Both discovered and manually configured rows use the same current
+        // tariff. Do not infer a selling price from an enabled purchase offer.
+        const mappings = new Map(inventory?.entries.map(({ c, m }) => [`${c.id}/${m.alias}`, m]));
+        for (const row of next) {
+          const { model } = row;
+          // Pooled credentials share the owner's saved mapping. Keep this
+          // revision with the row, even if inventory refreshes during review.
+          const saved = mappings.get(`${owner.get(model.model_alias)}/${model.model_alias}`);
+          if (saved && saved.upstream_model === model.upstream_model) row.reviewedModelRevision = saved.revision;
+          const mappedModel = mappings.get(`${model.vendor_id}/${model.model_alias}`);
+          const alias = mappedModel ? sellingAlias(mappedModel, row.callableId) : model.model_alias;
+          const record = retail?.get(alias);
+          row.model = {
+            ...model,
+            selling_alias: alias,
+            sale_unavailable: !retail || !inventory,
+            selling_price: inventory && record?.schedule.kind === 'text'
+              ? { ...record.schedule, currency: record.currency } : undefined,
+          };
+        }
         // A mapped route has one purchase offer. Other keys may discover the
         // same alias without independently verifying or owning that price.
         const mapped = new Map(
@@ -1362,7 +1392,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           return false;
         });
         setRows(routes);
-        if (inventory && published && token) {
+        if (inventory && published && retail && token) {
           primeQuery(token, snapshotKey, { keys: inventory.keys, entries: inventory.entries, routes });
         }
         if (changedSource.current) {
@@ -2067,8 +2097,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const sale = m.selling_price;
               const sameAsSale = Boolean(
                 cost && sale && currency && sale.currency === currency &&
-                cost.prompt_rate === sale.prompt_rate &&
-                cost.completion_rate === sale.completion_rate &&
+                !sale.context_tiers?.length && rates.length === 1 &&
+                (sale.minimum_charge_nanos ?? '0') === '0' &&
+                fields.every(key => (cost[key] ?? null) === (sale[key] ?? null)) &&
                 String(fixedFee) === String(sale.request_fee_nanos ?? '0'),
               );
               const refMatchesCost = Boolean(
@@ -2170,6 +2201,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {state}
                       </span>
                     </div>
+                    {m.selling_alias && m.selling_alias !== m.upstream_model && m.selling_alias !== displayName && (
+                      <p className="break-all text-xs text-muted-foreground">{t('API model ID', '调用 ID')} · {m.selling_alias}</p>
+                    )}
                     {displayName && displayName !== m.upstream_model && (
                       <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>
                     )}
@@ -2312,6 +2346,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                             </span>
                           )}
                         </p>
+                        {!!sale.context_tiers?.length && <p className="text-xs text-muted-foreground">
+                          {t('Context tiers apply', '按上下文分档')}
+                        </p>}
+                        {sale.minimum_charge_nanos && sale.minimum_charge_nanos !== '0' && (
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {t('Minimum charge', '最低收费')} {money(sale.minimum_charge_nanos, sale.currency)}
+                          </p>
+                        )}
                         {sale.request_fee_nanos && sale.request_fee_nanos !== '0' && (
                           <p className="text-xs text-muted-foreground tabular-nums">
                             {t('Per request', '每次请求')} {money(sale.request_fee_nanos, sale.currency)}
@@ -2319,7 +2361,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         )}
                       </div>
                     ) : (
-                      <p className="text-xs text-muted-foreground">{t('Not published', '未发布')}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {offer?.rate_kind === 'media' ? t('See media rates', '请查看媒体报价')
+                          : m.sale_unavailable ? t('Selling price unavailable. Refresh to retry.', '售价暂时无法读取，请刷新重试。')
+                          : t('No standard token price', '未发布标准 Token 售价')}
+                      </p>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap lg:justify-end">
@@ -2562,7 +2608,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           onClose={() => setEditor(null)}
           onChangeConnection={(id) => setEditor({ connectionId: id, model: null })}
           onSave={saveMapping}
-          onProtocolsQualified={reload}
+          onProtocolsQualified={(model) => {
+            setEditor(current => current === editor ? { ...editor, model, renameDraft: undefined } : current);
+            reload();
+          }}
+          onAccessChanged={reload}
         />
       )}
       {health && (
@@ -2579,6 +2629,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               vendorId={health.model.vendor_id}
               apiBase={keys.find((c) => c.id === health.model.vendor_id)?.api_base}
               expectedRevision={health.model.vendor_revision}
+              expectedModelRevision={health.reviewedModelRevision}
               modelAlias={health.model.model_alias}
               quoteCurrency={health.offer?.currency ?? health.model.pricing_details?.currency}
               onChanged={() => {

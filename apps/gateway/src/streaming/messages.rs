@@ -17,7 +17,7 @@ const USAGE_FIELDS: [&str; 4] = [
     "cache_read_input_tokens",
 ];
 
-const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EVENT_BYTES: usize = crate::customer_response::MAX_STRUCTURED_RESPONSE_BYTES;
 const MAX_BUFFERED_STREAM_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) fn map_messages_finish_reason(stop: &str) -> niu_storage::RequestFinishReason {

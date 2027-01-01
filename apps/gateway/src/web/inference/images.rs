@@ -147,13 +147,13 @@ use super::{
 ///         "description": "Durable storage or configured route unavailable."
 ///       }
 ///     },
-///     "x-niu-status": "Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes.",
+///     "x-niu-status": "Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions, native Gemini image routes via :generateContent, and dedicated OpenAI-compatible /images/generations routes. Direct routes forward provider extensions. Translated routes reject unknown fields before dispatch.",
 ///     "x-niu-implementation": "implemented"
 ///   },
 ///   "schemas": {
 ///     "ImageGenerationRequest": {
 ///       "type": "object",
-///       "additionalProperties": false,
+///       "additionalProperties": true,
 ///       "required": [
 ///         "model",
 ///         "prompt"
@@ -194,61 +194,30 @@ use super::{
 ///           "type": [
 ///             "string",
 ///             "null"
-///           ],
-///           "enum": [
-///             "low",
-///             "medium",
-///             "high",
-///             "auto",
-///             "standard",
-///             "hd",
-///             null
 ///           ]
 ///         },
 ///         "style": {
 ///           "type": [
 ///             "string",
 ///             "null"
-///           ],
-///           "enum": [
-///             "vivid",
-///             "natural",
-///             null
 ///           ]
 ///         },
 ///         "response_format": {
 ///           "type": [
 ///             "string",
 ///             "null"
-///           ],
-///           "enum": [
-///             "b64_json",
-///             "url",
-///             null
 ///           ]
 ///         },
 ///         "output_format": {
 ///           "type": [
 ///             "string",
 ///             "null"
-///           ],
-///           "enum": [
-///             "png",
-///             "jpeg",
-///             "webp",
-///             null
 ///           ]
 ///         },
 ///         "background": {
 ///           "type": [
 ///             "string",
 ///             "null"
-///           ],
-///           "enum": [
-///             "transparent",
-///             "opaque",
-///             "auto",
-///             null
 ///           ]
 ///         },
 ///         "user": {
@@ -325,7 +294,22 @@ use super::{
 pub(in crate::web) async fn images(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let deadline = std::time::Instant::now()
+        + Duration::from_secs(state.config.server.request_timeout_seconds);
+    crate::filter_coordinator::run_to_end_non_stream(
+        state.diagnostic_writes.clone(),
+        deadline,
+        execute_images(state, headers, body),
+    )
+    .await
+}
+
+async fn execute_images(
+    state: AppState,
+    headers: HeaderMap,
+    mut body: Value,
 ) -> Result<Response, ApiError> {
     let _in_flight = state.track_inference();
     let principal = state.authorize_invocation_headers(&headers, "chat").await?;
@@ -336,6 +320,7 @@ pub(in crate::web) async fn images(
     }
     let requirements = crate::config::ModelRequirements {
         project_id: Some(principal.scope().project_id),
+        image_output: true,
         ..Default::default()
     };
     let mut synthetic_chat = json!({
@@ -380,6 +365,15 @@ pub(in crate::web) async fn images(
         };
         let model = &resolved.model;
 
+        // Apply the same workspace input policy as the equivalent chat call.
+        crate::admin::filters::reload_runtime(&state).await?;
+        let filtered=state.filter_coordinator.pre_dispatch(
+            principal.scope(),principal.key_id(),uuid::Uuid::new_v4(),
+            crate::guardrails::input::Protocol::Chat,&public_model,
+            synthetic_chat,state.enterprise.as_deref().map(|e|e.hooks.as_ref()),
+        ).await;
+        if filtered.deny.is_some(){return Err(ApiError::guardrail_denied());}
+        let mut synthetic_chat=filtered.body;
         // Inspect prompt through Niu's shared Guardrails input pipeline; propagate any redaction.
         let inspected_snapshot = inspect_request_input(
             &state,
@@ -430,6 +424,14 @@ pub(in crate::web) async fn images(
         }
 
         let use_chat_bridge = !is_gemini_native && uses_chat_image_bridge(model);
+        if is_gemini_native || use_chat_bridge {
+            const BRIDGE_FIELDS: &[&str] = &["model","prompt","n","size","aspect_ratio","response_format","store"];
+            if validated.n!=1 || body.as_object().is_some_and(|o|o.keys().any(|key|!BRIDGE_FIELDS.contains(&key.as_str())))
+                || body.get("response_format").is_some_and(|format|format!="b64_json")
+                || validated.size.as_deref().is_some_and(|size|size!="auto" && size_to_image_config(Some(size),None).is_none()) {
+                return Err(ApiError::invalid_request("This image bridge cannot translate the requested options. Use the model's native endpoint."));
+            }
+        }
         let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
         let endpoint = if is_gemini_native {
             format!(
@@ -505,7 +507,7 @@ pub(in crate::web) async fn images(
             attempt: dispatch.attempt,
             managed: resolved.managed_route.is_some(),
         };
-        let result = if is_gemini_native {
+        let mut result = if is_gemini_native {
             execute_gemini_image_bridge(&state, execution).await
         } else if use_chat_bridge {
             execute_chat_image_bridge(&state, execution).await
@@ -514,7 +516,24 @@ pub(in crate::web) async fn images(
         };
         let dispatch_scope = dispatch.scope;
         let dispatch_attempt = dispatch.attempt;
+        if !filtered.restore_map.is_empty() && let Ok(r)=&mut result &&
+            let Some(value)=r.response.extensions_mut().get_mut::<super::common::BufferedJsonOutput>(){
+            crate::filter_coordinator::restore_json_value(&mut value.0,&filtered.restore_map);
+        }
+        let produced_image=result.as_ref().is_ok_and(|r|r.completed && r.response.status().is_success());
         let response = finalize_response(&state, dispatch, result).await;
+        if produced_image && response.status().is_success() {
+            let key=resolved.managed_route.as_ref().map(|r|crate::vendors::image_evidence::managed_key(r.vendor_id,r.vendor_revision,&r.model_alias,r.model_revision))
+                .or_else(||super::common::static_route_revision(&state,model).map(|rev|format!("static:{rev}:{public_model}")));
+            if let Some(key)=key {
+                let store=state.store.clone();
+                state.diagnostic_writes.spawn(async move {
+                    if store.record_image_delivery(dispatch_scope,dispatch_attempt,&key).await.is_err() {
+                        tracing::warn!(attempt_id=%dispatch_attempt,"Could not save image delivery evidence");
+                    }
+                });
+            }
+        }
         let failure = response
             .extensions()
             .get::<niu_storage::RequestFailure>()
@@ -591,6 +610,15 @@ pub(in crate::web) fn validate_image_generation_request(
         .as_object_mut()
         .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
     if object
+        .get("stream")
+        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+    {
+        return Err(ApiError::invalid_request(
+            "This endpoint delivers complete image responses. Omit stream or use a streaming generation endpoint.",
+        ));
+    }
+    object.remove("stream");
+    if object
         .get("store")
         .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
     {
@@ -598,20 +626,6 @@ pub(in crate::web) fn validate_image_generation_request(
             "store must be false; stored image generations are not supported",
         ));
     }
-    const ALLOWED: &[&str] = &[
-        "model",
-        "prompt",
-        "n",
-        "size",
-        "aspect_ratio",
-        "quality",
-        "style",
-        "response_format",
-        "output_format",
-        "background",
-        "user",
-        "store",
-    ];
     for key in [
         "n",
         "size",
@@ -627,11 +641,6 @@ pub(in crate::web) fn validate_image_generation_request(
         if object.get(key).is_some_and(Value::is_null) {
             object.remove(key);
         }
-    }
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-        return Err(ApiError::invalid_request(
-            "Unsupported field in image generation request",
-        ));
     }
     let model = object
         .get("model")
@@ -682,41 +691,18 @@ pub(in crate::web) fn validate_image_generation_request(
             Some(text.to_owned())
         }
     };
-    if let Some(quality) = object.get("quality")
-        && !matches!(
-            quality.as_str(),
-            Some("low" | "medium" | "high" | "auto" | "standard" | "hd")
-        )
-    {
-        return Err(ApiError::invalid_request(
-            "quality must be one of low, medium, high, auto, standard, or hd",
-        ));
-    }
-    if let Some(style) = object.get("style")
-        && !matches!(style.as_str(), Some("vivid" | "natural"))
-    {
-        return Err(ApiError::invalid_request("style must be vivid or natural"));
-    }
-    if let Some(fmt) = object.get("response_format")
-        && !matches!(fmt.as_str(), Some("b64_json" | "url"))
-    {
-        return Err(ApiError::invalid_request(
-            "response_format must be b64_json or url",
-        ));
-    }
-    if let Some(fmt) = object.get("output_format")
-        && !matches!(fmt.as_str(), Some("png" | "jpeg" | "webp"))
-    {
-        return Err(ApiError::invalid_request(
-            "output_format must be png, jpeg, or webp",
-        ));
-    }
-    if let Some(bg) = object.get("background")
-        && !matches!(bg.as_str(), Some("transparent" | "opaque" | "auto"))
-    {
-        return Err(ApiError::invalid_request(
-            "background must be transparent, opaque, or auto",
-        ));
+    for key in [
+        "quality",
+        "style",
+        "response_format",
+        "output_format",
+        "background",
+    ] {
+        if object.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(ApiError::invalid_request(
+                "Image format and appearance parameters must be strings",
+            ));
+        }
     }
     if let Some(user) = object.get("user")
         && !user.as_str().is_some_and(|s| s.len() <= 512)
@@ -1298,6 +1284,9 @@ mod tests {
         assert_eq!(validated.size.as_deref(), Some("1536x1024"));
         assert!(body.get("aspect_ratio").is_none());
 
+        let mut extension = json!({"model":"m","prompt":"hi","native_extension":true});
+        validate_image_generation_request(&mut extension).unwrap();
+        assert_eq!(extension["native_extension"], true);
         for bad in [
             json!({"model": "", "prompt": "hi"}),
             json!({"model": "m", "prompt": "   "}),
@@ -1306,7 +1295,6 @@ mod tests {
             json!({"model": "m", "prompt": "hi", "size": "99999x1"}),
             json!({"model": "m", "prompt": "hi", "aspect_ratio": "0:9"}),
             json!({"model": "m", "prompt": "hi", "store": true}),
-            json!({"model": "m", "prompt": "hi", "unknown_field": 1}),
         ] {
             let mut copy = bad;
             assert!(

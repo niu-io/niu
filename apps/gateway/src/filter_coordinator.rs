@@ -92,12 +92,19 @@ pub struct PreDispatchOutcome {
     pub deny: Option<(String, String)>,
 }
 
-/// Unified per-gateway filter and observer coordinator.
+#[derive(Clone, Default)]
+pub(crate) struct FilterSnapshot {
+    pub revision: i64,
+    pub basic: Arc<BasicGuardrailsPlugin>,
+    pub workspace_basic_modes: HashMap<Uuid, BasicConfig>,
+    pub sidecars: HashMap<String, Arc<dyn ExternalSidecar>>,
+    pub workspace_bindings: HashMap<Uuid, Vec<WorkspaceFilterBinding>>,
+}
+
+/// Publish the entire configuration atomically, including removed bindings.
 pub struct RequestCoordinator {
-    basic: ArcSwap<BasicGuardrailsPlugin>,
-    workspace_basic_modes: ArcSwap<HashMap<Uuid, BasicConfig>>,
-    sidecars: ArcSwap<HashMap<String, Arc<dyn ExternalSidecar>>>,
-    workspace_bindings: ArcSwap<HashMap<Uuid, Vec<WorkspaceFilterBinding>>>,
+    pub(crate) snapshot: ArcSwap<FilterSnapshot>,
+    pub(crate) refresh: tokio::sync::Mutex<()>,
     shadow_tx: Mutex<Option<mpsc::Sender<ShadowDispatch>>>,
     shadow_dropped: Arc<AtomicU64>,
     observed_events: AtomicU64,
@@ -115,11 +122,8 @@ impl Default for RequestCoordinator {
 impl RequestCoordinator {
     pub fn new() -> Self {
         Self {
-            // Default built-in `niu-guardrails-basic` ships active in non-mutating `observe` mode.
-            basic: ArcSwap::from_pointee(BasicGuardrailsPlugin::default()),
-            workspace_basic_modes: ArcSwap::from_pointee(HashMap::new()),
-            sidecars: ArcSwap::from_pointee(HashMap::new()),
-            workspace_bindings: ArcSwap::from_pointee(HashMap::new()),
+            snapshot: ArcSwap::from_pointee(FilterSnapshot::default()),
+            refresh: tokio::sync::Mutex::new(()),
             shadow_tx: Mutex::new(None),
             shadow_dropped: Arc::new(AtomicU64::new(0)),
             observed_events: AtomicU64::new(0),
@@ -129,44 +133,23 @@ impl RequestCoordinator {
         }
     }
 
-    pub fn set_basic_config(&self, config: BasicConfig) {
-        self.basic
-            .store(Arc::new(BasicGuardrailsPlugin::new(config)));
+    #[cfg(test)]
+    fn set_sidecars(&self, sidecars: HashMap<String, Arc<dyn ExternalSidecar>>) {
+        let mut snapshot = (**self.snapshot.load()).clone();
+        snapshot.sidecars = sidecars;
+        self.snapshot.store(Arc::new(snapshot));
     }
 
-    pub fn set_workspace_basic_mode(&self, workspace_id: Uuid, config: Option<BasicConfig>) {
-        let mut next = (**self.workspace_basic_modes.load()).clone();
-        match config {
-            Some(c) => {
-                next.insert(workspace_id, c);
-            }
-            None => {
-                next.remove(&workspace_id);
-            }
-        }
-        self.workspace_basic_modes.store(Arc::new(next));
-    }
-
-    pub fn set_sidecars(&self, sidecars: HashMap<String, Arc<dyn ExternalSidecar>>) {
-        self.sidecars.store(Arc::new(sidecars));
-    }
-
-    pub fn set_workspace_bindings(
-        &self,
-        workspace_id: Uuid,
-        bindings: Vec<WorkspaceFilterBinding>,
-    ) {
-        let mut next = (**self.workspace_bindings.load()).clone();
-        if bindings.is_empty() {
-            next.remove(&workspace_id);
-        } else {
-            next.insert(workspace_id, bindings);
-        }
-        self.workspace_bindings.store(Arc::new(next));
+    #[cfg(test)]
+    fn set_workspace_bindings(&self, workspace_id: Uuid, bindings: Vec<WorkspaceFilterBinding>) {
+        let mut snapshot = (**self.snapshot.load()).clone();
+        snapshot.workspace_bindings.insert(workspace_id, bindings);
+        self.snapshot.store(Arc::new(snapshot));
     }
 
     pub fn sidecar_statuses(&self) -> Vec<Value> {
-        let map = self.sidecars.load();
+        let snapshot = self.snapshot.load();
+        let map = &snapshot.sidecars;
         let mut keys: Vec<&String> = map.keys().collect();
         keys.sort();
         keys.into_iter()
@@ -176,13 +159,15 @@ impl RequestCoordinator {
     }
 
     pub fn metrics_snapshot(&self) -> Value {
+        let snapshot = self.snapshot.load();
         serde_json::json!({
             "observed_events": self.observed_events.load(Relaxed),
             "shadow_dropped": self.shadow_dropped.load(Relaxed),
             "filter_denials": self.filter_denials.load(Relaxed),
             "filter_redactions": self.filter_redactions.load(Relaxed),
-            "active_sidecars": self.sidecars.load().len(),
-            "basic_default_mode": self.basic.load().config().mode,
+            "revision":snapshot.revision,
+            "active_sidecars": snapshot.sidecars.len(),
+            "basic_default_mode": snapshot.basic.config().mode,
         })
     }
 
@@ -284,16 +269,19 @@ impl RequestCoordinator {
         let mut observed_categories = Vec::new();
         let now_ms = unix_ms();
 
-        let basic_plugin = self
+        let snapshot = self.snapshot.load_full();
+        let basic_plugin = snapshot
             .workspace_basic_modes
-            .load()
             .get(&scope.project_id)
             .cloned()
             .map(|c| Arc::new(BasicGuardrailsPlugin::new(c)))
-            .unwrap_or_else(|| self.basic.load_full());
+            .unwrap_or_else(|| snapshot.basic.clone());
 
-        let mut inline_hooks: Vec<(Arc<dyn FilterHook>, &'static str, bool)> =
-            vec![(basic_plugin.clone(), "basic", false)];
+        let mut inline_hooks: Vec<(Arc<dyn FilterHook>, &'static str, bool)> = vec![(
+            basic_plugin.clone(),
+            "basic",
+            basic_plugin.config().mode != niu_guardrails::basic::BasicMode::Observe,
+        )];
 
         if let Some(registry) = plugin_hooks {
             for hook in registry.filter_hooks() {
@@ -336,13 +324,8 @@ impl RequestCoordinator {
         }
 
         // Consented external sidecars (requires explicit opt-in + exact SHA-256 fingerprint).
-        if let Some(bindings) = self
-            .workspace_bindings
-            .load()
-            .get(&scope.project_id)
-            .cloned()
-        {
-            let sidecars = self.sidecars.load();
+        if let Some(bindings) = snapshot.workspace_bindings.get(&scope.project_id).cloned() {
+            let sidecars = &snapshot.sidecars;
             for b in bindings {
                 if !b.consent_to_external_processing {
                     continue;
@@ -406,25 +389,38 @@ impl RequestCoordinator {
         }
 
         // Preserve original-text evaluation so redaction cannot hide a block rule.
-        let original_for_check = current.clone();
+        let original_for_check = &current;
         let mut pending_edits = Vec::new();
         for (hook, _kind, required) in inline_hooks {
             let manifest = hook.manifest();
             let timeout = Duration::from_millis(u64::from(manifest.deadline_ms.clamp(1, 30_000)));
-            let Ok(binding) = make_binding(
+            let binding = make_binding(
                 &manifest.id,
                 &manifest.version,
                 PolicyStage::Request,
                 required,
                 plugin_proto,
                 model_alias,
-                Some(&original_for_check),
+                Some(original_for_check),
                 now_ms,
                 i64::from(manifest.deadline_ms.max(1_000)),
+            );
+            let (Ok(binding), Ok(ctx)) = (
+                binding,
+                make_ctx(scope, principal_id, operation_id, timeout),
             ) else {
-                continue;
-            };
-            let Ok(ctx) = make_ctx(scope, principal_id, operation_id, timeout) else {
+                if required {
+                    self.filter_denials.fetch_add(1, Relaxed);
+                    return PreDispatchOutcome {
+                        body: current,
+                        restore_map,
+                        observed_categories,
+                        deny: Some((
+                            "filter_unavailable".into(),
+                            "A required workspace filter could not be prepared.".into(),
+                        )),
+                    };
+                }
                 continue;
             };
             let input = FilterInput {
@@ -531,9 +527,19 @@ impl RequestCoordinator {
             }
         }
 
-        if !pending_edits.is_empty()
-            && let Ok(rewritten) = apply_redact_edits(&current, &pending_edits)
-        {
+        if !pending_edits.is_empty() {
+            let Ok(rewritten) = apply_redact_edits(&current, &pending_edits) else {
+                self.filter_denials.fetch_add(1, Relaxed);
+                return PreDispatchOutcome {
+                    body: current,
+                    restore_map,
+                    observed_categories,
+                    deny: Some((
+                        "redaction_conflict".into(),
+                        "Workspace redactions could not be applied safely.".into(),
+                    )),
+                };
+            };
             current = rewritten;
             self.filter_redactions.fetch_add(1, Relaxed);
         }
@@ -563,6 +569,7 @@ impl RequestCoordinator {
         let Some(plugin_proto) = map_protocol(protocol) else {
             return;
         };
+        let snapshot = self.snapshot.load_full();
         let now_ms = unix_ms();
         let dropped = self.shadow_dropped.load(Relaxed);
 
@@ -597,13 +604,8 @@ impl RequestCoordinator {
                 }
             }
         }
-        if let Some(bindings) = self
-            .workspace_bindings
-            .load()
-            .get(&scope.project_id)
-            .cloned()
-        {
-            let sidecars = self.sidecars.load();
+        if let Some(bindings) = snapshot.workspace_bindings.get(&scope.project_id).cloned() {
+            let sidecars = &snapshot.sidecars;
             for b in bindings {
                 if !b.consent_to_external_processing {
                     continue;
@@ -822,15 +824,30 @@ fn rewrite_sse_line(line: &str, restorer: &mut StreamingRestorer, eof: bool) -> 
         .unwrap_or_else(|_| line.to_owned())
 }
 
+tokio::task_local! {
+    static DISPATCHED: Arc<std::sync::atomic::AtomicBool>;
+}
+
+pub(crate) fn mark_dispatched() {
+    let _ = DISPATCHED.try_with(|flag| flag.store(true, Relaxed));
+}
+
 /// Complete an already-dispatched **non-streaming** upstream call to settlement
 /// even if the client disconnects before reading the response, bounded by `deadline`.
 /// Never used for long SSE streams (which continue honoring upstream cancellation).
-pub async fn run_to_end_non_stream<T, Fut>(deadline: Instant, future: Fut) -> T
+pub async fn run_to_end_non_stream<T, Fut>(
+    tracker: tokio_util::task::TaskTracker,
+    deadline: Instant,
+    future: Fut,
+) -> T
 where
     T: Send + 'static,
     Fut: Future<Output = T> + Send + 'static,
 {
     struct Guarded<T: Send + 'static> {
+        tracker: tokio_util::task::TaskTracker,
+        dispatched: Arc<std::sync::atomic::AtomicBool>,
+        _pending: tokio_util::task::task_tracker::TaskTrackerToken,
         inner: Option<Pin<Box<dyn Future<Output = T> + Send + 'static>>>,
         deadline: Instant,
     }
@@ -851,11 +868,12 @@ where
         fn drop(&mut self) {
             if let Some(fut) = self.inner.take()
                 && !std::thread::panicking()
-                && let Ok(handle) = tokio::runtime::Handle::try_current()
+                && self.dispatched.load(Relaxed)
+                && tokio::runtime::Handle::try_current().is_ok()
             {
                 let remaining = self.deadline.saturating_duration_since(Instant::now());
                 if !remaining.is_zero() {
-                    handle.spawn(async move {
+                    self.tracker.spawn(async move {
                         let _ = tokio::time::timeout(remaining, fut).await;
                     });
                 }
@@ -863,8 +881,12 @@ where
         }
     }
 
+    let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
     Guarded {
-        inner: Some(Box::pin(future)),
+        inner: Some(Box::pin(DISPATCHED.scope(dispatched.clone(), future))),
+        _pending: tracker.token(),
+        tracker,
+        dispatched,
         deadline,
     }
     .await
@@ -876,6 +898,9 @@ fn map_protocol(p: niu_guardrails::input::Protocol) -> Option<PluginProtocol> {
         niu_guardrails::input::Protocol::Responses => Some(PluginProtocol::OpenAiResponsesV1),
         niu_guardrails::input::Protocol::Messages => Some(PluginProtocol::AnthropicMessagesV1),
         niu_guardrails::input::Protocol::Embeddings => Some(PluginProtocol::OpenAiEmbeddingsV1),
+        niu_guardrails::input::Protocol::GenerateContent => {
+            Some(PluginProtocol::GeminiGenerateContentV1beta)
+        }
         _ => None,
     }
 }
@@ -959,8 +984,10 @@ mod tests {
     async fn dropped_non_stream_future_completes_in_background() {
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
         let task = tokio::spawn(run_to_end_non_stream(
+            tokio_util::task::TaskTracker::new(),
             Instant::now() + Duration::from_secs(2),
             async move {
+                mark_dispatched();
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let _ = tx.send(true);
             },

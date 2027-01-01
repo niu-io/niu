@@ -351,8 +351,7 @@ it('reconciles a committed create without forcing revocation and still allows an
  await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Production agent');
  await user.click(screen.getByRole('button',{name:'Create key'}));
- await user.click(await screen.findByRole('button',{name:'Check status'}));
- expect(await screen.findByText(/The request completed, but its secret cannot be shown again/)).toBeTruthy();
+ expect(await screen.findByText(/The request completed. Open the saved key/)).toBeTruthy();
  expect(screen.queryByRole('button',{name:'Revoke key'})).toBeNull();
  expect(posts).toBe(1);
  await user.click(screen.getByRole('button',{name:'Dismiss'}));
@@ -361,7 +360,7 @@ it('reconciles a committed create without forcing revocation and still allows an
  expect(await screen.findByLabelText('Name')).toBeTruthy();
 });
 
-it('explains committed rotation and offers rotation instead of forced revocation',async()=>{
+it('links to the saved replacement after an ambiguous rotation without rotating it again',async()=>{
  let rotations=0;
  vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
   if(init?.method==='POST'){rotations++;throw new TypeError('Response lost');}
@@ -373,13 +372,11 @@ it('explains committed rotation and offers rotation instead of forced revocation
  await user.click(screen.getByRole('button',{name:'Actions for Production agent'}));
  await user.click(screen.getByRole('menuitem',{name:'Rotate'}));
  await user.click(screen.getByRole('button',{name:'Rotate key'}));
- await user.click(await screen.findByRole('button',{name:'Check status'}));
- expect(await screen.findByText(/The request completed, but its secret cannot be shown again/)).toBeTruthy();
+ expect(await screen.findByText(/The request completed. Open the saved key/)).toBeTruthy();
  expect(screen.queryByRole('button',{name:'Revoke key'})).toBeNull();
  expect(rotations).toBe(1);
- await user.click(screen.getByRole('button',{name:'Rotate to get a new secret'}));
- expect(await screen.findByRole('dialog',{name:'Rotate API key'})).toBeTruthy();
- await user.click(screen.getByRole('button',{name:'Cancel'}));
+ expect(screen.getByRole('link',{name:'Open saved key'}).getAttribute('href')).toMatch(/\/keys\/production-agent$/);
+ expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('keeps a server conflict visible without silently creating another request',async()=>{

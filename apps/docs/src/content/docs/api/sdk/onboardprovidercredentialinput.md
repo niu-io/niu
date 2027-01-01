@@ -24,7 +24,9 @@ export type OnboardProviderCredentialInput = {
     retail_publication_consent?: boolean;
     auto_publish_retail_margin_bps?: number;
     idempotency_key?: string;
+    /** @deprecated Omit this legacy field. A direct owner is rejected before saving the key. */
     personal_organization_id?: string;
+    /** Omit or specify commercial. Shared Provider onboarding rejects legacy direct account scopes. */
     access_scope?: 'commercial' | 'personal' | 'internal';
 };
 ```

@@ -145,13 +145,20 @@ No path, query, or header parameters are declared.
         "string",
         "null"
       ],
-      "format": "uuid"
+      "format": "uuid",
+      "deprecated": true,
+      "description": "Omit for shared Providers. A non-null owner is rejected before discovery or storage."
     },
     "access_scope": {
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "enum": [
+        "commercial",
+        null
+      ],
+      "description": "Omit or set commercial for a shared Provider connection. Legacy direct account scopes are rejected."
     }
   }
 }
@@ -257,7 +264,7 @@ Content type: `application/json`.
 
 ### HTTP 400
 
-Invalid preset, API key, consent, or endpoint settings
+Invalid ownership, preset, API key, consent or endpoint settings
 
 ### HTTP 401
 

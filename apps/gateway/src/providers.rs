@@ -2073,11 +2073,11 @@ pub struct SettlementPreviewQuery {
 ///                       },
 ///                       "internal_api_keys": {
 ///                         "type":"integer", "minimum":0,
-///                         "description":"Administrator-managed connections attributed to direct upstream-funded internal use; not end-user BYOK self-service."
+///                         "description":"Historical administrator-managed connections attributed to direct account funding."
 ///                       },
 ///                       "internal_model_routes": {
 ///                         "type":"integer", "minimum":0,
-///                         "description":"Saved internal-use model mappings, including disabled entries; not live verification or sellable inventory."
+///                         "description":"Historical direct account mappings, including disabled entries. Check live route eligibility separately."
 ///                       },
 ///                       "ready_offers": {
 ///                         "type": "integer",

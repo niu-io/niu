@@ -26,13 +26,13 @@ export default function WorkspaceDirectory({context}: {context: DashboardContext
   const date = (value: number) => new Intl.DateTimeFormat(locale, {month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'}).format(value);
   const headerAction = (canCreate || context.openCreateOrganization) ? <>
     {context.openCreateOrganization ? (
-      <Button variant="outline" size="sm" onClick={context.openCreateOrganization}>
+      <Button variant="outline" size="sm" className="header-icon-action" data-create="organization" aria-label={t('Create organization', '创建组织')} title={t('Create organization', '创建组织')} onClick={context.openCreateOrganization}>
         <IconBuildings aria-hidden="true" />
         <span>{t('Create organization', '创建组织')}</span>
       </Button>
     ) : null}
     {canCreate ? (
-      <Button size="sm" className="header-icon-action" aria-label={uiT("Create workspace")} title={t('Create workspace', '创建工作空间')} onClick={() => setCreating(true)}>
+      <Button size="sm" className="header-icon-action" data-create="workspace" aria-label={uiT("Create workspace")} title={t('Create workspace', '创建工作空间')} onClick={() => setCreating(true)}>
         <IconPlus aria-hidden="true"/>
         <span>{t('Create workspace', '创建工作空间')}</span>
       </Button>

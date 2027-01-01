@@ -80,7 +80,7 @@ verified.
 
 ## Qualification and promotion
 
-Complete the current candidate's [release acceptance gate](docs/release-checklist.md).
+Complete the current candidate's [release acceptance gate](docs/release-checklist.md) with deployment readback and private evidence from Decken, Supen, unmodified Claude Code and unmodified Codex CLI.
 Historical GREEN evidence and local fixtures do not qualify a new hosted
 candidate. Verify relevant installation artifacts, authorization, configuration
 readback, model-pool revision conflicts, execution evidence, localization and
@@ -100,4 +100,4 @@ mutable branch. Fixes require regression verification before another promotion.
 
 ## Deployment operating policy
 
-Set `NIU_OPERATING_MODE=resale` explicitly on the hosted production and staging distribution before deploying a core version that supports this variable. New community deployments default to `internal` when omitted; invalid values fail startup. Confirm the session reports the intended operating mode during acceptance. There is no dashboard mode switch. Internal use must not enable or make existing commercial/shared routes free; incompatible static/shared startup configuration is rejected, with historical billing retained. Changing the deployment policy requires deliberate migration planning and consistent replica configuration. Payment live/test selection is independent and must not become a production free-use bypass. End-user BYOK and tenant reseller authority are not implemented by this variable.
+All installations use one credit policy. Omitted, blank, `internal` and `resale` values of `NIU_OPERATING_MODE` resolve to the compatibility value `resale`. Other values fail startup. Check the session, currency and actual account policies on every deployment. Initial setup grants unlimited credit to the first administrator’s organization. New external accounts start prepaid with a zero credit limit. An approved grant, funded account or credit policy can qualify the account without a payment gateway. Each dispatch still checks the account’s spending capacity. Verify payment configuration and actual settlement separately before enabling online top-ups. Preserve historical ownership and accounting on upgrades.

@@ -196,6 +196,8 @@ struct EvaluateReply {
 
 /// Built-in SSRF-hardened HTTP sidecar runner with single-flight circuit breaker.
 pub struct HttpEvaluateSidecar {
+    store: niu_storage::Store,
+    revision: i64,
     record: ExternalFilterRecord,
     manifest: ExtensionManifest,
     http: reqwest::Client,
@@ -207,7 +209,11 @@ pub struct HttpEvaluateSidecar {
 }
 
 impl HttpEvaluateSidecar {
-    fn new(record: ExternalFilterRecord) -> Result<Self, &'static str> {
+    fn new(
+        record: ExternalFilterRecord,
+        store: niu_storage::Store,
+        revision: i64,
+    ) -> Result<Self, &'static str> {
         validate_endpoint(&record.endpoint)?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_millis(
@@ -227,6 +233,8 @@ impl HttpEvaluateSidecar {
             failure_mode,
         };
         Ok(Self {
+            store,
+            revision,
             slots: Arc::new(Semaphore::new(record.max_concurrency.clamp(1, 128) as usize)),
             record,
             manifest,
@@ -258,6 +266,27 @@ impl HttpEvaluateSidecar {
                 }
             }
         }
+        if let Some(contents) = content.get("contents").and_then(Value::as_array) {
+            for (index, item) in contents.iter().enumerate().rev() {
+                if item
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| role != "user")
+                {
+                    continue;
+                }
+                if let Some(parts) = item.get("parts").and_then(Value::as_array) {
+                    for (part, value) in parts.iter().enumerate().rev() {
+                        if let Some(text) = value.get("text").and_then(Value::as_str) {
+                            return Some((
+                                format!("/contents/{index}/parts/{part}/text"),
+                                text.to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(s) = content.get("input").and_then(Value::as_str) {
             return Some(("/input".into(), s.to_owned()));
         }
@@ -266,9 +295,26 @@ impl HttpEvaluateSidecar {
 
     async fn evaluate_remote(
         &self,
+        ctx: &ExtensionContext,
         apply_to: &str,
         text: &str,
     ) -> Result<EvaluateReply, &'static str> {
+        let tenant = ctx.tenant();
+        let scope = TenantScope {
+            organization_id: tenant.organization_id(),
+            project_id: tenant.project_id(),
+        };
+        let _permit = self.slots.try_acquire().map_err(|_| "capacity_exhausted")?;
+        let consent = self
+            .store
+            .lock_filter_consent(
+                scope,
+                &self.record.id,
+                &self.record.configuration_fingerprint,
+                self.revision,
+            )
+            .await
+            .map_err(|_| "consent_unavailable")?;
         let now = Self::now_ms();
         let probe_token = match self
             .circuit
@@ -280,12 +326,6 @@ impl HttpEvaluateSidecar {
                 self.circuit_open_skips.fetch_add(1, Relaxed);
                 return Err("circuit_open");
             }
-        };
-        let Ok(_permit) = self.slots.try_acquire() else {
-            if let Some(t) = probe_token {
-                self.circuit.release_probe(&self.record.id, None, t);
-            }
-            return Err("capacity_exhausted");
         };
         let payload = serde_json::to_vec(&json!({ "apply_to": apply_to, "content": text }))
             .map_err(|_| "encode_error")?;
@@ -307,7 +347,9 @@ impl HttpEvaluateSidecar {
         {
             req = req.bearer_auth(token);
         }
-        let mut resp = match req.send().await {
+        let response = req.send().await;
+        drop(consent);
+        let mut resp = match response {
             Ok(r) => r,
             Err(_) => {
                 self.errors.fetch_add(1, Relaxed);
@@ -381,13 +423,13 @@ impl FilterHook for HttpEvaluateSidecar {
     fn evaluate_filter<'a>(
         &'a self,
         input: FilterInput,
-        _ctx: &'a ExtensionContext,
+        ctx: &'a ExtensionContext,
     ) -> ExtensionFuture<'a, BoundFilterDecision> {
         let apply_to = match input.stage {
             FilterStage::PreDispatch => "input",
             FilterStage::PostResponse => "output",
         };
-        let is_shadow = parse_mode(&self.record.default_mode) == ExternalFilterMode::Shadow;
+        // Inline invocation is chosen by the workspace binding. Shadow invocations use observe().
         Box::pin(async move {
             let Some((pointer, text)) = input.content.as_ref().and_then(Self::extract_primary_text)
             else {
@@ -399,7 +441,7 @@ impl FilterHook for HttpEvaluateSidecar {
                 });
             };
             let reply = self
-                .evaluate_remote(apply_to, &text)
+                .evaluate_remote(ctx, apply_to, &text)
                 .await
                 .map_err(|code| ExtensionError::Rejected {
                     code: format!("sidecar_{code}"),
@@ -426,7 +468,7 @@ impl FilterHook for HttpEvaluateSidecar {
                     reason_code: "sidecar_observe".into(),
                     categories: reply.categories,
                 },
-                "redact" if !is_shadow => {
+                "redact" => {
                     if let Some(updated) = reply.updated_content
                         && updated != text
                     {
@@ -447,11 +489,11 @@ impl FilterHook for HttpEvaluateSidecar {
                         }
                     }
                 }
-                "hard_block" if !is_shadow => FilterDecision::Deny {
+                "hard_block" => FilterDecision::Deny {
                     reason_code: "sidecar_hard_block".into(),
                     message: reason,
                 },
-                "soft_block" if !is_shadow => FilterDecision::Deny {
+                "soft_block" => FilterDecision::Deny {
                     reason_code: "policy_soft_block".into(),
                     message: reason,
                 },
@@ -472,7 +514,7 @@ impl ShadowObserver for HttpEvaluateSidecar {
     fn observe<'a>(
         &'a self,
         event: ShadowEvent,
-        _ctx: &'a ExtensionContext,
+        ctx: &'a ExtensionContext,
     ) -> ExtensionFuture<'a, ()> {
         let apply_to = match event.stage {
             ShadowStage::PreDispatch => "input",
@@ -480,7 +522,7 @@ impl ShadowObserver for HttpEvaluateSidecar {
         };
         Box::pin(async move {
             if let Some((_, text)) = event.payload.as_ref().and_then(Self::extract_primary_text) {
-                let _ = self.evaluate_remote(apply_to, &text).await;
+                let _ = self.evaluate_remote(ctx, apply_to, &text).await;
             }
             Ok(())
         })
@@ -527,27 +569,56 @@ impl ExternalSidecar for ArcSidecar {
     }
 }
 
-/// Reload persisted external filters, workspace bindings, and basic modes into
-/// the lock-free `RequestCoordinator`.
-pub(crate) async fn reload_runtime(state: &AppState) {
-    let Ok(records) = state.store.list_external_filters().await else {
-        return;
-    };
-    let mut map: HashMap<String, Arc<dyn ExternalSidecar>> = HashMap::new();
-    for rec in records {
-        if !rec.enabled {
-            continue;
-        }
-        if let Ok(sidecar) = HttpEvaluateSidecar::new(rec.clone()) {
-            map.insert(rec.id, Arc::new(ArcSidecar(Arc::new(sidecar))));
-        }
+/// Read the committed revision before every policy use, including on other
+/// replicas. Never publish a partially read snapshot or merge in stale entries.
+pub(crate) async fn reload_runtime(state: &AppState) -> Result<(), ApiError> {
+    let store = &state.store;
+    let coordinator = &state.filter_coordinator;
+    let revision = store
+        .filter_revision()
+        .await
+        .map_err(ApiError::from_store)?;
+    if coordinator.snapshot.load().revision == revision {
+        return Ok(());
     }
-    state.filter_coordinator.set_sidecars(map);
-
-    if let Ok(all_bindings) = state.store.list_all_workspace_filter_bindings().await {
-        let mut by_ws: HashMap<Uuid, Vec<WorkspaceFilterBinding>> = HashMap::new();
-        for b in all_bindings {
-            by_ws
+    let _guard = coordinator.refresh.lock().await;
+    for _ in 0..3 {
+        let revision = store
+            .filter_revision()
+            .await
+            .map_err(ApiError::from_store)?;
+        if coordinator.snapshot.load().revision == revision {
+            return Ok(());
+        }
+        let (mode, records, bindings, modes) = tokio::try_join!(
+            store.platform_basic_guardrail_mode(),
+            store.list_external_filters(),
+            store.list_all_workspace_filter_bindings(),
+            store.list_all_workspace_basic_guardrail_modes()
+        )
+        .map_err(ApiError::from_store)?;
+        let config = |mode: &str| BasicConfig {
+            mode: parse_basic_mode(mode),
+            ..BasicConfig::default()
+        };
+        let mut snapshot = crate::filter_coordinator::FilterSnapshot {
+            revision,
+            basic: Arc::new(niu_plugin_guardrails_basic::BasicGuardrailsPlugin::new(
+                config(&mode),
+            )),
+            ..Default::default()
+        };
+        for rec in records.into_iter().filter(|r| r.enabled) {
+            let id = rec.id.clone();
+            let sidecar = HttpEvaluateSidecar::new(rec, store.clone(), revision)
+                .map_err(|_| ApiError::unavailable())?;
+            snapshot
+                .sidecars
+                .insert(id, Arc::new(ArcSidecar(Arc::new(sidecar))));
+        }
+        for b in bindings {
+            snapshot
+                .workspace_bindings
                 .entry(b.project_id)
                 .or_default()
                 .push(WorkspaceFilterBinding {
@@ -557,22 +628,22 @@ pub(crate) async fn reload_runtime(state: &AppState) {
                     mode: parse_mode(&b.mode),
                 });
         }
-        for (ws, list) in by_ws {
-            state.filter_coordinator.set_workspace_bindings(ws, list);
-        }
-    }
-
-    if let Ok(modes) = state.store.list_all_workspace_basic_guardrail_modes().await {
         for m in modes {
-            state.filter_coordinator.set_workspace_basic_mode(
-                m.project_id,
-                Some(BasicConfig {
-                    mode: parse_basic_mode(&m.mode),
-                    ..BasicConfig::default()
-                }),
-            );
+            snapshot
+                .workspace_basic_modes
+                .insert(m.project_id, config(&m.mode));
+        }
+        if store
+            .filter_revision()
+            .await
+            .map_err(ApiError::from_store)?
+            == revision
+        {
+            coordinator.snapshot.store(Arc::new(snapshot));
+            return Ok(());
         }
     }
+    Err(ApiError::unavailable())
 }
 
 async fn require_installation_admin(
@@ -629,8 +700,10 @@ async fn require_workspace_access(
 ///                 "data": {
 ///                   "type": "object",
 ///                   "additionalProperties": false,
-///                   "required": ["basic_default_mode", "metrics", "filters"],
+///                   "required": ["basic_default_mode", "metrics", "filters", "stored_revision", "applied_revision"],
 ///                   "properties": {
+///                     "stored_revision": { "type": "integer", "format": "int64", "minimum": 1 },
+///                     "applied_revision": { "type": "integer", "format": "int64", "minimum": 1 },
 ///                     "basic_default_mode": {
 ///                       "type": "string",
 ///                       "enum": ["observe", "redact_restore", "redact", "block"]
@@ -646,6 +719,7 @@ async fn require_workspace_access(
 ///                         "basic_default_mode"
 ///                       ],
 ///                       "properties": {
+///                         "revision": { "type": "integer", "format": "int64", "minimum": 1 },
 ///                         "observed_events": { "type": "integer", "format": "int64", "minimum": 0 },
 ///                         "shadow_dropped": { "type": "integer", "format": "int64", "minimum": 0 },
 ///                         "filter_denials": { "type": "integer", "format": "int64", "minimum": 0 },
@@ -723,6 +797,7 @@ pub async fn list_admin(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let _ = require_installation_admin(&state, &headers).await?;
+    reload_runtime(&state).await?;
     let records = state
         .store
         .list_external_filters()
@@ -760,9 +835,16 @@ pub async fn list_admin(
         })
         .collect();
     let metrics = state.filter_coordinator.metrics_snapshot();
+    let stored_revision = state
+        .store
+        .filter_revision()
+        .await
+        .map_err(ApiError::from_store)?;
     Ok(Json(json!({
         "data": {
             "basic_default_mode": metrics["basic_default_mode"],
+            "stored_revision":stored_revision,
+            "applied_revision":metrics["revision"],
             "metrics": metrics,
             "filters": filters,
         }
@@ -929,7 +1011,7 @@ pub async fn upsert_admin(
         .upsert_external_filter(&record)
         .await
         .map_err(|_| ApiError::unavailable())?;
-    reload_runtime(&state).await;
+    reload_runtime(&state).await?;
     Ok(Json(json!({ "data": saved })))
 }
 
@@ -1001,7 +1083,7 @@ pub async fn delete_admin(
     if !removed {
         return Err(ApiError::not_found());
     }
-    reload_runtime(&state).await;
+    reload_runtime(&state).await?;
     Ok(Json(
         json!({ "data": { "deleted": true, "id": filter_id } }),
     ))
@@ -1078,10 +1160,12 @@ pub async fn set_basic_admin(
     Json(input): Json<BasicModeInput>,
 ) -> Result<Json<Value>, ApiError> {
     let _ = require_installation_admin(&state, &headers).await?;
-    state.filter_coordinator.set_basic_config(BasicConfig {
-        mode: input.mode,
-        ..BasicConfig::default()
-    });
+    state
+        .store
+        .set_platform_basic_guardrail_mode(basic_mode_str(input.mode))
+        .await
+        .map_err(ApiError::from_store)?;
+    reload_runtime(&state).await?;
     Ok(Json(
         json!({ "data": { "mode": basic_mode_str(input.mode) } }),
     ))
@@ -1276,7 +1360,13 @@ pub async fn list_workspace(
         .get_workspace_basic_guardrail_mode(scope)
         .await
         .map_err(|_| ApiError::unavailable())?
-        .unwrap_or_else(|| "observe".into());
+        .unwrap_or(
+            state
+                .store
+                .platform_basic_guardrail_mode()
+                .await
+                .map_err(ApiError::from_store)?,
+        );
     let items: Vec<Value> = available
         .into_iter()
         .filter(|f| f.enabled)
@@ -1396,13 +1486,7 @@ pub async fn set_basic_workspace(
         .set_workspace_basic_guardrail_mode(scope, basic_mode_str(input.mode))
         .await
         .map_err(|_| ApiError::unavailable())?;
-    state.filter_coordinator.set_workspace_basic_mode(
-        project_id,
-        Some(BasicConfig {
-            mode: input.mode,
-            ..BasicConfig::default()
-        }),
-    );
+    reload_runtime(&state).await?;
     Ok(Json(
         json!({ "data": { "basic_mode": basic_mode_str(input.mode) } }),
     ))
@@ -1554,7 +1638,7 @@ pub async fn bind_workspace(
         .upsert_workspace_filter_binding(&record)
         .await
         .map_err(|_| ApiError::unavailable())?;
-    reload_runtime(&state).await;
+    reload_runtime(&state).await?;
     Ok(Json(json!({ "data": record })))
 }
 
@@ -1634,23 +1718,7 @@ pub async fn unbind_workspace(
         .delete_workspace_filter_binding(scope, &filter_id)
         .await
         .map_err(|_| ApiError::unavailable())?;
-    let remaining = state
-        .store
-        .list_workspace_filter_bindings(scope)
-        .await
-        .map_err(|_| ApiError::unavailable())?;
-    state.filter_coordinator.set_workspace_bindings(
-        project_id,
-        remaining
-            .into_iter()
-            .map(|b| WorkspaceFilterBinding {
-                filter_id: b.filter_id,
-                configuration_fingerprint: b.configuration_fingerprint,
-                consent_to_external_processing: b.consent_to_external_processing,
-                mode: parse_mode(&b.mode),
-            })
-            .collect(),
-    );
+    reload_runtime(&state).await?;
     Ok(Json(
         json!({ "data": { "deleted": true, "id": filter_id } }),
     ))

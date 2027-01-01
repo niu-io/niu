@@ -24,12 +24,20 @@ connections. These are database operation limits, not an overall HTTP deadline
 or a bound on connection acquisition and in-process compilation. After the
 contention is resolved, read the current revision before retrying a mutation.
 
-Catalog reads and text selection retain complete immutable definitions. Reloads
-cannot overwrite a newer process-local generation with an older one. Every read
-checks the active database pointer; failed reloads retain the previous cache but
-fail the request rather than inventing a replacement definition. Credential
-secrets are loaded only after selection and matching revisions are checked.
-Cooldowns, qualification expiry/revocation and API-key policies remain live.
+Catalog reads and model selection read the active publication number in the
+same PostgreSQL statement as live availability, cooldowns and health exclusions.
+Discovery reads delivery evidence before checking this number. This keeps a
+display-only update from pairing a newer verification row with an older model.
+When a peer has published a different generation, the gateway refreshes its
+cached definitions once before choosing a route. If the generations still
+differ, it returns HTTP 409 (`route_configuration_changed`) before admission.
+A reload cannot replace a newer cached generation with an older one. A failed
+reload leaves the cache intact and fails the request.
+
+Admission still checks the selected revisions. A change after selection can
+therefore return a conflict. A refresh never retries admission or resends a
+paid request. Credentials load only after selection and revision checks.
+Qualification expiry, revocation and API key policies remain live.
 
 Text admission, including priced, personal, batched unpriced and bounded retry
 paths, saves `attempt_route_generations` in its attempt transaction. Video creates

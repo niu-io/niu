@@ -11,16 +11,11 @@ merchant configuration or installation access.
 
 ## Prepare the service
 
-In default **Internal use** mode (`NIU_OPERATING_MODE=internal`), internal workspaces can call connected Provider routes without customer billing setup. When operating in **Resale** mode (`NIU_OPERATING_MODE=resale`), complete these prerequisites before onboarding paid customers:
+Every organization follows the same pricing and credit rules. The first administrator’s organization receives unlimited credit at setup. Unlimited credit allows postpaid use and keeps charges on the ledger.
 
-1. Configure the platform currency in **Admin → Settings** and a supported gateway
-   in **Admin → Payment gateways**. Workspace features remain unavailable until
-   this prerequisite is satisfied. See [payment configuration](/docs/admin/payments/).
-2. Connect the intended models and explicitly authorize each current offer
-   revision in **Admin → Providers**. A saved credential or enabled route does
-   not establish that a model is available for customers.
-3. Publish customer selling prices in **Admin → Pricing**. Keep upstream purchase
-   prices and platform margins in administration; they are not customer charges.
+1. Check the platform currency in **Admin → Settings**. Set up a [payment gateway](/docs/admin/payments/) only if you offer online top-ups. You can create workspaces, manage keys and review history before adding funds.
+2. In **Admin → Providers**, review the current purchase rate, activate the intended offer and verify access with a bounded live request. A saved credential alone cannot qualify a model.
+3. In **Admin → Pricing**, publish a standard selling price. Keep purchase rates and margins in administration.
 4. Enable the supported [member sign-in method](/docs/deployment/single-container/#enable-member-sign-in)
    for the deployment before handing over access.
 
@@ -29,10 +24,7 @@ In default **Internal use** mode (`NIU_OPERATING_MODE=internal`), internal works
 Open **Admin → Customers → New customer**, choose the **Account type** at the top (**Personal account**, **New organization**, or **Join organization**), and fill in the organization and sign-in details. Organization name and personal/owner name are kept separate so switching account types preserves any details already entered.
 Each standalone customer uses the configured platform currency and starts with no funds or approved credit unless an optional trial credit is granted. A separate organization has its own funds; adding another workspace or member to an existing organization shares that organization's funds.
 
-The setup dialog opens after creation. Create the customer's workspace, review
-its suggested **slug**, and save. Chinese names produce a pinyin suggestion. You
-can edit the suggestion before saving; changing the name does not overwrite a
-slug you have edited.
+Review the initial workspace and its readable **slug**. If you need another workspace, create it under the intended customer to use that customer’s balance. Chinese names produce a pinyin suggestion. Editing the name preserves a slug you have already edited.
 
 Use **Set up** on the customer row to resume saved steps later. If creation is
 unconfirmed, retry the same saved request or reload saved setup. Do not create
@@ -51,11 +43,7 @@ When a customer requests a refund on a cash-backed Credits purchase, Niu freezes
 
 ## Verify the first useful request
 
-The owner should use **Settings → Credits** to review available credits and the
-supported top-up methods. Verify a top-up through its saved funding record; merely
-returning from checkout does not prove payment. Installation administrators inspect
-customer funds in **Admin → Account balances**. Approved credit and noncash gifts
-are separate from verified payments.
+Check the intended organization in **Settings → Credits**. A new prepaid account needs funds before dispatch. A noncash grant or approved credit can provide access without online checkout. For an online top-up, confirm the saved funding record after checkout. In **Admin → Account balances**, distinguish cash funding from grants and credit. Corrections of unused grants and withdrawn credit limits apply to subsequent funding checks on every gateway.
 
 Have the owner or an authorized workspace member open **Models**, select an
 available text model, and create a workspace API key with the intended grants and
@@ -77,18 +65,18 @@ still incur real upstream costs, so keep the environment and API keys private.
 
 ## 准备平台服务
 
-在默认的**内部使用**模式（`NIU_OPERATING_MODE=internal`）下，内部工作空间可直接调用已连接的模型供应商路由，无需配置客户计费。当运行于**商业转售**模式（`NIU_OPERATING_MODE=resale`）时，请在开通付费客户前完成以下先决条件：
+所有组织采用相同的定价与授信规则。初始化时，首位管理员所在组织获无限授信，可以后付，费用照常入账。
 
-1. 在**管理后台 → 实例设置**（**Admin → Settings**）中配置平台结算币种，并在**管理后台 → 支付网关**（**Admin → Payment gateways**）中配置受支持的支付网关。在满足此先决条件前，工作空间功能将保持不可用。请参阅[支付配置](/docs/admin/payments/)。
-2. 在**管理后台 → 模型供应商**（**Admin → Providers**）中连接拟提供的模型，并针对每个当前报价修订版本显式启用商业供应授权。仅保存 API 凭证或启用路由并不代表该模型已可供客户调用。
-3. 在**管理后台 → 定价配置**（**Admin → Pricing**）中发布客户销售价格。请将上游采购价与平台毛利保留在管理后台中；它们不是面向客户的收费标准。
+1. 在**管理后台 → 实例设置**中核对平台币种。提供在线充值时再配置[支付网关](/docs/admin/payments/)。充值前即可创建工作空间、管理密钥和查看历史。
+2. 在**管理后台 → 模型供应商**中核对当前采购价、启用报价并通过有界请求验证实际访问权限。只保存密钥不足以证明模型可用。
+3. 在**管理后台 → 定价配置**中发布标准售价。采购价与毛利仅供管理员查看。
 4. 在交付访问权限前，请先为当前部署启用受支持的[成员登录方式](/docs/deployment/single-container/#enable-member-sign-in)。
 
 ## 创建客户公司与工作空间
 
 打开**管理后台 → 客户管理 → 新建客户**（**Admin → Customers → New customer**），首先在顶部选择**账号类型**（**个人账户**、**新建组织**或**加入已有组织**），然后填写组织名称与个人登录信息。组织名称与个人/负责人姓名相互独立，切换账号类型时不会清空已填写的个人信息。每个独立客户使用已配置的平台结算币种，除可选发放试用赠金外，初始状态下没有资金或已批准的授信额度。独立的组织拥有各自独立的资金账户；而在已有组织下新增工作空间或成员则会共享该组织的资金池。
 
-创建完成后会自动打开配置向导对话框。创建客户的工作空间，核对系统建议的 **slug**（可读路径标识）并保存。中文名称会自动生成拼音建议。您可以在保存前编辑该 slug；后续修改显示名称不会覆盖您已编辑过的 slug。
+核对初始工作空间及其可读路径标识 **slug**。如需增加工作空间，请在对应客户名下创建，费用从该客户的余额中扣除。中文名称会生成拼音建议，修改名称会保留已手动编辑的路径标识。
 
 您可以随时点击客户行上的**配置**（**Set up**）继续完成已保存的步骤。如果创建结果尚未确认，请重试同一笔已保存的请求或重新加载已保存的配置，切勿仅仅因为丢失了响应就重复创建另一个客户。
 
@@ -104,7 +92,7 @@ still incur real upstream costs, so keep the environment and API keys private.
 
 ## 验证首次有效请求
 
-所有者应通过**设置 → 额度**（**Settings → Credits**）查看可用额度与受支持的充值方式。请通过已保存的资金入账记录核实充值结果；仅从结账页面跳转返回并不能证明付款已结算。安装实例管理员可在**管理后台 → 账户余额**（**Admin → Account balances**）中核查客户资金。已批准的授信额度与非现金赠金独立于已核实的付款。
+在**设置 → 额度**中核对当前组织。新预付账户需要先获得可用额度。赠额或已获批准的授信可在没有在线支付时提供访问权限。在线充值需核对已入账的资金记录。管理员可在**管理后台 → 账户余额**中区分现金、赠额和授信。更正未使用的赠额或撤回授信后，各网关后续的资金检查都会读取新的状态。
 
 请让所有者或经授权的工作空间成员打开**模型**（**Models**），选择一个可用的文本模型，并创建一个包含预期模型授权与限额的工作空间 API 密钥。按照面向客户的[快速入门](/docs/getting-started/)指南发起请求。随后在**请求日志**（**Logs**）中检查执行结果，并在**活动**（**Activity**）中查看客户费用。缺失用量或尚未结算的费用不代表零成本；对于状态不确定的请求，应在再次提交前先行排查。
 

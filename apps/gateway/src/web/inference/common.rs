@@ -736,6 +736,21 @@ async fn inspect_request_input_inner(
                     && !(matches!(protocol, crate::guardrails::input::Protocol::VideoText)
                         && (!policy.input_detectors.is_empty() || policy.output.is_some())) =>
             {
+                if policy.requires_output_gate() {
+                    state
+                        .store
+                        .record_guardrail_preparation_denial(
+                            scope,
+                            principal.key_id(),
+                            &snapshot,
+                            "output_incompatible",
+                        )
+                        .await
+                        .map_err(ApiError::from_store)?;
+                    return Err(ApiError::permission_denied_message(
+                        "Required output filtering is incompatible with pass-through delivery. No request was sent. Ask the workspace owner to review the policy.",
+                    ));
+                }
                 rules.extend(policy.input_rules.iter().cloned());
                 detectors.extend(policy.input_detectors.iter().cloned());
                 output_rule_count += policy
@@ -977,34 +992,39 @@ fn walk_prompt_value(value: &Value, text_bytes: &mut usize, media_items: &mut us
     }
 }
 
-fn collect_prompt_footprint(
-    body: &Value,
-    protocol: crate::guardrails::input::Protocol,
-    text_bytes: &mut usize,
-    media_items: &mut usize,
-) {
+// Keep the separate accounting for embedding, decision and video payloads.
+fn estimated_hold(body: &Value, protocol: crate::guardrails::input::Protocol) -> i64 {
     use crate::guardrails::input::Protocol;
+    let mut text_bytes = 0usize;
+    let mut media_items = 0usize;
     let fields: &[&str] = match protocol {
-        Protocol::Chat => &["messages", "tools", "tool_choice", "response_format"],
-        Protocol::Responses => &["input", "instructions", "tools", "tool_choice", "text"],
-        Protocol::Messages => &["system", "messages", "tools", "tool_choice"],
-        Protocol::GenerateContent => &["systemInstruction", "contents", "tools", "toolConfig"],
         Protocol::Embeddings => &["input"],
         Protocol::Decisions => &["state", "questions"],
-        Protocol::VideoText => {
-            walk_prompt_value(body, text_bytes, media_items);
-            return;
+        Protocol::VideoText => &[],
+        Protocol::Chat | Protocol::Messages | Protocol::Responses | Protocol::GenerateContent => {
+            if let Some(object) = body.as_object() {
+                return crate::prompt_size::PromptSize::measure(object, protocol).hold_tokens();
+            }
+            &[]
         }
     };
-    let Some(object) = body.as_object() else {
-        walk_prompt_value(body, text_bytes, media_items);
-        return;
-    };
-    for field in fields {
-        if let Some(value) = object.get(*field) {
-            walk_prompt_value(value, text_bytes, media_items);
+    if fields.is_empty() || !body.is_object() {
+        walk_prompt_value(body, &mut text_bytes, &mut media_items);
+    } else {
+        for field in fields {
+            if let Some(value) = body.get(*field) {
+                walk_prompt_value(value, &mut text_bytes, &mut media_items);
+            }
         }
     }
+    let text_tokens = i64::try_from(text_bytes.div_ceil(3)).unwrap_or(i64::MAX);
+    let media_tokens = i64::try_from(media_items)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(TOKENS_PER_MEDIA_ITEM);
+    text_tokens
+        .saturating_add(media_tokens)
+        .saturating_add(PROMPT_SAFETY_MARGIN_TOKENS)
+        .max(1)
 }
 
 /// Estimate prompt tokens from actual request text bytes and media attachments
@@ -1016,17 +1036,7 @@ pub(crate) fn estimate_prompt_tokens(
     protocol: crate::guardrails::input::Protocol,
     max_input_tokens: Option<i64>,
 ) -> i64 {
-    let mut text_bytes = 0usize;
-    let mut media_items = 0usize;
-    collect_prompt_footprint(body, protocol, &mut text_bytes, &mut media_items);
-    let text_tokens = i64::try_from(text_bytes.div_ceil(3)).unwrap_or(i64::MAX);
-    let media_tokens = i64::try_from(media_items)
-        .unwrap_or(i64::MAX)
-        .saturating_mul(TOKENS_PER_MEDIA_ITEM);
-    let estimated = text_tokens
-        .saturating_add(media_tokens)
-        .saturating_add(PROMPT_SAFETY_MARGIN_TOKENS)
-        .max(1);
+    let estimated = estimated_hold(body, protocol);
     match max_input_tokens {
         Some(limit) if limit > 0 => estimated.clamp(1, limit),
         Some(0) => 0,
@@ -1167,6 +1177,11 @@ pub(super) async fn begin_retry_attempt(
             )
         })?;
         if let Some(output) = &policy.output {
+            if policy.requires_output_gate() {
+                return Err(ApiError::permission_denied_message(
+                    "Required output filtering is incompatible with pass-through delivery. No request was sent.",
+                ));
+            }
             match output.mode {
                 crate::guardrails::OutputMode::BufferedFull => {
                     output_rules.extend(output.rules.iter().cloned())
@@ -1458,6 +1473,7 @@ pub(super) async fn begin_retry_attempt(
             }),
         }
     });
+    crate::filter_coordinator::mark_dispatched();
     crate::request_timings::dispatched(&state.store, attempt);
     Ok(DispatchContext {
         buffered_stream_output,
@@ -1782,6 +1798,40 @@ async fn inspect_complete_output(
 ) -> Response {
     use crate::guardrails::input::InspectionError;
     let started = std::time::Instant::now();
+    if dispatch.output_rules.is_empty() {
+        // Observe only a bounded, already-materialized copy. Never consume
+        // the delivery body or make it wait for diagnostics storage.
+        let Some(permit) = OBSERVED_OUTPUT_SLOTS.clone().try_acquire_owned().ok() else {
+            tracing::warn!(attempt_id = %dispatch.attempt, "output observation at capacity");
+            return response;
+        };
+        let original = response
+            .extensions()
+            .get::<BufferedJsonOutput>()
+            .ok_or(InspectionError::UnsupportedContent)
+            .and_then(|o| {
+                crate::inference_schema::json_serialized_len_within(&o.0, 1024 * 1024)
+                    .map(|_| o.0.clone())
+                    .map_err(|_| InspectionError::ResourceLimit)
+            });
+        let state = state.clone();
+        let (scope, attempt, protocol) = (dispatch.scope, dispatch.attempt, dispatch.protocol);
+        let rules = dispatch.output_observe_rules.clone();
+        state.diagnostic_writes.clone().spawn(async move {
+            let _permit = permit;
+            observe_complete_output(
+                &state,
+                scope,
+                attempt,
+                protocol,
+                original.as_ref().map_err(|e| *e),
+                &rules,
+                started,
+            )
+            .await;
+        });
+        return response;
+    }
     let (mut parts, body) = response.into_parts();
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     if let Some(BufferedJsonOutput(original)) = parts.extensions.remove::<BufferedJsonOutput>() {
@@ -1819,7 +1869,7 @@ async fn inspect_complete_output(
             Err(()) => ApiError::guardrail_output_withheld().into_response(),
         };
     }
-    // Provider JSON is already bounded at 16 MiB. Allow serialization overhead
+    // Provider JSON already has a transport bound. Allow serialization overhead
     // here, while inspection itself retains its separate 1 MiB bound.
     let bytes = axum::body::to_bytes(body, MAX_PROVIDER_JSON_BYTES + 64 * 1024).await;
     let original = bytes
@@ -2045,6 +2095,11 @@ pub(super) async fn finalize_response(
             // Capture real upstream completion_id before output guardrails can
             // withhold or replace the response body so paid accounting evidence
             // is never lost.
+            let modalities = result
+                .response
+                .extensions_mut()
+                .remove::<Vec<niu_storage::ModalityTokenDetail>>()
+                .unwrap_or_default();
             let pre_guardrail_completion_id = result
                 .response
                 .extensions()
@@ -2072,57 +2127,26 @@ pub(super) async fn finalize_response(
             let token_categories = result.token_categories;
             let usage = result.usage;
             let provider_model = result.provider_model;
-            let _ = state
-                .diagnostic_writes
-                .spawn(async move {
-                    if priced {
-                        if gateway_writes
-                            .complete_priced(crate::admission::PricedGatewayCompletion {
-                                finish_reasons,
-                                token_categories,
-                                scope,
-                                attempt_id,
-                                usage,
-                                provider_model,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            tracing::error!(
-                                attempt_id = %attempt_id,
-                                "priced gateway completion writer is unavailable; the durable reservation remains unresolved"
-                            );
-                        }
-                    } else if gateway_writes
-                        .complete_unpriced(niu_storage::GatewayCompletion {
+            let completion = state.diagnostic_writes.spawn(async move {
+                gateway_writes
+                    .persist_observation(
+                        &store,
+                        niu_storage::GatewayCompletion {
                             finish_reasons,
                             token_categories,
                             scope,
                             attempt_id,
                             usage,
                             provider_model,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        tracing::error!(
-                            attempt_id = %attempt_id,
-                            "unpriced completion writer is unavailable; the durable request remains unresolved"
-                        );
-                    }
-                    if let Some(cid) = completion_id
-                        && store
-                            .save_attempt_completion_id(scope, attempt_id, &cid)
-                            .await
-                            .is_err()
-                    {
-                        tracing::warn!(
-                            attempt_id = %attempt_id,
-                            "completion id metadata could not be saved"
-                        );
-                    }
-                })
-                .await;
+                        },
+                        completion_id,
+                        modalities,
+                        priced,
+                        crate::admission::Observation::Buffered,
+                    )
+                    .await;
+            });
+            crate::admission::wait_for_completion(&state.diagnostic_writes, completion).await;
             if priced
                 && let Ok(Ok(Some(charge))) = tokio::time::timeout(
                     std::time::Duration::from_millis(250),
@@ -2173,11 +2197,8 @@ pub(super) async fn finalize_response(
                 guard.disarmed = true;
             }
             if dispatch.priced
-                && let Ok(Ok(Some(tariff))) = tokio::time::timeout(
-                    std::time::Duration::from_millis(150),
-                    state.store.attempt_customer_tariff(dispatch.attempt),
-                )
-                .await
+                && let Some(tariff) =
+                    crate::customer_response::response_tariff(&state.store, dispatch.attempt).await
                 && let Ok(currency) = HeaderValue::from_str(&tariff.currency)
             {
                 result
@@ -2391,16 +2412,19 @@ pub(super) async fn record_per_model_health_outcome(
     };
     if is_success {
         if let (Some(scope), Some(attempt_id)) = (scope, attempt_id) {
-            let _ = state
-                .store
-                .record_verified_execution_recovery_from_attempt(
+            // A best-effort health update must not add another pool timeout
+            // to a paid response. The store still requires a durable receipt.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                state.store.record_verified_execution_recovery_from_attempt(
                     scope,
                     attempt_id,
                     vendor_id,
                     alias,
                     http_status.map(i32::from),
-                )
-                .await;
+                ),
+            )
+            .await;
         }
         return;
     }
@@ -2601,5 +2625,47 @@ mod upstream_rejection_tests {
         assert_eq!(extract_completion_id(&json!({"id": "   "})), None);
         assert_eq!(extract_completion_id(&json!({"id": "bad\nid"})), None);
         assert_eq!(extract_completion_id(&json!({"choices": []})), None);
+    }
+
+    #[test]
+    fn estimate_prompt_tokens_shares_protocol_footprint_for_holds() {
+        use crate::guardrails::input::Protocol;
+
+        let large_blob = "A".repeat(200_000);
+        for (protocol, body) in [
+            (
+                Protocol::Chat,
+                json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{large_blob}")}}]}]}),
+            ),
+            (
+                Protocol::Responses,
+                json!({"input":[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":format!("data:image/png;base64,{large_blob}")}]}]}),
+            ),
+            (
+                Protocol::Messages,
+                json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":large_blob}}]}]}]}),
+            ),
+            (
+                Protocol::GenerateContent,
+                json!({"contents":[{"role":"user","parts":[{"functionResponse":{"name":"shot","response":{"ok":true},"parts":[{"inlineData":{"mimeType":"image/png","data":large_blob}}]}}]}]}),
+            ),
+        ] {
+            let hold = estimate_prompt_tokens(&body, protocol, Some(31_744));
+            assert!(
+                (2_000..2_200).contains(&hold),
+                "protocol {protocol:?} hold should exclude inline binary data, got {hold}"
+            );
+        }
+
+        // Large text prompt is clamped by max_input_tokens when provided.
+        let huge_chat = json!({"messages":[{"role":"user","content":"z".repeat(200_000)}]});
+        assert_eq!(
+            estimate_prompt_tokens(&huge_chat, Protocol::Chat, Some(31_744)),
+            31_744
+        );
+        assert_eq!(
+            estimate_prompt_tokens(&huge_chat, Protocol::Chat, Some(0)),
+            0
+        );
     }
 }
