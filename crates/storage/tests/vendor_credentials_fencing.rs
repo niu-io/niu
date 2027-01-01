@@ -2363,21 +2363,20 @@ async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_o
         .unwrap();
 
     // Helper to record a confirmed pre-execution failure via the real storage pipeline.
-    let record_safe_failure =
-        |kind: niu_storage::RequestFailureKind, http_status: Option<u16>| {
-            let store = store.clone();
-            let pool = pool.clone();
-            let vendor_id = vendor.id;
-            let vendor_rev = vendor.revision;
-            let model_alias = model.alias.clone();
-            let model_rev = model.revision;
-            async move {
-                let operation = store.create_operation(scope, &model_alias).await.unwrap();
-                let attempt_id = store
-                    .prepare_attempt(scope, operation, &model_alias, "fixture")
-                    .await
-                    .unwrap();
-                sqlx::query(
+    let record_safe_failure = |kind: niu_storage::RequestFailureKind, http_status: Option<u16>| {
+        let store = store.clone();
+        let pool = pool.clone();
+        let vendor_id = vendor.id;
+        let vendor_rev = vendor.revision;
+        let model_alias = model.alias.clone();
+        let model_rev = model.revision;
+        async move {
+            let operation = store.create_operation(scope, &model_alias).await.unwrap();
+            let attempt_id = store
+                .prepare_attempt(scope, operation, &model_alias, "fixture")
+                .await
+                .unwrap();
+            sqlx::query(
                     "INSERT INTO managed_attempt_routes(
                         attempt_id, vendor_id, model_alias, vendor_revision, model_revision, nonexecution_policy
                      ) VALUES($1, $2, $3, $4, $5, 'gateway-safe-preexecution-v2')",
@@ -2390,42 +2389,46 @@ async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_o
                 .execute(&pool)
                 .await
                 .unwrap();
-                sqlx::query(
-                    "UPDATE attempts
+            sqlx::query(
+                "UPDATE attempts
                      SET dispatch_provider = 'openrouter',
                          execution = 'may_have_executed',
                          dispatched_at = clock_timestamp(),
                          usage_confidence = 'unknown'
                      WHERE id = $1",
+            )
+            .bind(attempt_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let transport_phase = match kind {
+                niu_storage::RequestFailureKind::UpstreamConnectionError => {
+                    Some(niu_storage::RequestTransportPhase::Connection)
+                }
+                _ => None,
+            };
+            store
+                .save_request_failure(
+                    scope,
+                    attempt_id,
+                    niu_storage::RequestFailure {
+                        kind,
+                        upstream_http_status: http_status,
+                        transport_phase,
+                    },
                 )
-                .bind(attempt_id)
-                .execute(&pool)
                 .await
                 .unwrap();
-                let transport_phase = match kind {
-                    niu_storage::RequestFailureKind::UpstreamConnectionError => {
-                        Some(niu_storage::RequestTransportPhase::Connection)
-                    }
-                    _ => None,
-                };
-                store
-                    .save_request_failure(
-                        scope,
-                        attempt_id,
-                        niu_storage::RequestFailure {
-                            kind,
-                            upstream_http_status: http_status,
-                            transport_phase,
-                        },
-                    )
-                    .await
-                    .unwrap();
-            }
-        };
+        }
+    };
 
     // 1. Three consecutive 502/503/529 failures MUST NOT trip connection-wide vendor_cooldowns.
     for status in [502_u16, 503, 529, 502] {
-        record_safe_failure(niu_storage::RequestFailureKind::UpstreamHttpError, Some(status)).await;
+        record_safe_failure(
+            niu_storage::RequestFailureKind::UpstreamHttpError,
+            Some(status),
+        )
+        .await;
     }
     assert!(
         !store.vendor_is_cooling_down(vendor.id).await.unwrap(),
@@ -2449,7 +2452,10 @@ async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_o
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(!recovery_req, "transport cooldown must not require manual recovery");
+    assert!(
+        !recovery_req,
+        "transport cooldown must not require manual recovery"
+    );
     assert_eq!(auto_state, "idle");
 
     // Once cooldown_until passes, the connection self-heals without any manual probe.
@@ -2484,7 +2490,10 @@ async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_o
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(!overload_req, "503 overloaded Retry-After must not set recovery_required");
+    assert!(
+        !overload_req,
+        "503 overloaded Retry-After must not set recovery_required"
+    );
     sqlx::query(
         "UPDATE vendor_cooldowns SET cooldown_until = now() - interval '1 second', retry_after_until = now() - interval '1 second' WHERE vendor_id = $1",
     )
@@ -2501,7 +2510,11 @@ async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_o
         .await
         .unwrap();
     for _ in 0..3 {
-        record_safe_failure(niu_storage::RequestFailureKind::UpstreamHttpError, Some(401)).await;
+        record_safe_failure(
+            niu_storage::RequestFailureKind::UpstreamHttpError,
+            Some(401),
+        )
+        .await;
     }
     assert!(store.vendor_is_cooling_down(vendor.id).await.unwrap());
     let auth_req: bool =
@@ -2510,7 +2523,10 @@ async fn transient_502_503_529_and_transport_cooldowns_never_permanently_black_o
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(auth_req, "401 auth failure must retain recovery_required = TRUE");
+    assert!(
+        auth_req,
+        "401 auth failure must retain recovery_required = TRUE"
+    );
     sqlx::query(
         "UPDATE vendor_cooldowns SET cooldown_until = now() - interval '1 second' WHERE vendor_id = $1",
     )
