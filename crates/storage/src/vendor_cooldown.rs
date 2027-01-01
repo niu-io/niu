@@ -193,12 +193,20 @@ impl Store {
     ) -> Result<(), StoreError> {
         let clamped = cooldown_seconds.clamp(5, i64::from(MAX_RETRY_AFTER_SECONDS));
         let hard_wait_secs: Option<i64> = has_upstream_retry_after.then_some(clamped);
-        let (auto_state, blocked_reason): (&str, Option<&str>) =
-            if clamped > i64::from(MAX_AUTO_RECHECK_RETRY_AFTER_SECONDS) {
-                ("budget_required", Some("retry_after_exceeds_auto_window"))
-            } else {
-                ("scheduled", None)
-            };
+        // Transient overload/gateway Retry-After cooldowns (502/503/529 or
+        // `overloaded`) are strictly time-bounded and self-heal automatically
+        // once `cooldown_until` / `retry_after_until` elapses. Hard credential
+        // or billing refusals (401/402 / `insufficient_quota`) keep
+        // `recovery_required = TRUE` until verified execution succeeds.
+        let requires_recovery =
+            !matches!(http_status, Some(502 | 503 | 529)) && failure_kind != Some("overloaded");
+        let (auto_state, blocked_reason): (&str, Option<&str>) = if !requires_recovery {
+            ("idle", None)
+        } else if clamped > i64::from(MAX_AUTO_RECHECK_RETRY_AFTER_SECONDS) {
+            ("budget_required", Some("retry_after_exceeds_auto_window"))
+        } else {
+            ("scheduled", None)
+        };
         if let Some(revision) = expected_revision {
             sqlx::query(
                 "INSERT INTO vendor_cooldowns(
@@ -212,7 +220,7 @@ impl Store {
                         CASE WHEN $8::bigint IS NOT NULL THEN clock_timestamp() + make_interval(secs => $8::double precision) ELSE NULL END,
                         COALESCE(m.active_vendor_revision, v.revision),
                         clock_timestamp(),
-                        TRUE,
+                        $9,
                         $4,
                         $5,
                         0,
@@ -240,12 +248,21 @@ impl Store {
                          COALESCE(vendor_cooldowns.tripped_at, EXCLUDED.tripped_at),
                          EXCLUDED.tripped_at
                      ),
-                     recovery_required = TRUE,
+                     recovery_required = vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required,
                      last_failure_http_status = COALESCE(EXCLUDED.last_failure_http_status, vendor_cooldowns.last_failure_http_status),
                      last_failure_kind = COALESCE(EXCLUDED.last_failure_kind, vendor_cooldowns.last_failure_kind),
-                     auto_recheck_attempts = 0,
-                     auto_recheck_state = EXCLUDED.auto_recheck_state,
-                     auto_recheck_blocked_reason = EXCLUDED.auto_recheck_blocked_reason,
+                     auto_recheck_attempts = CASE
+                         WHEN vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required THEN 0
+                         ELSE vendor_cooldowns.auto_recheck_attempts
+                     END,
+                     auto_recheck_state = CASE
+                         WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_state
+                         ELSE EXCLUDED.auto_recheck_state
+                     END,
+                     auto_recheck_blocked_reason = CASE
+                         WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_blocked_reason
+                         ELSE EXCLUDED.auto_recheck_blocked_reason
+                     END,
                      auto_recheck_lease_owner = NULL,
                      auto_recheck_lease_expires_at = NULL",
             )
@@ -257,6 +274,7 @@ impl Store {
             .bind(auto_state)
             .bind(blocked_reason)
             .bind(hard_wait_secs)
+            .bind(requires_recovery)
             .execute(&self.pool)
             .await?;
             return Ok(());
@@ -273,7 +291,7 @@ impl Store {
                     CASE WHEN $7::bigint IS NOT NULL THEN clock_timestamp() + make_interval(secs => $7::double precision) ELSE NULL END,
                     COALESCE(m.active_vendor_revision, v.revision),
                     clock_timestamp(),
-                    TRUE,
+                    $8,
                     $3,
                     $4,
                     0,
@@ -301,12 +319,21 @@ impl Store {
                      COALESCE(vendor_cooldowns.tripped_at, EXCLUDED.tripped_at),
                      EXCLUDED.tripped_at
                  ),
-                 recovery_required = TRUE,
+                 recovery_required = vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required,
                  last_failure_http_status = COALESCE(EXCLUDED.last_failure_http_status, vendor_cooldowns.last_failure_http_status),
                  last_failure_kind = COALESCE(EXCLUDED.last_failure_kind, vendor_cooldowns.last_failure_kind),
-                 auto_recheck_attempts = 0,
-                 auto_recheck_state = EXCLUDED.auto_recheck_state,
-                 auto_recheck_blocked_reason = EXCLUDED.auto_recheck_blocked_reason,
+                 auto_recheck_attempts = CASE
+                     WHEN vendor_cooldowns.recovery_required OR EXCLUDED.recovery_required THEN 0
+                     ELSE vendor_cooldowns.auto_recheck_attempts
+                 END,
+                 auto_recheck_state = CASE
+                     WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_state
+                     ELSE EXCLUDED.auto_recheck_state
+                 END,
+                 auto_recheck_blocked_reason = CASE
+                     WHEN vendor_cooldowns.recovery_required AND NOT EXCLUDED.recovery_required THEN vendor_cooldowns.auto_recheck_blocked_reason
+                     ELSE EXCLUDED.auto_recheck_blocked_reason
+                 END,
                  auto_recheck_lease_owner = NULL,
                  auto_recheck_lease_expires_at = NULL",
         )
@@ -317,6 +344,7 @@ impl Store {
         .bind(auto_state)
         .bind(blocked_reason)
         .bind(hard_wait_secs)
+        .bind(requires_recovery)
         .execute(&self.pool)
         .await?;
         Ok(())

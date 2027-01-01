@@ -353,14 +353,14 @@ python3 scripts/prepare-upgrade-bridge.py ../niu-bridge
 The script extracts the pinned 0.4.14 commit and verifies the exact target
 migration set. Keep the bridge binary separate from both release artifacts.
 Its serving startup and readiness accept the original checksums plus an
-ordered prefix of the reviewed additions (0504, then 0531 through 0538).
+ordered prefix of the reviewed additions (0504, then 0531 through 0539).
 Its offline schema check still requires the original database. Never use
 the bridge for migrations, restore jobs or general version downgrades.
 
 For the earlier 0.4.15 candidate at `23d358b6411e0ae2f76e10bab3098c86969817b7`,
 fetch that exact commit and add `--base-commit 23d358b6411e0ae2f76e10bab3098c86969817b7`
 to the preparation command. This build verifies receipts through 0534 as its
-baseline and accepts 0535 through 0538 in order during expansion.
+baseline and accepts 0535 through 0539 in order during expansion.
 For the later base `c96dbeb54a267fa0e7b8c78548e9ce7816a97487`, use that
 commit with `--base-commit`. Its baseline includes 0536. The two additions
 update the text catalog trigger and add the platform receipt ledger. Neither
@@ -398,7 +398,7 @@ python3 scripts/prepare-upgrade-bridge.py ../niu-standby \
 
 This build reports `standby` in its version, has no automatic migration path,
 and refuses `--migrate-only`. Startup, readiness and offline inspections require
-the **complete** migration set through 0538. Give this build its own artifact
+the **complete** migration set through 0539. Give this build its own artifact
 identity, review its source and publish an independent digest before selecting
 it with `upgrade --rollback-version`. Qualify its application behavior on the
 migrated copy. During fallback, pause catalog refreshes and administrative
