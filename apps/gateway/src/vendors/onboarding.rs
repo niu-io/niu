@@ -3104,8 +3104,28 @@ pub(super) fn visible_text(part: &Value) -> bool {
             .is_some_and(|text| !text.trim().is_empty())
 }
 
+fn non_empty_reasoning_value(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Array(items)) => items.iter().any(|item| match item {
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Object(map) => ["text", "summary", "reasoning", "thinking"]
+                .iter()
+                .any(|k| {
+                    map.get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                }),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 /// Verify that a 2xx probe response actually returned non-empty protocol-specific
-/// generation output. Empty candidates/choices/parts never verify.
+/// generation output (visible text, tool calls, or reasoning tokens emitted by
+/// reasoning models under tight probe token caps). Empty candidates/choices/parts
+/// never verify.
 fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
     match adapter {
         "gemini" => parsed
@@ -3118,6 +3138,11 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
                         .is_some_and(|parts| {
                             parts.iter().any(|part| {
                                 visible_text(part)
+                                    || (part.get("thought").and_then(Value::as_bool) == Some(true)
+                                        && part
+                                            .get("text")
+                                            .and_then(Value::as_str)
+                                            .is_some_and(|text| !text.trim().is_empty()))
                                     || part.get("functionCall").is_some_and(Value::is_object)
                             })
                         })
@@ -3128,7 +3153,12 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|blocks| {
                 blocks.iter().any(|b| {
-                    visible_text(b) || b.get("type").and_then(Value::as_str) == Some("tool_use")
+                    visible_text(b)
+                        || (b.get("type").and_then(Value::as_str) == Some("thinking")
+                            && b.get("thinking")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty()))
+                        || b.get("type").and_then(Value::as_str) == Some("tool_use")
                 })
             }),
         _ => parsed
@@ -3149,7 +3179,12 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
                         .and_then(|m| m.get("tool_calls"))
                         .and_then(Value::as_array)
                         .is_some_and(|arr| !arr.is_empty());
-                    has_text || has_parts || has_tools
+                    let has_reasoning = msg.is_some_and(|m| {
+                        non_empty_reasoning_value(m.get("reasoning"))
+                            || non_empty_reasoning_value(m.get("reasoning_content"))
+                            || non_empty_reasoning_value(m.get("reasoning_details"))
+                    });
+                    has_text || has_parts || has_tools || has_reasoning
                 })
             }),
     }
@@ -7371,5 +7406,119 @@ mod tests {
         assert!(compiled.supports_structured_output);
         assert_eq!(compiled.effective_max_output_tokens(), 65_536);
         assert!(validate_model("google/gemini-4-neon", compiled).is_ok());
+    }
+
+    #[test]
+    fn probe_2xx_accepts_non_empty_reasoning_output_across_adapters() {
+        let entry = json!({
+            "model": "qwen/qwen3.8-flash",
+            "rates": [
+                {"condition": "paid_standard", "meter": "input_tokens", "amount": "0.10", "currency": "USD", "per_units": 1000000, "unit": "token"},
+                {"condition": "paid_standard", "meter": "output_tokens", "amount": "0.40", "currency": "USD", "per_units": 1000000, "unit": "token"}
+            ]
+        });
+        let rates = VerifiedProbeRates::from_official_price_entry(&entry).unwrap();
+
+        // OpenRouter/OpenAI reasoning-only response (`content: ""`, non-empty `reasoning`)
+        let or_reasoning = json!({
+            "model": "qwen/qwen3.8-flash",
+            "choices": [{"message": {"role": "assistant", "content": "", "reasoning": "Thinking step..."}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4}
+        })
+        .to_string();
+        let res_or = evaluate_probe_2xx_response(
+            "openrouter",
+            "qwen/qwen3.8-flash",
+            200,
+            Some(or_reasoning.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_or.ledger_state, "confirmed_verified");
+        assert_eq!(res_or.readiness_status, "verified");
+
+        // OpenAI-compatible `reasoning_content` (DeepSeek/GLM style)
+        let ds_reasoning = json!({
+            "model": "deepseek/deepseek-v4-flash",
+            "choices": [{"message": {"role": "assistant", "content": null, "reasoning_content": "Let me reply OK."}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+        .to_string();
+        let res_ds = evaluate_probe_2xx_response(
+            "openrouter",
+            "deepseek/deepseek-v4-flash",
+            200,
+            Some(ds_reasoning.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_ds.ledger_state, "confirmed_verified");
+        assert_eq!(res_ds.readiness_status, "verified");
+
+        // OpenRouter `reasoning_details` array
+        let details_reasoning = json!({
+            "model": "z-ai/glm-5.3",
+            "choices": [{"message": {"role": "assistant", "content": "", "reasoning_details": [{"type": "reasoning.text", "text": "Step 1"}]}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3}
+        })
+        .to_string();
+        let res_details = evaluate_probe_2xx_response(
+            "openrouter",
+            "z-ai/glm-5.3",
+            200,
+            Some(details_reasoning.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_details.ledger_state, "confirmed_verified");
+        assert_eq!(res_details.readiness_status, "verified");
+
+        // Anthropic thinking-only block
+        let ant_thinking = json!({
+            "model": "claude-sonnet-5",
+            "content": [{"type": "thinking", "thinking": "Evaluating probe"}],
+            "usage": {"input_tokens": 10, "output_tokens": 4}
+        })
+        .to_string();
+        let res_ant = evaluate_probe_2xx_response(
+            "anthropic",
+            "claude-sonnet-5",
+            200,
+            Some(ant_thinking.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_ant.ledger_state, "confirmed_verified");
+        assert_eq!(res_ant.readiness_status, "verified");
+
+        // Gemini thought-only part
+        let gem_thought = json!({
+            "modelVersion": "gemini-2.5-flash-001",
+            "candidates": [{"content": {"parts": [{"thought": true, "text": "Quick thought"}]}}],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 2, "thoughtsTokenCount": 2}
+        })
+        .to_string();
+        let res_gem = evaluate_probe_2xx_response(
+            "gemini",
+            "gemini-2.5-flash",
+            200,
+            Some(gem_thought.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_gem.ledger_state, "confirmed_verified");
+        assert_eq!(res_gem.readiness_status, "verified");
+
+        // Truly empty content + empty reasoning still fails as capability_unconfirmed
+        let empty = json!({
+            "model": "qwen/qwen3.8-flash",
+            "choices": [{"message": {"role": "assistant", "content": "  ", "reasoning": ""}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 0}
+        })
+        .to_string();
+        let res_empty = evaluate_probe_2xx_response(
+            "openrouter",
+            "qwen/qwen3.8-flash",
+            200,
+            Some(empty.as_bytes()),
+            &rates,
+        );
+        assert_eq!(res_empty.ledger_state, "confirmed_unverified");
+        assert_eq!(res_empty.readiness_status, "capability_unconfirmed");
     }
 }

@@ -32,6 +32,7 @@ APPROVED = {
     "0536_catalog_evidence.sql": "2604abcada43eef9a754cd0998bb39b881ad79fca81207cdd381f6b12f2d0aa2cddfd17006b6098b22b5b59cfd817511",
     "0537_text_catalog_continuity.sql": "863e6c10e9bacdcd2d452f77efc7f1b074e9196433c8f24e4ee7b7cb3aaa4f33ec7c0bdb2713437cd168563c7a0e6c49",
     "0538_probe_reconciliation.sql": "5971fef7f7ca4cc0726c1a5786d4d737abc36f0964be92f7d509127010ca3c66864bac713658fb004704f3189976f3d9",
+    "0539_transient_cooldown_self_heal.sql": "573e9600fc09bb176baed5faed04ca18725ce3f0f240b1c27a6c572dadc655660a4262b42344b6907112ceb461ff168c",
 }
 
 CONNECT = """        // Never migrate from the serving bridge, even on a fresh database.
